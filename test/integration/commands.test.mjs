@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
+import { packFilename } from '../../tools/npm-pack.mjs';
 import { BASE, bootKernel, launchKernel, PNPM, packUrl, REPO_ROOT } from './kernel.mjs';
 import { packagedSkills } from './skills.mjs';
 
@@ -58,7 +59,7 @@ before(async () => {
         encoding: 'utf8',
       }
     );
-    tarballs.set(skill, JSON.parse(out)[0].filename);
+    tarballs.set(skill, packFilename(out));
   }
   if (packaged.length) {
     execFileSync(

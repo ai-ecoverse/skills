@@ -24,6 +24,7 @@ jobs:
     uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v2.20.0
     secrets: inherit
     with:
+      node-version: '>=26.13.0 <27'
       test-glob: test/integration/*.test.mjs
       shards: 4
       timeout-minutes: 30
