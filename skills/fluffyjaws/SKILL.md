@@ -13,10 +13,10 @@ Best used as an **MCP server** (42 tools): `fluffyjaws_chat`, `fluffyjaws_invest
 
 ## SLICC setup (verified 2026-12-01)
 
-1. Add an `mcp.json` entry for the URL with `"oauth": {"clientId": "<your Okta public client id>", "scope": "openid profile email offline_access"}`.
+1. Add an `mcp.json` entry for the URL with `"oauth": {"clientId": "0oa29tm1098ltT2Kc0h8", "scope": "openid profile email offline_access"}`. This public Okta client ("SLICC FluffyJaws MCP", not a secret) has the redirect URI `https://www.sliccy.ai/oauth/mcp-callback`, so it works for SLICC on www.sliccy.ai.
 2. Sign in under Settings › MCP servers. Tools show up as `mcp__<server>__*` in codemode; find them with `searchTools`.
 
-Okta refuses dynamic client registration (E0000005 "Invalid session"), so `oauth.clientId` is required. It is a public Okta OIDC client with redirect URI `https://<slicc origin>/oauth/mcp-callback` (for example `https://www.sliccy.ai/oauth/mcp-callback`), assigned to the right group. Ask your Okta admin, or self-serve an app.
+Okta refuses dynamic client registration (E0000005 "Invalid session"), so `oauth.clientId` is required. Another SLICC origin or MCP client needs its redirect URI (`https://<origin>/oauth/mcp-callback`) added to that app, or its own public Okta OIDC app.
 
 Don't reuse a server name that once held a typed-in (cookie) token: the vault keeps it (ai-ecoverse/slicc-vault#486). Pick a new name.
 
