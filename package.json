@@ -5,14 +5,14 @@
   "description": "Root tooling for the skills repo (Biome lint/format, aligned with SLICC).",
   "license": "Apache-2.0",
   "scripts": {
-    "format": "biome format --write",
+    "format": "bash tools/biome.sh format --write",
     "lint:jsh": "bash tools/lint-jsh.sh",
-    "check": "biome check",
+    "check": "bash tools/biome.sh check",
     "test": "node --test \"tools/**/*.test.mjs\" \"test/integration/*.test.mjs\"",
     "check:jsh-parse": "node tools/check-jsh-parse.mjs",
     "prepare": "slicc-install-hooks",
     "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test \"test/unit/**/*.test.mjs\"",
-    "lint": "npm run check:jsh-parse && npm run lint:jsh && git ls-files | bash tools/expect-verdict.sh check-tessl-layout node tools/check-tessl-layout.mjs && git ls-files -s | bash tools/expect-verdict.sh check-skill-packages node tools/check-skill-packages.mjs && biome ci test .releaserc.json renovate.json",
+    "lint": "npm run check:jsh-parse && npm run lint:jsh && git ls-files | bash tools/expect-verdict.sh check-tessl-layout node tools/check-tessl-layout.mjs && git ls-files -s | bash tools/expect-verdict.sh check-skill-packages node tools/check-skill-packages.mjs && bash tools/biome.sh ci test .releaserc.json renovate.json",
     "release": "semantic-release"
   },
   "devDependencies": {
