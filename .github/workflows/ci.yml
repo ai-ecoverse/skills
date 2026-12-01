@@ -21,10 +21,9 @@ concurrency:
 
 jobs:
   ci:
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v2.20.0
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.1.0
     secrets: inherit
     with:
-      node-version: '>=26.13.0 <27'
       test-glob: test/integration/*.test.mjs
       shards: 4
       timeout-minutes: 30
