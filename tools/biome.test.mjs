@@ -14,7 +14,7 @@ const DIRNAME = which('dirname');
 
 async function script(path, body) {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `#!/usr/bin/env bash\n${body}\n`);
+  await writeFile(path, `#!${BASH}\n${body}\n`);
   await chmod(path, 0o755);
 }
 
