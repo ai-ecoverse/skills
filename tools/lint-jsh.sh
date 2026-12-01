@@ -55,6 +55,7 @@ fi
 
 # BIOME_JSH overrides the runner (e.g. a local checkout) for testing.
 biomejsh="${BIOME_JSH:-npx --no-install @ai-ecoverse/biome-jsh}"
+export BIOME_BIN="${BIOME_BIN:-$PWD/tools/biome.sh}"
 # shellcheck disable=SC2086
 if [ "${#copies[@]}" -eq 0 ]; then
   exec $biomejsh lint "${files[@]}"
