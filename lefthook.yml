@@ -17,6 +17,15 @@ pre-commit:
     - name: no unit tests in skills git
       run: 'found=$(git ls-files --cached test/unit); [ -z "$found" ] || { printf "Unit tests stay out of git; keep them in the gitignored test/unit/:\n%s\n" "$found" >&2; exit 1; }'
     - name: diff coverage
+      skip: true
+    - name: diff coverage with the tools tests
+      run: node tools/link-unit-tests.mjs && npx --no-install slicc-unit-cover
+      glob: "*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
       exclude:
         - "tools/*.test.mjs"
         - "tools/**/*.test.mjs"
+
+pre-push:
+  jobs:
+    - name: lint
+      run: npm run --silent lint
