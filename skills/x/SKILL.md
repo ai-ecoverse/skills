@@ -5,8 +5,8 @@ description: >-
   timeline (For you or Following), search posts and accounts with X search operators,
   read a post with its thread and replies, look up profiles, an account's posts,
   followers and following, who liked or reposted a post, your notifications, mentions,
-  likes and bookmarks. Post, reply, quote and delete your own posts (previewed until
-  --confirm), like, repost and bookmark. Use when the user asks what people say on X or
+  likes and bookmarks. Post, reply, quote or repost, and delete your own posts (all
+  previewed until --confirm); like and bookmark. Use when the user asks what people say on X or
   Twitter, wants to check their timeline, mentions or notifications, find tweets about a
   topic, read a thread, look someone up on X, or post, reply to or like a tweet. Triggers
   on X, Twitter, tweet, post on X, x.com, twitter.com, timeline, thread, replies,
@@ -63,7 +63,8 @@ account as `@handle`, `handle`, a profile URL, or `id:<number>`.
 | `post <text> [--reply-to <post>] [--quote <post>] [--confirm]` | Publish. `<text>` `-` reads stdin |
 | `reply <post> <text> [--confirm]` | Same as `post --reply-to` |
 | `delete <post> [--confirm]` | Delete one of your own posts |
-| `like`, `unlike`, `repost`, `unrepost`, `bookmark`, `unbookmark` `<post>` | One action each, at once |
+| `repost <post> [--confirm]` | Repost a post to your followers |
+| `like`, `unlike`, `unrepost`, `bookmark`, `unbookmark` `<post>` | One action each, at once |
 | `api <Operation> [<variables-json>] [--inspect] [--chunks <regex>] [--confirm]` | Any GraphQL operation of the web client, raw answer |
 
 Flags: `--limit N` (default 20, at most 200), `--cursor C` (continue a listing),
@@ -72,11 +73,11 @@ as they came, one per page). Flags may come before or after the words.
 
 ## Posting safely
 
-`post`, `reply` and `delete` do nothing without `--confirm`. Without it they look up
-the post being replied to, quoted or deleted and print what would happen. Show that
+`post`, `reply`, `repost` and `delete` do nothing without `--confirm`. Without it they
+look up the post being replied to, quoted, reposted or deleted and print what would happen. Show that
 to the user and only re-run with `--confirm` once they agree to the exact text.
 `delete` refuses posts that aren't the logged-in account's. With `--json`, the
-preview has `"posted": false` (or `"deleted": false`).
+preview has `"posted": false` (or `"reposted": false`, `"deleted": false`).
 
 A text over 280 weighted characters goes out as a long post, which X allows for
 Premium accounts only. `x` counts the way X does: a link 23, CJK 2, an emoji 2 (a
@@ -85,7 +86,12 @@ polls and scheduling are not supported. X's errors are printed as they come
 (`Status is a duplicate. (code 187)`, `…looks like it might be automated (code 226)`),
 and the command exits 1.
 
-`like`, `repost` and `bookmark` run at once; their `un…` counterparts undo them.
+`like` and `bookmark` run at once; `unlike`, `unrepost` and `unbookmark` undo a like,
+repost or bookmark at once.
+
+A write is sent once. If the request fails inside the tab, X may have received it
+anyway, so `x` doesn't retry it: it says the outcome is unknown. Check your profile
+on x.com before running it again. Reads are retried once.
 
 ## Listings and cursors
 
@@ -131,4 +137,5 @@ x whoami
 | `not logged in` | Log in to X in that tab |
 | `X answered 404 to <Op>; reload the x.com tab` | X shipped a new web release; reload the tab so it has the new query ids |
 | `rate limit for <Op> is used up; it resets at HH:MM` | Wait. The limits are the web client's, per operation |
+| `the <Op> request failed inside the tab …, so X may or may not have carried it out` | Look at your profile on x.com; re-run only if the write isn't there |
 | `cannot find Chrome DevTools` | Start Chrome with `--remote-debugging-port=9222` or set `SLICC_CDP_URL` |

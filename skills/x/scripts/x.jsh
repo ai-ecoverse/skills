@@ -3,7 +3,7 @@
 // Calls the GraphQL API X's own web client uses, from inside an x.com tab, so
 // the session's cookies authenticate and nothing secret reaches this process.
 // Query ids and feature switches are read from the tab (see lib/x.js), never
-// hard-coded. Write commands (post, reply, delete) preview until --confirm.
+// hard-coded. Write commands (post, reply, repost, delete) preview until --confirm.
 
 const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
@@ -40,8 +40,9 @@ WRITE
                                    <text> may be - to read it from stdin
   x reply <id|url> <text> [--confirm]   Same as post --reply-to
   x delete <id|url> [--confirm]    Delete one of your posts. Without --confirm: preview only
+  x repost <id|url> [--confirm]    Repost a post to your followers. Without --confirm: preview only
   x like|unlike <id|url>           Like or unlike a post
-  x repost|unrepost <id|url>       Repost or undo a repost
+  x unrepost <id|url>              Undo a repost
   x bookmark|unbookmark <id|url>   Add or remove a bookmark (private)
 
 RAW
@@ -127,6 +128,9 @@ function explain(f, op) {
     case 'unknown-operation':
       return `X's web app in that tab has no ${op} operation; reload the x.com tab and retry`;
     case 'network':
+      if (f.write) {
+        return `the ${op} request failed inside the tab (${f.message}), so X may or may not have carried it out; check your profile at https://x.com before retrying`;
+      }
       return `the request to X failed inside the tab (${f.message}); check the connection and retry`;
     case 'rate-limited': {
       const at = f.reset ? new Date(f.reset * 1000).toTimeString().slice(0, 5) : null;
@@ -155,10 +159,11 @@ async function call(op, variables, { chunks, method, inspect, mutation } = {}) {
         res = null;
       }
     }
-    if (!res || res.error !== 'network') break;
+    if (!res || res.error !== 'network' || mutation || res.write) break;
   }
   if (!res || typeof res !== 'object') die(`no answer from the x.com tab for ${op}; reload it and retry`);
   const f = x.failure(res, op);
+  if (f && f.kind === 'network' && mutation) f.write = true;
   if (f && f.kind === 'graphql' && mutation) die(`X refused ${op}: ${f.errors.join('; ')}`);
   if (f) die(explain(f, op));
   if (res.viewer) viewerId = res.viewer;
@@ -585,15 +590,24 @@ async function cmdDelete() {
 const TOGGLES = {
   like: ['FavoriteTweet', (t) => ({ tweet_id: t }), 'liked'],
   unlike: ['UnfavoriteTweet', (t) => ({ tweet_id: t }), 'unliked'],
-  repost: ['CreateRetweet', (t) => ({ tweet_id: t, dark_request: false }), 'reposted'],
+  repost: ['CreateRetweet', (t) => ({ tweet_id: t, dark_request: false }), 'reposted', 'repost'],
   unrepost: ['DeleteRetweet', (t) => ({ source_tweet_id: t, dark_request: false }), 'repost undone'],
   bookmark: ['CreateBookmark', (t) => ({ tweet_id: t }), 'bookmarked'],
   unbookmark: ['DeleteBookmark', (t) => ({ tweet_id: t }), 'bookmark removed'],
 };
 
 async function cmdToggle(name) {
-  const [op, vars, done] = TOGGLES[name];
-  const tid = needTweet(args[0], `x ${name} <id|url>`);
+  const [op, vars, done, gated] = TOGGLES[name];
+  const tid = needTweet(args[0], `x ${name} <id|url>${gated ? ' [--confirm]' : ''}`);
+  if (gated) {
+    const { tweet } = await tweetById(tid);
+    if (flags.confirm !== true) {
+      if (flags.json) return cli.out({ [done]: false, tweet });
+      console.log(`\n  ${color.bold(`Would ${gated}`)} ${color.dim('(to your followers)')}`);
+      printTweet(tweet);
+      return needConfirm(done);
+    }
+  }
   const res = await call(op, vars(tid), { mutation: true });
   if (flags.json) return cli.out({ ok: true, action: name, id: tid, data: res.body && res.body.data });
   console.log(`  ${color.green('✓')} ${done}  ${id(tid)}`);

@@ -22,7 +22,11 @@ export const OPS = {
   CreateNoteTweet: { queryId: 'qNote', type: 'mutation', features: ['feat_on'] },
   DeleteTweet: { queryId: 'qDel', type: 'mutation' },
   FavoriteTweet: { queryId: 'qFav', type: 'mutation' },
+  UnfavoriteTweet: { queryId: 'qUnfav', type: 'mutation' },
+  CreateRetweet: { queryId: 'qRt', type: 'mutation' },
+  DeleteRetweet: { queryId: 'qUnrt', type: 'mutation' },
   CreateBookmark: { queryId: 'qBm', type: 'mutation' },
+  DeleteBookmark: { queryId: 'qUnbm', type: 'mutation' },
 };
 
 // Operations only in lazy chunks, by chunk name.

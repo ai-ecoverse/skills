@@ -191,7 +191,11 @@ async function pageCall(req, parseOp) {
   try {
     res = await fetch(url, init);
   } catch (e) {
-    return { error: 'network', message: String((e && e.message) || e) };
+    return {
+      error: 'network',
+      message: String((e && e.message) || e),
+      write: def.type === 'mutation' || method !== 'GET',
+    };
   }
   const text = await res.text();
   let body = null;
@@ -537,7 +541,8 @@ function failure(res, op) {
   if (res.error === 'not-app') return { kind: 'not-app' };
   if (res.error === 'signed-out') return { kind: 'signed-out' };
   if (res.error === 'unknown-operation') return { kind: 'unknown-operation', op };
-  if (res.error === 'network') return { kind: 'network', message: res.message };
+  if (res.error === 'network')
+    return { kind: 'network', message: res.message, write: res.write === true };
   if (res.status === 429) return { kind: 'rate-limited', reset: num(res.rate && res.rate.reset) };
   if (res.status === 401) return { kind: 'signed-out' };
   if (res.body === null && /^\s*</.test(res.text || '')) return { kind: 'signed-out' };

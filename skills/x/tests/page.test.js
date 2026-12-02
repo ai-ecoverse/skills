@@ -101,6 +101,7 @@ test('a failed fetch, a rate limit and an HTML answer come back as data', async 
   is(await net.evaluate(x.pageScript({ op: 'UserByRestId' })), {
     error: 'network',
     message: 'Failed to fetch',
+    write: false,
   });
   const limited = fakePage({
     routes: {
@@ -123,4 +124,12 @@ test('a failed fetch, a rate limit and an HTML answer come back as data', async 
     x.failure(await html.evaluate(x.pageScript({ op: 'UserByRestId' })), 'UserByRestId').kind,
     'signed-out'
   );
+});
+
+test('a failed fetch of a mutation says it was a write (#828)', async () => {
+  const net = fakePage({ routes: { CreateRetweet: new TypeError('Failed to fetch') } });
+  const r = await net.evaluate(x.pageScript({ op: 'CreateRetweet', variables: { tweet_id: '1' } }));
+  is([r.error, r.write], ['network', true]);
+  is(x.failure(r, 'CreateRetweet'), { kind: 'network', message: 'Failed to fetch', write: true });
+  is(net.calls.length, 1);
 });
