@@ -184,6 +184,30 @@ test('post previews without --confirm and sends nothing', async () => {
   is(ops(r), []);
 });
 
+test('36 joined family emoji preview as 72 of 280 and post with CreateTweet (#823)', async () => {
+  const text = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}'.repeat(36);
+  const preview = await run(['post', text, '--json']);
+  is(preview.code, 0, preview.stderr);
+  const p = JSON.parse(preview.stdout);
+  is([p.posted, p.length, p.operation], [false, 72, 'CreateTweet']);
+  const routes = {
+    CreateTweet: {
+      data: { create_tweet: { tweet_results: { result: F.tweet('97', F.ADA, text) } } },
+    },
+  };
+  const r = await run(['post', text, '--confirm'], { routes });
+  is(r.code, 0, r.stderr);
+  is(ops(r), ['CreateTweet']);
+});
+
+test('a post of 281 weighted characters, half of them CJK, goes out as CreateNoteTweet', async () => {
+  const text = `${'\u65E5'.repeat(140)}a`;
+  const preview = await run(['post', text, '--json']);
+  is(preview.code, 0, preview.stderr);
+  const p = JSON.parse(preview.stdout);
+  is([p.length, p.operation], [281, 'CreateNoteTweet']);
+});
+
 test('post --confirm sends CreateTweet with the reply and prints the new id', async () => {
   const routes = {
     TweetResultByRestId: F.tweetAnswer(F.tweet('11', F.CHARLES, 'question?')),

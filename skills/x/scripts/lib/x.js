@@ -10,6 +10,8 @@
 // they must not use anything from this module's scope. The rest are pure
 // functions with no I/O, so tests feed them fixtures.
 
+const TLDS = require('./tlds.js');
+
 // The web app's own public client token: the same string ships in every
 // browser's copy of main.js, and the session (cookies + ct0) is what
 // authenticates. Not a secret.
@@ -550,27 +552,104 @@ function failure(res, op) {
 
 // ── posting ───────────────────────────────────────────────────────────
 
-// X's weighted length (twitter-text v3): most Latin, punctuation and symbols
-// count 1, everything else (CJK, emoji) 2, and every link 23. A standard post
-// takes up to 280.
-function weightedLength(text) {
-  const URL_RE = /https?:\/\/[^\s]+/g;
-  let n = 0;
-  const rest = String(text ?? '').replace(URL_RE, () => {
-    n += 23;
-    return '';
-  });
-  for (const ch of rest) {
-    const cp = ch.codePointAt(0);
-    const light =
-      cp <= 4351 ||
-      (cp >= 8192 && cp <= 8205) ||
-      (cp >= 8208 && cp <= 8223) ||
-      (cp >= 8242 && cp <= 8247);
-    if (cp === 0xfe0f || cp === 0x200d) continue;
-    n += light ? 1 : 2;
+const TWEET = {
+  scale: 100,
+  defaultWeight: 200,
+  urlLength: 23,
+  ranges: [
+    [0, 4351, 100],
+    [8192, 8205, 100],
+    [8208, 8223, 100],
+    [8242, 8247, 100],
+  ],
+};
+
+const URL_PATTERNS = (() => {
+  const latin =
+    '\\xC0-\\xD6\\xD8-\\xF6\\xF8-\\xFF\\u0100-\\u024F\\u0253\\u0254\\u0256\\u0257\\u0259\\u025B\\u0263\\u0268\\u026F\\u0272\\u0289\\u028B\\u02BB\\u0300-\\u036F\\u1E00-\\u1EFF';
+  const cyrillic = '\\u0400-\\u04FF';
+  const punct = "\\!'#%&'\\(\\)*\\+,\\\\\\-\\.\\/:;<=>\\?@\\[\\]\\^_{|}~\\$";
+  const spaces =
+    '\\x09-\\x0D\\x20\\x85\\xA0\\u1680\\u180E\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
+  const invalid = '\\uFFFE\\uFEFF\\uFFFF';
+  const directional = '\\u202A-\\u202E\\u061C\\u200E\\u200F\\u2066\\u2067\\u2068\\u2069';
+  const byLength = (a) => [...a].sort((p, q) => q.length - p.length || (p < q ? 1 : -1));
+  const tlds = (a) => `(?:(?:${byLength(a).join('|')})(?=[^0-9a-zA-Z@+-]|$))`;
+  const tld = `(?:${tlds(TLDS.gtld)}|${tlds(TLDS.cctld)}|(?:xn--[\\-0-9a-z]+))`;
+  const dc = `[^${punct}${spaces}${invalid}${directional}]`;
+  const domain = `(?:(?:(?:${dc}(?:[_-]|${dc})*)?${dc}\\.)*(?:(?:${dc}(?:-|${dc})*)?${dc}\\.)${tld})`;
+  const pathChar = `[a-z${cyrillic}0-9!\\*';:=\\+,\\.\\$\\/%#\\[\\]\\-\\u2013_~@\\|&${latin}]`;
+  const parens = `\\((?:${pathChar}+|(?:${pathChar}*\\(${pathChar}+\\)${pathChar}*))\\)`;
+  const pathEnd = `[\\+\\-a-z${cyrillic}0-9=_#\\/${latin}]|(?:${parens})`;
+  const path = `(?:(?:${pathChar}*(?:${parens}${pathChar}*)*${pathEnd})|(?:@${pathChar}+\\/))`;
+  const queryChar = "[a-z0-9!?\\*'@\\(\\);:&=\\+\\$\\/%#\\[\\]\\-_\\.,~|]";
+  const queryEnd = '[a-z0-9\\-_&=#\\/]';
+  const before = `(?:[^A-Za-z0-9@＠$#＃${invalid}]|[${directional}]|^)`;
+  return {
+    url: new RegExp(
+      `(${before})((https?:\\/\\/)?(${domain})(?::[0-9]+)?(\\/${path}*)?(?:\\?${queryChar}*${queryEnd})?)`,
+      'gi'
+    ),
+    ascii: new RegExp(`(?:(?:[\\-a-z0-9${latin}]+)\\.)+${tld}`, 'gi'),
+    tco: new RegExp(`^https?:\\/\\/t\\.co\\/([a-z0-9]+)(?:\\?${queryChar}*${queryEnd})?`, 'i'),
+  };
+})();
+
+const EMOJI = /\p{RGI_Emoji}|[#*0-9]\uFE0F?\u20E3/vy;
+
+function urlSpans(text) {
+  const spans = new Map();
+  if (!text.includes('.')) return spans;
+  const re = URL_PATTERNS.url;
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const [, before, url, protocol, domain, path] = m;
+    const start = m.index + before.length;
+    const end = start + url.length;
+    if (protocol) {
+      const tco = URL_PATTERNS.tco.exec(url);
+      if (tco && tco[1].length > 40) continue;
+      spans.set(start, tco ? start + tco[0].length : end);
+      continue;
+    }
+    if (/[-_./]$/.test(before)) continue;
+    const ascii = [...domain.matchAll(URL_PATTERNS.ascii)];
+    if (!ascii.length) continue;
+    ascii.forEach((a, i) => {
+      const from = start + a.index;
+      spans.set(from, i === ascii.length - 1 && path ? end : from + a[0].length);
+    });
   }
-  return n;
+  return spans;
+}
+
+function charWeight(cp) {
+  for (const [lo, hi, w] of TWEET.ranges) if (cp >= lo && cp <= hi) return w;
+  return TWEET.defaultWeight;
+}
+
+function weightedLength(value) {
+  const text = String(value ?? '').normalize('NFC');
+  const urls = urlSpans(text);
+  let n = 0;
+  for (let i = 0; i < text.length; ) {
+    if (urls.has(i)) {
+      n += TWEET.urlLength * TWEET.scale;
+      i = urls.get(i);
+      continue;
+    }
+    EMOJI.lastIndex = i;
+    const emoji = EMOJI.exec(text);
+    if (emoji) {
+      n += TWEET.defaultWeight;
+      i += emoji[0].length;
+      continue;
+    }
+    const cp = text.codePointAt(i);
+    n += charWeight(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return n / TWEET.scale;
 }
 
 // Variables for CreateTweet / CreateNoteTweet.

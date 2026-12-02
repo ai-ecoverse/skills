@@ -78,8 +78,9 @@ to the user and only re-run with `--confirm` once they agree to the exact text.
 `delete` refuses posts that aren't the logged-in account's. With `--json`, the
 preview has `"posted": false` (or `"deleted": false`).
 
-A text over 280 weighted characters (links count 23, CJK and emoji 2) goes out as a
-long post, which X allows for Premium accounts only. Media upload, DMs, follow/unfollow,
+A text over 280 weighted characters goes out as a long post, which X allows for
+Premium accounts only. `x` counts the way X does: a link 23, CJK 2, an emoji 2 (a
+joined family, a skin tone, a flag or a keycap is one emoji), most else 1. Media upload, DMs, follow/unfollow,
 polls and scheduling are not supported. X's errors are printed as they come
 (`Status is a duplicate. (code 187)`, `…looks like it might be automated (code 226)`),
 and the command exits 1.

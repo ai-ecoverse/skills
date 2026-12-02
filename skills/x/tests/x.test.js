@@ -377,6 +377,64 @@ test('weightedLength counts like X: links 23, CJK and emoji 2', () => {
   ok(x.weightedLength('a'.repeat(281)) > 280);
 });
 
+const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+
+test('weightedLength counts a ZWJ sequence as one emoji of weight 2', () => {
+  is(x.weightedLength(FAMILY), 2);
+  is(x.weightedLength(FAMILY.repeat(36)), 72);
+  is(x.weightedLength('\u{1F3F3}\uFE0F\u200D\u{1F308}'), 2, 'rainbow flag');
+  is(x.weightedLength('\u{1F469}\u{1F3FD}\u200D\u{1F4BB}'), 2, 'technologist with a skin tone');
+  is(x.weightedLength('\u{1F9D1}\u200D\u{1F9D1}\u200D\u{1F9D2}'), 2, 'family of Emoji 15.1');
+  is(x.weightedLength('\u{1F600}\u200D\u{1F600}'), 5, 'a join that is no emoji counts each part');
+});
+
+test('weightedLength counts skin-tone modifiers, flags and keycaps as one emoji', () => {
+  is(x.weightedLength('\u{1F44D}\u{1F3FD}'), 2);
+  is(x.weightedLength('\u{1F44D}\u{1F3FF} ok'), 5);
+  is(x.weightedLength('\u{1F1FA}\u{1F1F8}'), 2);
+  is(x.weightedLength('\u{1F1EF}\u{1F1F5}\u{1F1E9}\u{1F1EA}'), 4);
+  is(x.weightedLength('\u{1F1FA}'), 2, 'a lone regional indicator');
+  is(x.weightedLength('\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}'), 2);
+  is(x.weightedLength('1\uFE0F\u20E3'), 2);
+  is(x.weightedLength('1\u20E3'), 2);
+  is(x.weightedLength('#\uFE0F\u20E3*\uFE0F\u20E3'), 4);
+  is(x.weightedLength('\u00A9'), 1);
+  is(x.weightedLength('\u00A9\uFE0F'), 2);
+  is(x.weightedLength('\u2764'), 2);
+  is(x.weightedLength('\uFE0F'), 2, 'a stray variation selector');
+});
+
+test('weightedLength handles mixed text and links the way twitter-text does', () => {
+  is(
+    x.weightedLength(
+      `Hi \u{1F44B} from \u6771\u4EAC https://t.co/xyz and \u{1F1EB}\u{1F1F7} 1\uFE0F\u20E3 \u{1F468}\u{1F3FE}\u200D\u{1F680}!`
+    ),
+    53
+  );
+  is(x.weightedLength(`${FAMILY}\u{1F44D}\u{1F3FD}\u{1F1FA}\u{1F1F8}1\uFE0F\u20E3`), 8);
+  is(x.weightedLength(`${'x'.repeat(250)} ${FAMILY.repeat(14)}`), 279);
+  is(x.weightedLength('cafe\u0301'), 4, 'NFC first');
+  is(x.weightedLength('a\u200Db'), 3);
+  is(x.weightedLength('example.com'), 23, 'a domain without a protocol is a link');
+  is(x.weightedLength('index.md'), 23);
+  is(x.weightedLength('foo.js'), 6, 'no such TLD');
+  is(x.weightedLength('see https://x.com.'), 28, 'a trailing dot is not part of the link');
+  is(x.weightedLength('(https://x.com/a)'), 25);
+  is(x.weightedLength('(see wikipedia.org/wiki/Foo_(bar))'), 29);
+  is(x.weightedLength('https://localhost/x'), 19, 'no TLD, no link');
+  is(x.weightedLength('@x.com $x.com'), 13);
+  is(
+    x.weightedLength(
+      'go to www.github.com/ai-ecoverse/skills, then https://x.com/i/status/1?ref=a#top'
+    ),
+    59
+  );
+  is(x.weightedLength('https://t.co/abcdef/more'), 28);
+  is(x.weightedLength(`https://t.co/${'a'.repeat(41)}`), 54);
+  is(x.weightedLength('http://\u4F8B\u3048.\u30C6\u30B9\u30C8/path'), 23);
+  is(x.weightedLength('HTTPS://EXAMPLE.COM/X'), 23);
+});
+
 test('createVariables builds CreateTweet variables, with reply and quote', () => {
   const v = x.createVariables('hi', { replyTo: '11', quoteUrl: 'https://x.com/a/status/2' });
   is(v.tweet_text, 'hi');
