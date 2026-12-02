@@ -62,8 +62,8 @@ allowed-tools: bash
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `name` | Yes | Skill identifier (should match the directory name) |
-| `description` | Yes | What the skill does and when to trigger it |
+| `name` | Yes | Skill identifier; must match the directory name |
+| `description` | Yes | What the skill does and when to trigger it, at most 1,024 characters |
 | `allowed-tools` | No | Tools the skill is allowed to use |
 
 The body of `SKILL.md` contains the full skill definition — instructions, examples, constraints, and any other context the agent needs.
