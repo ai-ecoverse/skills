@@ -342,3 +342,80 @@ test('a network blip in the tab is retried once', async () => {
   is(r.code, 0, r.stderr);
   is(JSON.parse(r.stdout).handle, 'ada');
 });
+
+test('a write whose request fails in the tab is sent once, with the outcome unknown (#828)', async () => {
+  const long = 'word '.repeat(70).trim();
+  const cases = [
+    ['CreateTweet', ['post', 'hello', '--confirm']],
+    ['CreateNoteTweet', ['post', long, '--confirm']],
+    ['CreateTweet', ['reply', '11', 'answer', '--confirm']],
+    ['CreateTweet', ['post', 'look', '--quote', '11', '--confirm']],
+    ['DeleteTweet', ['delete', '21', '--confirm']],
+    ['CreateRetweet', ['repost', '11', '--confirm']],
+    ['DeleteRetweet', ['unrepost', '11']],
+    ['FavoriteTweet', ['like', '11']],
+    ['UnfavoriteTweet', ['unlike', '11']],
+    ['CreateBookmark', ['bookmark', '11']],
+    ['DeleteBookmark', ['unbookmark', '11']],
+    ['CreateTweet', ['api', 'CreateTweet', '{"tweet_text":"x"}', '--confirm']],
+  ];
+  for (const [op, args] of cases) {
+    let n = 0;
+    const routes = {
+      TweetResultByRestId: (v) =>
+        F.tweetAnswer(F.tweet(v.tweetId, v.tweetId === '21' ? F.ADA : F.CHARLES, 'a post')),
+      [op]: () =>
+        n++ === 0
+          ? new TypeError('Failed to fetch')
+          : { data: { create_tweet: { tweet_results: { result: F.tweet('99', F.ADA, 'x') } } } },
+    };
+    const r = await run(args, { routes });
+    const what = args.join(' ');
+    is(r.code, 1, what);
+    is(
+      ops(r).filter((o) => o === op),
+      [op],
+      `${what}: sent once`
+    );
+    ok(
+      r.stderr.includes(`the ${op} request failed inside the tab (Failed to fetch)`) &&
+        r.stderr.includes('may or may not have carried it out') &&
+        r.stderr.includes('check your profile'),
+      `${what}: ${r.stderr}`
+    );
+  }
+});
+
+test('repost previews without --confirm and reposts with it (#828)', async () => {
+  const routes = {
+    TweetResultByRestId: F.tweetAnswer(F.tweet('11', F.CHARLES, 'worth sharing')),
+    CreateRetweet: { data: { create_retweet: { retweet_results: { result: { rest_id: '77' } } } } },
+  };
+  const preview = await run(['repost', 'https://x.com/babbage/status/11'], { routes });
+  is(preview.code, 0, preview.stderr);
+  ok(
+    preview.stdout.includes('Would repost') &&
+      preview.stdout.includes('worth sharing') &&
+      preview.stdout.includes('Nothing reposted yet') &&
+      preview.stdout.includes('--confirm'),
+    preview.stdout
+  );
+  is(ops(preview), ['TweetResultByRestId']);
+  const json = await run(['repost', '11', '--json'], { routes });
+  is(json.code, 0, json.stderr);
+  const p = JSON.parse(json.stdout);
+  is([p.reposted, p.tweet.id, p.tweet.author.handle], [false, '11', 'babbage']);
+  is(ops(json), ['TweetResultByRestId']);
+  const done = await run(['repost', '11', '--confirm'], { routes });
+  is(done.code, 0, done.stderr);
+  is(ops(done), ['TweetResultByRestId', 'CreateRetweet']);
+  is(done.calls[1].variables, { tweet_id: '11', dark_request: false });
+  ok(done.stdout.includes('reposted') && done.stdout.includes('id:11'), done.stdout);
+  const undo = await run(['unrepost', '11'], {
+    routes: { DeleteRetweet: { data: { unretweet: { source_tweet_results: {} } } } },
+  });
+  is(undo.code, 0, undo.stderr);
+  is(ops(undo), ['DeleteRetweet']);
+  const help = await run(['--help']);
+  ok(help.stdout.includes('x repost <id|url> [--confirm]'), help.stdout);
+});
