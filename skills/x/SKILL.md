@@ -1,16 +1,17 @@
 ---
 name: x
-description: X (formerly Twitter) from the logged-in browser session. Read the home
+description: >-
+  X (formerly Twitter) from the logged-in x.com browser tab, no API key. Read the home
   timeline (For you or Following), search posts and accounts with X search operators,
-  read a post, its thread and replies, look up profiles, an account's posts, followers
-  and following, who liked or reposted a post, your notifications, mentions, likes and
-  bookmarks. Write: post, reply, quote, delete your own posts (previewed until
-  --confirm), like, repost, bookmark. Use when the user asks what people say on X or
+  read a post with its thread and replies, look up profiles, an account's posts,
+  followers and following, who liked or reposted a post, your notifications, mentions,
+  likes and bookmarks. Post, reply, quote and delete your own posts (previewed until
+  --confirm), like, repost and bookmark. Use when the user asks what people say on X or
   Twitter, wants to check their timeline, mentions or notifications, find tweets about a
   topic, read a thread, look someone up on X, or post, reply to or like a tweet. Triggers
   on X, Twitter, tweet, post on X, x.com, twitter.com, timeline, thread, replies,
-  mentions, @handle, followers, retweet, repost, like, bookmark, X search. No API key: it
-  uses the x.com tab. Runs in SLICC and on a host under jsh over Chrome DevTools (CDP).
+  mentions, @handle, followers, retweet, repost, like, bookmark, X search. Runs in SLICC
+  and on a host under jsh over Chrome DevTools (CDP).
 allowed-tools: bash
 ---
 
