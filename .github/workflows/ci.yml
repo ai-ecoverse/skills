@@ -27,6 +27,11 @@ jobs:
     with:
       test-glob: test/integration/*.test.mjs
       test-model: select
+      strict-tests: |
+        **/*guard*.test.*
+        **/*security*.test.*
+        test/integration/skills.mjs
+        test/integration/skill-gate.test.mjs
       shards: 4
       timeout-minutes: 30
       review-prompt: |
