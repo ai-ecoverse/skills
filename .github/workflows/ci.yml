@@ -26,6 +26,7 @@ jobs:
     secrets: inherit
     with:
       test-glob: test/integration/*.test.mjs
+      test-model: select
       shards: 4
       timeout-minutes: 30
       review-prompt: |
