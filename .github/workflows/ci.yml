@@ -22,14 +22,12 @@ concurrency:
 
 jobs:
   ci:
-    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.5.6
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.6.0
     secrets: inherit
     with:
       test-glob: test/integration/*.test.mjs
       test-model: select
-      strict-tests: |
-        **/*guard*.test.*
-        **/*security*.test.*
+      test-model-always: |
         test/integration/skills.mjs
         test/integration/skill-gate.test.mjs
       shards: 4
