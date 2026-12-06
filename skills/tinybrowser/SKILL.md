@@ -1,6 +1,6 @@
 ---
 name: tinybrowser
-description: Read the rendered text of a public page or a kernel-local web app, or save an 800×600 PNG, using an in-process WebAssembly browser in SLICC 7.
+description: Use when someone asks to read or scrape rendered text from a public URL, take a PNG screenshot of a kernel-local web app, or connect slicc-cdp or playwright-cli to TinyBrowser. Runs a fresh headless WebAssembly browser in SLICC 7 for anonymous pages. For automation of an existing signed-in Chrome tab, use webapp-testing.
 allowed-tools: bash
 ---
 
@@ -28,3 +28,9 @@ tinybrowser screenshot https://example.com/ /tmp/example.png --json
 ```
 
 JSON includes the final URL, HTTP status, and page title, plus the text or the output path. A failed navigation or unsuccessful HTTP status exits nonzero. TinyBrowser sends anonymous GET and HEAD requests and uses its own rendering engine. Pages that require a login or a form submission need a different workflow.
+
+## Connect a CDP client
+
+To keep a TinyBrowser session open and list its tabs, follow [Connect SLICC clients to TinyBrowser over CDP](references/cdp.md). It covers guest Wasm and the host native daemon, with a JavaScript client, the working `playwright-cli tab-list` command, and the known `snapshot` refusal.
+
+The [command entry point](scripts/tinybrowser.jsh) launches the [Wasm renderer](scripts/render.mjs). Both the renderer and the [CDP example](references/serve-cdp.mjs) use the same [anonymous fetch adapter](scripts/request.mjs).

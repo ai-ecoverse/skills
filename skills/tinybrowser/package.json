@@ -6,7 +6,7 @@
   "bin": {
     "tinybrowser": "scripts/tinybrowser.jsh"
   },
-  "files": ["scripts", "SKILL.md"],
+  "files": ["scripts", "references", "SKILL.md"],
   "dependencies": {
     "@tinybrowser/wasm": "0.0.17"
   },

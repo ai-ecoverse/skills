@@ -19,7 +19,7 @@ test('the installed tinybrowser command renders text and a PNG on Seven', async 
   const chrome = await launchKernel({ pack: dir + '/' });
   t.after(() => chrome.close());
   const k = await bootKernel(chrome, t, {
-    modules: [...BASE, PNPM],
+    modules: [...BASE, PNPM, '@ai-ecoverse/slicc-cdp'],
     append: ['/opt/user/node_modules'],
   });
   const result = await k.bash(
@@ -68,4 +68,48 @@ test('the installed tinybrowser command renders text and a PNG on Seven', async 
   const absent = await k.run(['tinybrowser', 'text', site + '/missing', '--json']);
   assert.notEqual(absent.status, 0);
   assert.match(absent.stderr, /404/);
+
+  await t.test('both SLICC clients discover the tab in the packaged CDP example', async () => {
+    await k.page.evaluate((url) => {
+      const argv = [
+        'node',
+        '/opt/user/node_modules/@ai-ecoverse/tinybrowser/references/serve-cdp.mjs',
+        url,
+      ];
+      window.kernel
+        .run(argv, {
+          onStdout: (line) => {
+            window.cdpReady = { url: line.trim() };
+          },
+        })
+        .then(({ status, stderr }) => {
+          window.cdpReady = { status, stderr };
+        });
+    }, url);
+    const ready = await k.page.within(15000, () => window.cdpReady);
+    assert.match(ready.url ?? '', /^http:\/\/127\.0\.0\.1:\d+$/, ready.stderr);
+    const tabs = await k.run(['playwright-cli', '--cdp', ready.url, 'tab-list']);
+    assert.equal(tabs.status, 0, tabs.stderr);
+    assert.ok(tabs.stdout.includes(url));
+    assert.match(tabs.stdout, /Fixture/);
+    const js = await k.run(
+      [
+        'node',
+        '--input-type=module',
+        '-e',
+        `
+      import { connect } from '@ai-ecoverse/slicc-cdp';
+      const client = await connect({ url: process.env.SLICC_CDP_URL });
+      try {
+        const { product } = await client.send('Browser.getVersion');
+        const { targetInfos } = await client.send('Target.getTargets');
+        console.log(JSON.stringify({ product, pages: targetInfos.filter(t => t.type === 'page').map(t => t.url) }));
+      } finally { client.close(); }
+    `,
+      ],
+      { cwd: '/opt/user', env: { SLICC_CDP_URL: ready.url } }
+    );
+    assert.equal(js.status, 0, js.stderr);
+    assert.deepEqual(JSON.parse(js.stdout), { product: 'tinybrowser/0.0.17', pages: [url] });
+  });
 });
