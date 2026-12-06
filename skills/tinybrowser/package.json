@@ -1,0 +1,15 @@
+{
+  "name": "@ai-ecoverse/tinybrowser",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Read a page or save a PNG using TinyBrowser's WebAssembly engine in SLICC 7.",
+  "bin": {
+    "tinybrowser": "scripts/tinybrowser.jsh"
+  },
+  "files": ["scripts", "SKILL.md"],
+  "dependencies": {
+    "@tinybrowser/wasm": "0.0.17"
+  },
+  "license": "Apache-2.0",
+  "engines": { "node": ">=22" }
+}

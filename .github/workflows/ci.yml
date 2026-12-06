@@ -407,6 +407,29 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release: ${version:-none} at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
+  tinybrowser-release:
+    needs: released
+    if: needs.released.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Attach the installable skill to the release
+        working-directory: skills/tinybrowser
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.released.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          mv "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/tinybrowser.tgz"
+          gh release upload "v$VERSION" "$RUNNER_TEMP/tinybrowser.tgz" --clobber
+
   tessl-publish:
     needs: released
     if: needs.released.outputs.version != ''
