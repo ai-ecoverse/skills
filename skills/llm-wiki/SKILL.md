@@ -72,6 +72,15 @@ The model drops recurrence entirely.[^arxiv] See [self-attention](/concepts/self
 
 `wiki okf lint` reports missing recommended fields and style problems as warnings. `wiki okf validate` reports spec violations. `wiki okf graph` gives the link graph; concepts with no inbound edges are orphans. A concept is stale when its `stale_after` time has passed. Present the findings grouped by kind. Fix only what the user agrees to, then validate and log again.
 
+## Dreams (SLICC)
+
+SLICC files into the bundle by itself. When a cone has been quiet for eight hours, or on `memory dream`, a knowledge-base dream adds what the cone's memory and its turns since its last dream say that the bundle lacks, then consolidates the bundle: it merges duplicates, fixes links and orphans, marks conflicts, validates, and logs each change with `wiki log`. It never runs `okf index`. It runs only with SLICC's kernel users enforced, as a user of its own that may write only the bundle.
+
+- **Which bundle:** the roots the owner lists in `dream.bundles` in SLICC's settings, or else the root that `wiki config get root` prints for the cone. That command is how SLICC reads the root, so it prints the absolute path, or nothing with exit 1 when no root is set. A root from the cone's config must be a folder the cone owns in its own home (`okf init ~/kb`), or SLICC refuses the dream; a bundle elsewhere has to be in `dream.bundles`.
+- **What a dream wrote:** its concepts carry `generated.by: slicc/<cone>/…` and cite `slicc:cone/<cone>/memory` and `slicc:cone/<cone>/turns/<from>-<to>` in `sources`. A claim that came from a guest or an event says so in its footnote and its source's `title`, and a dream never sets `verified`: check such claims before you do. `memory dreams` lists the dreams and what each did.
+- **Groups:** between dreams the bundle belongs to the dream user's group (`dream-<key>`, group-writable), and what a dream creates goes back to the bundle's owner. Don't share the bundle with scoops through its group.
+- **Stopping it:** `"dream": { "bundles": [] }` in the settings, or `wiki config unset root` when the settings name no bundles.
+
 ## The panel (SLICC)
 
 ```bash
