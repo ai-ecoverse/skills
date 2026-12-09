@@ -4,7 +4,7 @@
   "private": true,
   "description": "The bluebubbles CLI for jsh: a BlueBubbles REST client for iMessage and SMS through a local BlueBubbles server. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `bluebubbles` on PATH.",
   "bin": {
-    "bluebubbles": "scripts/bluebubbles.jsh"
+    "bluebubbles": "scripts/bluebubbles"
   },
   "files": [
     "scripts",
