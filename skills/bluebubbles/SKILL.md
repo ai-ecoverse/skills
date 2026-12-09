@@ -5,14 +5,13 @@ description: |
   browser session). Use when the user wants to text someone, send an iMessage or SMS,
   check iPhone messages from the desktop, list conversations/inbox, read a thread,
   search message history, look up contacts or handles, or verify that a message was
-  delivered. On SLICC 7, `bluebubbles login <url>` seals the password in the
+  delivered, or to read, view or download an attachment (screenshot, photo,
+  file) from a message. On SLICC 7, `bluebubbles login <url>` seals the password in the
   vault, grants it to this CLI only and pins the server in a root-owned file.
   Triggers on BlueBubbles, iMessage,
   SMS, text message, chat guid, iMessage;-;, Messages.app, fnox, or "text <person>".
   Not Slack, not Signal, not Teams.
 allowed-tools: bash
-command: bluebubbles
-script: scripts/bluebubbles.jsh
 ---
 
 # BlueBubbles
@@ -32,6 +31,7 @@ bluebubbles chats --limit 20               # recent conversations (inbox)
 bluebubbles chats --direct --search=+49    # 1:1 only, filter participants
 bluebubbles messages any;-;+15551234567    # recent messages in a chat
 bluebubbles messages user@example.com      # resolve address → chat
+bluebubbles attachment at_0_<uuid>         # download an attachment (guid from messages)
 bluebubbles send +15551234567 "Hello!"     # send iMessage/SMS
 bluebubbles search "dinner" --limit 10     # scan recent message text
 bluebubbles search "mila" --in chats       # find threads by participant
@@ -93,7 +93,7 @@ environment variable instead. `login`:
    - `/etc/bluebubbles/config.json`, the pinned server: `{ "url", "urlLocal"? }`;
    - the `[secrets.BLUEBUBBLES_PASSWORD]` placeholder in `/etc/fnox/config.toml`;
    - the grant in `/etc/slicc/secrets-policy.toml`, to the installed script alone:
-     `BLUEBUBBLES_PASSWORD = { argv = [["/usr/share/skills/bluebubbles/scripts/bluebubbles.jsh"]] }`;
+     `BLUEBUBBLES_PASSWORD = { argv = [["/usr/share/skills/bluebubbles/scripts/bluebubbles"]] }`;
 3. runs `bluebubbles status` to check.
 
 The script must be root-owned and not writable by others (`sudo install -m 755`),
@@ -106,7 +106,7 @@ command the agent runs. A password file still works when there is no vault.
 
 ## Commands
 
-`status`/`ping`, `chats`/`inbox`, `messages`, `send`, `search`, `contacts`,
+`status`/`ping`, `chats`/`inbox`, `messages`, `attachment`, `send`, `search`, `contacts`,
 `handles`, `watch`, `watches`, `unwatch` — every command accepts `--json`.
 `login` sets up the vault password and the pinned server (above).
 Full subcommand/flag reference and per-command caveats: `references/commands.md`.
@@ -152,6 +152,7 @@ Prefer guids returned by `chats` / `messages` over hand-built ones when reading 
 - **Never re-run `send` because of 5xx, timeout, or a hung shell.** Read the thread first: `bluebubbles messages <target> --limit 5`. Identical text inside 5 minutes is refused unless `--force`.
 - `private_api: false` / helper disconnected still allows send/read of normal texts; advanced features may be missing.
 - Message text search is a recent-history scan (server-side `WHERE` is flaky on some 1.9.x builds). Narrow with `--in chats` or open a specific thread via `messages`.
+- **Reading an attachment.** `bluebubbles messages <target>` prints `attachment: <guid>  <transferName>` under each message that has one. Download with `bluebubbles attachment <guid> --json`, then open the returned `path` (view an image, read a text file or PDF). Without `--out` the file goes in a new temp directory; `--out <path>` writes exactly there. It prints the path, byte count and mime type, writes the bytes unchanged, and exits non-zero on failure. A 404 means the server does not hold the file; `private_api` may be needed to pull it from the phone. A server-supplied file name is never used as a path (`..` and absolute names are replaced by a generated one), and a redirect is refused so the password cannot reach another host.
 - Endpoint map: `references/endpoints.md`.
 
 

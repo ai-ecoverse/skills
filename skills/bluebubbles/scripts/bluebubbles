@@ -1,5 +1,5 @@
 #!/usr/bin/env jsh
-// bluebubbles.jsh — BlueBubbles REST client (iMessage/SMS via local server)
+// bluebubbles — BlueBubbles REST client (iMessage/SMS via local server)
 //
 // Auth: server password as ?password= query param. It is never printed: every
 // string that leaves this script passes through safeErrorText() / die(), which
@@ -24,6 +24,8 @@ USAGE
   bluebubbles chats|inbox [--limit N] [--search Q] [--direct|--group]
   bluebubbles messages <chatGuid|address> [--limit N]
   bluebubbles send <address|chatGuid> <text...>
+  bluebubbles attachment <guid> [--out <path>] [--json]
+                                       Download one attachment (guid from 'messages')
   bluebubbles search <query> [--limit N] [--in messages|chats|contacts]
   bluebubbles contacts [query] [--limit N]
   bluebubbles handles [query] [--limit N]
@@ -39,6 +41,7 @@ FLAGS
   --local             Prefer urlLocal from config (LAN)
   --direct / --group  chats: only 1:1 or only group threads
   --in <scope>        search: messages (default), chats, or contacts
+  --out <path>        attachment: write the file here (default: a new temp dir)
   --password-file P   Read password from file (single line)
   --scoop <name>      watch: route SLICC webhook licks to this scoop
   --chat <guid>       watch: only events for this chatGuid
@@ -418,7 +421,7 @@ function rawBbErrorMessage(err) {
 
 function grantPath() {
   const script = process.argv[1];
-  return typeof script === 'string' && script ? path.resolve(script) : '/usr/share/skills/bluebubbles/scripts/bluebubbles.jsh';
+  return typeof script === 'string' && script ? path.resolve(script) : '/usr/share/skills/bluebubbles/scripts/bluebubbles';
 }
 
 function authDie(detail, cfg) {
@@ -849,6 +852,11 @@ async function cmdMessages(positional, flags) {
     const text = oneLine(msgText(m), 100) || color.dim('(empty)');
     console.log(`  ${when}  ${who}`);
     console.log(`    ${text}`);
+    for (const a of Array.isArray(m.attachments) ? m.attachments : []) {
+      if (!a || !a.guid) continue;
+      const name = cleanForTerminal(a.transferName || a.filename || '') || color.dim('(unnamed)');
+      console.log(`    attachment: ${cleanForTerminal(a.guid)}  ${name}`);
+    }
     console.log('');
   }
 }
@@ -861,7 +869,11 @@ function yieldMacrotask() {
   return new Promise((resolve) => {
     if (typeof MessageChannel !== 'undefined') {
       const ch = new MessageChannel();
-      ch.port1.onmessage = () => resolve();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      };
       ch.port2.postMessage(0);
       return;
     }
@@ -1298,6 +1310,194 @@ async function findRecentOutbound(chatGuid, text, windowMs, opts = {}) {
 function isGroupGuid(g) {
   return typeof g === 'string' && g.includes(';+;');
 }
+
+// ── attachment download ────────────────────────────────────────────────────
+// The shared api() client asks for JSON and parses the body, which would
+// corrupt a PNG. This path calls fetch() directly and keeps the raw bytes.
+// The password is on the query string, so the request URL is never printed or
+// logged, every error goes through safeErrorText()/die(), and redirects are
+// refused: following one could carry the password to another host.
+
+const ATTACHMENT_TIMEOUT_MS = 120000;
+const MIME_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/webp': '.webp',
+  'application/pdf': '.pdf',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'audio/mpeg': '.mp3',
+  'text/plain': '.txt',
+};
+
+/** Strip terminal control characters from text a remote party controls. */
+function cleanForTerminal(s) {
+  const raw = String(s == null ? '' : s);
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    out += c <= 0x1f || (c >= 0x7f && c <= 0x9f) ? ' ' : raw[i];
+  }
+  return out.trim();
+}
+
+/**
+ * A server-supplied file name is data, not a path. Returns the name when it is
+ * a single plain path component, else null (the caller then uses a generated
+ * name): no separators, no `..`, no drive letter, no control characters.
+ */
+function safeAttachmentName(raw) {
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim();
+  if (!name || name.length > 200) return null;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f || name[i] === '/' || name[i] === '\\') return null;
+  }
+  if (name === '.' || name === '..' || name.includes('..')) return null;
+  if (/^[A-Za-z]:/.test(name) || name.startsWith('~')) return null;
+  return name;
+}
+
+function contentDispositionName(header) {
+  if (!header) return null;
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)?'[^']*'([^;]+)/i.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      /* fall through to the plain form */
+    }
+  }
+  const quoted = /filename\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(header);
+  if (quoted) return quoted[1].replace(/\\(.)/g, '$1');
+  const bare = /filename\s*=\s*([^;]+)/i.exec(header);
+  return bare ? bare[1].trim() : null;
+}
+
+/** fetch the raw body with a wall-clock bound (jsh abort is a no-op). */
+async function fetchBytesBounded(url, maxMs) {
+  let settled = null;
+  const p = fetch(url, { method: 'GET', redirect: 'manual', headers: { Accept: '*/*' } })
+    .then(async (r) => {
+      const isRedirect = r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400);
+      const buf = isRedirect || r.status >= 400 ? null : new Uint8Array(await r.arrayBuffer());
+      let errText = '';
+      if (r.status >= 400) {
+        try {
+          errText = (await r.text()).slice(0, 300);
+        } catch {
+          /* no body */
+        }
+      }
+      settled = {
+        status: r.status,
+        redirect: isRedirect,
+        headers: r.headers,
+        buf,
+        errText,
+      };
+    })
+    .catch((err) => {
+      settled = { error: err };
+    });
+  await waitUntil(Date.now() + maxMs, () => settled != null);
+  if (!settled) {
+    void p;
+    die(`BlueBubbles attachment download timed out after ${Math.round(maxMs / 1000)}s.`, {
+      prefix: 'bluebubbles',
+    });
+  }
+  return settled;
+}
+
+async function cmdAttachment(positional, flags) {
+  const guid = String(positional[0] || '').trim();
+  if (!guid) {
+    die('usage: bluebubbles attachment <guid> [--out <path>] [--json]', { prefix: 'bluebubbles' });
+  }
+  const outFlag = flags.out;
+  if (outFlag !== undefined && (typeof outFlag !== 'string' || !outFlag.trim())) {
+    die('--out needs a file path: bluebubbles attachment <guid> --out <path>', { prefix: 'bluebubbles' });
+  }
+
+  const cfg = await getCfg();
+  const url =
+    `${cfg.url.replace(/\/$/, '')}/api/v1/attachment/${encodeURIComponent(guid)}/download` +
+    `?password=${encodeURIComponent(cfg.password)}`;
+
+  const res = await fetchBytesBounded(url, ATTACHMENT_TIMEOUT_MS);
+  if (res.error) {
+    // The HTTP layer may embed the request URL in its message; die() redacts.
+    die(`Could not download the attachment (${res.error.message || res.error}).`, {
+      prefix: 'bluebubbles',
+    });
+  }
+  if (res.redirect) {
+    die(
+      'The server answered with a redirect. Refused: following it could send the password to another host.',
+      { prefix: 'bluebubbles' },
+    );
+  }
+  if (res.status === 401 || res.status === 403) {
+    authDie(`Auth failed (${res.status}) downloading the attachment — check passwordFile / BLUEBUBBLES_PASSWORD.`);
+  }
+  if (res.status === 404) {
+    die(
+      'That attachment is not on the BlueBubbles server (404). It may still be on the phone or Mac: ' +
+        'the server needs private_api enabled to pull it. Check the guid from "bluebubbles messages".',
+      { prefix: 'bluebubbles' },
+    );
+  }
+  if (res.status < 200 || res.status >= 300) {
+    const detail = res.errText ? `: ${res.errText}` : '';
+    die(`Attachment download failed (HTTP ${res.status})${detail}`, { prefix: 'bluebubbles' });
+  }
+  const buf = res.buf;
+  if (!buf || !buf.length) {
+    die('The server returned an empty body, so no file was written.', { prefix: 'bluebubbles' });
+  }
+
+  const hdr = (n) => (res.headers && typeof res.headers.get === 'function' ? res.headers.get(n) : null);
+  const mime = String(hdr('content-type') || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+  const name =
+    safeAttachmentName(contentDispositionName(hdr('content-disposition'))) ||
+    `attachment-${guid.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}${MIME_EXT[mime] || ''}`;
+
+  let target;
+  try {
+    if (typeof outFlag === 'string') {
+      target = path.resolve(process.cwd(), expandHome(outFlag.trim()));
+    } else {
+      const base = process.env.TMPDIR || '/tmp';
+      const dir = path.join(base, `bluebubbles-attachment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+      await fs.promises.chmod(dir, 0o700);
+      target = path.join(dir, name);
+      const rel = path.relative(dir, target);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel !== name) {
+        die('Refusing to write outside the output directory.', { prefix: 'bluebubbles' });
+      }
+    }
+    await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await fs.promises.writeFile(target, Buffer.from(buf), { mode: 0o600 });
+    await fs.promises.chmod(target, 0o600);
+  } catch (err) {
+    if (err?.name === 'NodeExitError') throw err;
+    die(`Could not write the attachment: ${err && err.message ? err.message : err}`, { prefix: 'bluebubbles' });
+  }
+
+  if (flags.json) {
+    cli.out({ guid, path: target, bytes: buf.length, mime, name });
+    return;
+  }
+  console.log(`path:  ${target}`);
+  console.log(`bytes: ${buf.length}`);
+  console.log(`mime:  ${mime}`);
+}
+
 
 async function cmdSearch(positional, flags) {
   const query = positional.join(' ').trim() || str(flags.q) || str(flags.query) || '';
@@ -2022,7 +2222,7 @@ async function cmdLogin(pos, opts) {
   // The vault matches the grant only when fnox execs a root-owned script.
   if (!rootOnly(statOrNull(script)) || !rootOnly(statOrNull(path.dirname(script)))) {
     const msg = `${script} must be owned by root and not group- or other-writable for the vault grant to match. ` +
-      'Install the skill with: sudo install -m 755 <skill>/scripts/bluebubbles.jsh ' + script;
+      'Install the skill with: sudo install -m 755 <skill>/scripts/bluebubbles ' + script;
     if (!dryRun) die(msg, { prefix: 'bluebubbles login' });
     console.log(color.yellow(`warning: ${msg}`));
   }
@@ -2087,6 +2287,8 @@ async function main() {
       await cmdMessages(positional, flags);
     } else if (subcommand === 'send' || subcommand === 'post' || subcommand === 'text') {
       await cmdSend(positional, flags);
+    } else if (subcommand === 'attachment' || subcommand === 'attachments' || subcommand === 'download') {
+      await cmdAttachment(positional, flags);
     } else if (subcommand === 'search' || subcommand === 'find') {
       await cmdSearch(positional, flags);
     } else if (subcommand === 'contacts' || subcommand === 'contact' || subcommand === 'people') {

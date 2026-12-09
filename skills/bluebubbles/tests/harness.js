@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.resolve(__dirname, '../scripts/bluebubbles.jsh');
+const SCRIPT = path.resolve(__dirname, '../scripts/bluebubbles');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 /**
@@ -34,6 +34,8 @@ async function load(opts = {}) {
 return {
   cmdMessages,
   cmdSend,
+  cmdAttachment,
+  registerSecret,
   cmdWatch,
   cmdWatches,
   cmdUnwatch,
@@ -44,6 +46,9 @@ return {
     // Send goes through curl in prod; in tests route it via the stubbed api
     // so we still exercise cmdSend's soft/verify/dupe logic without a network.
     _sendTransport = async (body) => api('POST', '/api/v1/message/text', { body });
+  },
+  setCfg: (cfg) => {
+    _cfg = cfg;
   },
   setSendTransport: (fn) => {
     _sendTransport = fn;
@@ -69,16 +74,21 @@ return {
           const data = files.get(file);
           return encoding ? data : Buffer.from(data);
         },
-        writeFile: async (file, data) => {
-          log.push({ kind: 'writeFile', file });
+        writeFile: async (file, data, options) => {
+          log.push({ kind: 'writeFile', file, options });
           if (opts.onWriteFile) opts.onWriteFile(file, data);
           files.set(file, data);
+        },
+        chmod: async (file, mode) => {
+          log.push({ kind: 'chmod', file, mode });
         },
         rm: async (file) => {
           log.push({ kind: 'rm', file });
           files.delete(file);
         },
-        mkdir: async () => {},
+        mkdir: async (dir, options) => {
+          log.push({ kind: 'mkdir', dir, options });
+        },
         readdir: async () => [...files.keys()].map((f) => path.basename(f)),
       },
     },
