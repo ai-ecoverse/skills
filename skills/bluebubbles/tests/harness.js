@@ -74,17 +74,20 @@ return {
           const data = files.get(file);
           return encoding ? data : Buffer.from(data);
         },
-        writeFile: async (file, data) => {
-          log.push({ kind: 'writeFile', file });
+        writeFile: async (file, data, options) => {
+          log.push({ kind: 'writeFile', file, options });
           if (opts.onWriteFile) opts.onWriteFile(file, data);
           files.set(file, data);
+        },
+        chmod: async (file, mode) => {
+          log.push({ kind: 'chmod', file, mode });
         },
         rm: async (file) => {
           log.push({ kind: 'rm', file });
           files.delete(file);
         },
-        mkdir: async (dir) => {
-          log.push({ kind: 'mkdir', dir });
+        mkdir: async (dir, options) => {
+          log.push({ kind: 'mkdir', dir, options });
         },
         readdir: async () => [...files.keys()].map((f) => path.basename(f)),
       },

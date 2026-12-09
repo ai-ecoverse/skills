@@ -2,6 +2,11 @@
 // path safety. fetch() is replaced per test; no network is touched.
 
 import test, { is, ok, rejects } from 'tst';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as _mod_0 from './harness.js';
 
 const { load } = _mod_0.default || _mod_0;
@@ -186,4 +191,70 @@ test('messages prints each attachment guid and transfer name on its own line', a
   });
   await t.cmdMessages(['iMessage;-;a@b.test'], {});
   ok(t.stdout.some((l) => l.includes(GUID) && l.includes('IMG_0001.png')), t.text());
+});
+
+test('the attachment is written owner-only', async () => {
+  const { t, restore } = await setup(() =>
+    fakeResponse({ headers: { 'content-type': 'image/png', 'content-disposition': 'attachment; filename="shot.png"' } }),
+  );
+  try {
+    await t.cmdAttachment([GUID], { out: '/tmp/bb-private/shot.png' });
+    const write = t.log.find((e) => e.kind === 'writeFile' && e.file === '/tmp/bb-private/shot.png');
+    ok(write, 'no write');
+    is(write.options && write.options.mode, 0o600);
+    const mode = t.log.find((e) => e.kind === 'chmod' && e.file === '/tmp/bb-private/shot.png');
+    ok(mode, 'no chmod');
+    is(mode.mode, 0o600);
+  } finally {
+    restore();
+  }
+});
+
+function runBounded(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve({ code: null, stdout, stderr, timedOut: true });
+    }, timeoutMs);
+    child.stdout.on('data', (d) => {
+      stdout += d;
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d;
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut: false });
+    });
+  });
+}
+
+test('yieldMacrotask does not keep the process alive', async () => {
+  const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/bluebubbles');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-yield-'));
+  const runner = path.join(dir, 'yield-exit.jsh');
+  const runnerSrc = [
+    '#!/usr/bin/env jsh',
+    "const fs = require('fs');",
+    'let source = fs.readFileSync(' + JSON.stringify(script) + ', "utf8");',
+    'const nl = source.indexOf(String.fromCharCode(10));',
+    'if (source.startsWith("#!") && nl >= 0) source = source.slice(nl + 1);',
+    'source = source.replace(/await main\\(\\);\\s*$/, "");',
+    'const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;',
+    'const yieldMacrotask = await new AsyncFunction(',
+    "'require', 'process', 'console', 'URL', 'Buffer', 'fetch',",
+    "source + String.fromCharCode(10) + 'return yieldMacrotask;'",
+    ')(require, process, console, URL, Buffer, fetch);',
+    'await yieldMacrotask();',
+    "console.log('yield-done');",
+    '',
+  ].join('\n');
+  fs.writeFileSync(runner, runnerSrc);
+  const result = await runBounded('jsh', [runner], 8000);
+  is(result.timedOut, false, result.stderr || result.stdout);
+  is(result.code, 0, result.stderr || result.stdout);
+  ok(result.stdout.includes('yield-done'), result.stdout);
 });

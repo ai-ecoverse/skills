@@ -869,7 +869,11 @@ function yieldMacrotask() {
   return new Promise((resolve) => {
     if (typeof MessageChannel !== 'undefined') {
       const ch = new MessageChannel();
-      ch.port1.onmessage = () => resolve();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      };
       ch.port2.postMessage(0);
       return;
     }
@@ -1469,15 +1473,17 @@ async function cmdAttachment(positional, flags) {
     } else {
       const base = process.env.TMPDIR || '/tmp';
       const dir = path.join(base, `bluebubbles-attachment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
-      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+      await fs.promises.chmod(dir, 0o700);
       target = path.join(dir, name);
       const rel = path.relative(dir, target);
       if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel !== name) {
         die('Refusing to write outside the output directory.', { prefix: 'bluebubbles' });
       }
     }
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    await fs.promises.writeFile(target, Buffer.from(buf));
+    await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await fs.promises.writeFile(target, Buffer.from(buf), { mode: 0o600 });
+    await fs.promises.chmod(target, 0o600);
   } catch (err) {
     if (err?.name === 'NodeExitError') throw err;
     die(`Could not write the attachment: ${err && err.message ? err.message : err}`, { prefix: 'bluebubbles' });
