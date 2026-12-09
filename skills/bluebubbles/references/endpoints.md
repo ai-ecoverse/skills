@@ -34,6 +34,7 @@ GUID shapes:
 | POST | `/message/query` | `{ limit, offset, chatGuid?, with, sort, where? }` | Primary read API. `with: ["handle","chats","attachment"]`. `sort: "DESC"`. |
 | POST | `/message/text` | `{ chatGuid, message, tempGuid }` | Send. CLI fires once, detaches after ~25s, verifies via `message/query` on `urlLocal` first. Use `iMessage;-;` not `any;-;` on the wire. 5xx/timeout = soft. |
 | GET | `/message/count` | — | `{ total }` |
+| GET | `/attachment/:guid/download` | — | Raw bytes (not JSON). Guid is `at_0_<uuid>` from `message/query` `attachments[].guid`, URL-encoded. `Content-Type` is the mime type; `Content-Disposition` may carry a name. 404 = not on the server (`private_api` may be needed to pull it from the phone). The CLI does not follow redirects, since the password is in the query. |
 
 Message highlights: `text`, `isFromMe`, `dateCreated` (ms epoch), `handle.address`, `chats[].guid`, `guid`, attachments.
 
@@ -52,6 +53,7 @@ Message highlights: `text`, `isFromMe`, `dateCreated` (ms epoch), `handle.addres
 | Status | Meaning |
 | --- | --- |
 | 401 | Bad/missing password |
+| 404 on attachment download | File not on the server; `private_api` may be required to fetch it from the phone |
 | 400 | Send/validation rejected — message not sent |
 | 500 on send | Common with `private_api:false` **after** the iMessage left — soft; verify thread, do not resend |
 | 500 on query | Often bad query shape (see handle `offset`); degrade gracefully |
@@ -64,6 +66,7 @@ Message highlights: `text`, `isFromMe`, `dateCreated` (ms epoch), `handle.addres
 | `status` / `ping` | `server/info`, `server/statistics/totals`, `ping` |
 | `chats` / `inbox` | `chat/query` |
 | `messages` | `message/query` (+ chat resolve via `chat/query`) |
+| `attachment` | `attachment/:guid/download` |
 | `send` | `message/text` |
 | `search` | `message/query` pages / `chat/query` / `contact` |
 | `contacts` | `contact` (fallback `contact/query`) |

@@ -10,6 +10,7 @@ The Quick start lives in `SKILL.md`; endpoint map in `references/endpoints.md`.
 | `status` / `ping` | Server version, private_api/helper flags, message/chat counts |
 | `chats` / `inbox` | Recent threads (`--limit`, `--search`, `--direct`, `--group`) |
 | `messages <target>` | History for a chatGuid or address (`--limit`) |
+| `attachment <guid>` | Download one attachment (guid from `messages`, shape `at_0_<uuid>`) and write the raw bytes to a file. Prints path, bytes, mime. `--out <path>`, `--json` → `{ guid, path, bytes, mime, name }` |
 | `send <target> <text>` | Fire-once send; group guids need `--confirm`. 5xx/timeout = soft (verify thread). Identical text ≤5 min refused unless `--force` |
 | `search <query>` | `--in messages` (default, scans recent), `chats`, or `contacts` |
 | `contacts [query]` | macOS address book entries exposed by the server |
@@ -31,6 +32,7 @@ Every command accepts `--json`.
 | `--direct` / `--group` | `chats` | Only 1:1 or only group threads |
 | `--search Q` | `chats` | Filter by participant / display name |
 | `--in <scope>` | `search` | `messages` (default), `chats`, `contacts` |
+| `--out <path>` | `attachment` | Write the file here instead of a new temp directory |
 | `--confirm` | `send` | Required for group (`any;+;…`) targets |
 | `--force` | `send` | Bypass the 5-minute identical-text duplicate guard |
 | `--scoop <name>` | `watch` | Target scoop for the licks; `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` |
@@ -96,6 +98,19 @@ result is **empty**, never the unfiltered list. Human output says
 `bluebubbles chats --search=<address>`; `--json` returns
 `{ chatGuid, messages: [], note }`. A non-empty `messages` array therefore only
 ever contains messages from the requested thread.
+
+**`attachment <guid>`.** `messages` lists each attachment as
+`attachment: <guid>  <transferName>` on its own line. `attachment` GETs
+`/api/v1/attachment/<guid>/download` and writes the body unchanged (not through the
+JSON client, so a PNG keeps its signature). Default output is a new directory under
+`$TMPDIR` (or `/tmp`); the file name comes from `Content-Disposition`, else
+`attachment-<guid>` plus an extension from the mime type. A server name that holds a
+separator, `..`, a drive letter or control characters is ignored and the generated
+name is used. `--out` is written exactly as given. Failures exit non-zero and write
+no file: 401/403 use the auth error; 404 says the attachment is not on the server
+and that `private_api` may be required to pull it from the phone; a redirect is
+refused (the password is in the query string); other statuses report `HTTP <n>`.
+Every error string is redacted, and the request URL is never printed.
 
 **`watch --force` is create-then-retire.** The replacement pair is registered and
 written to the state file *before* the superseded SLICC and BlueBubbles webhooks

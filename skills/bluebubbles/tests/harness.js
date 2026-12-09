@@ -34,6 +34,8 @@ async function load(opts = {}) {
 return {
   cmdMessages,
   cmdSend,
+  cmdAttachment,
+  registerSecret,
   cmdWatch,
   cmdWatches,
   cmdUnwatch,
@@ -44,6 +46,9 @@ return {
     // Send goes through curl in prod; in tests route it via the stubbed api
     // so we still exercise cmdSend's soft/verify/dupe logic without a network.
     _sendTransport = async (body) => api('POST', '/api/v1/message/text', { body });
+  },
+  setCfg: (cfg) => {
+    _cfg = cfg;
   },
   setSendTransport: (fn) => {
     _sendTransport = fn;
@@ -78,7 +83,9 @@ return {
           log.push({ kind: 'rm', file });
           files.delete(file);
         },
-        mkdir: async () => {},
+        mkdir: async (dir) => {
+          log.push({ kind: 'mkdir', dir });
+        },
         readdir: async () => [...files.keys()].map((f) => path.basename(f)),
       },
     },
