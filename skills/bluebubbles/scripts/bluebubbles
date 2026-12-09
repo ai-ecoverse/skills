@@ -1330,7 +1330,13 @@ const MIME_EXT = {
 
 /** Strip terminal control characters from text a remote party controls. */
 function cleanForTerminal(s) {
-  return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
+  const raw = String(s == null ? '' : s);
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    out += c <= 0x1f || (c >= 0x7f && c <= 0x9f) ? ' ' : raw[i];
+  }
+  return out.trim();
 }
 
 /**
@@ -1342,7 +1348,10 @@ function safeAttachmentName(raw) {
   if (typeof raw !== 'string') return null;
   const name = raw.trim();
   if (!name || name.length > 200) return null;
-  if (/[\u0000-\u001f\u007f/\\]/.test(name)) return null;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f || name[i] === '/' || name[i] === '\\') return null;
+  }
   if (name === '.' || name === '..' || name.includes('..')) return null;
   if (/^[A-Za-z]:/.test(name) || name.startsWith('~')) return null;
   return name;
