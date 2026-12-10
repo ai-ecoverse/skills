@@ -4,7 +4,7 @@ description: >-
   Manage and query Cloudflare with `cf`, Cloudflare's own CLI for the
   entire API (zones, DNS, cache purge, WAF, Workers, KV, D1, R2, Access, API
   tokens, accounts), JSON by default, with `cf cli search` to find commands.
-  Covers building cf for SLICC, the OAuth device login, and sealing a
+  Covers installing cf on SLICC, the OAuth device login, and sealing a
   read-only API token with fnox so no credential sits on disk. Plus `cf-ext`
   for what the API cannot reach, from a logged-in dash.cloudflare.com tab:
   zone traffic analytics (requests, status codes, top paths, user agents,
@@ -54,38 +54,31 @@ cf zones list --name aem.live 2>/dev/null | jq -r '.[0].id'
 cf auth whoami | jq '{authenticated, authSource, email, accounts: [.accounts[].name]}'
 ```
 
-## 1. Install cf (build from source)
+## 1. Install cf
 
-`pnpm add -g cf` installs, but the published bundle doesn't run on slicc-jsh yet:
-
-- [ai-ecoverse/slicc-jsh#1269](https://github.com/ai-ecoverse/slicc-jsh/issues/1269):
-  minified `for (let e of …)` and `(...e)` bindings resolve to a same-named
-  import, so `cf` crashes on load (`reading 'toUpperCase'`).
-- [ai-ecoverse/slicc-jsh#1270](https://github.com/ai-ecoverse/slicc-jsh/issues/1270):
-  undici's `fetch` over https exits the process mid-body (exit 13, "unsettled
-  top-level await"), which kills `cf auth login` in its poll loop.
-
-[`assets/cf-slicc/build.sh`](assets/cf-slicc/build.sh) builds it from source. It
-fetches `cloudflare/cf` at a pinned, verified commit (`CF_REV` overrides it) into
-`~/src/cf`, installs its dependencies (about 5 minutes),
-and bundles it with `@ai-ecoverse/wasi-esbuild`. That bundle avoids the first
-bug. It also aliases `undici` to
-[`undici-shim.mjs`](assets/cf-slicc/undici-shim.mjs), which avoids the second:
-cf's dependencies only take `fetch`, `Headers`, `Response` and `FormData` from
-undici, and the shim hands those to the runtime's global `fetch`.
+This skill's package depends on Cloudflare's published `cf`, at the version its
+`package.json` pins (Renovate keeps it current). So adding the skill in
+`/opt/user` installs `cf` along with `cf-ext`, and both are commands. Nothing is
+built. That `cf` works on its own login (step 2); `install.sh` adds what the
+sealed token in step 3 needs.
 
 ```bash
-sh <skill>/assets/cf-slicc/build.sh      # asks for sudo once
+cd /opt/user && pnpm add <this skill's folder>   # SLICC 7, as root: cf-ext, and cf
+sh <skill>/assets/cf-slicc/install.sh            # asks for sudo once
 cf --version
 ```
 
-The script installs a root-owned copy in `/usr/local/lib/cf-slicc` and a `cf`
-wrapper ([`cf-wrapper.sh`](assets/cf-slicc/cf-wrapper.sh)) in `/usr/local/bin`.
-The wrapper runs cf through `fnox exec` once `CLOUDFLARE_API_TOKEN` is sealed,
-and on cf's own login before that. It has to be root-owned because the vault grant in
-step 3 names that path, and the vault refuses programs a non-root user could
-change. Once both issues are fixed, `pnpm add -g cf` should be enough, but the
-vault grant still needs a root-owned path.
+[`install.sh`](assets/cf-slicc/install.sh) adds the pinned `cf` to `/opt/user`
+if it isn't there at that version, then installs the `cf` wrapper
+([`cf-wrapper.sh`](assets/cf-slicc/cf-wrapper.sh)) in `/usr/local/bin`, ahead of
+the package's own `cf` on `PATH`. The wrapper runs
+`/usr/bin/node /opt/user/node_modules/cf/bin/cf` through `fnox exec` once
+`CLOUDFLARE_API_TOKEN` is sealed, and on cf's own login before that. Step 3's
+vault grant names that path, which stays the same across cf upgrades, and root
+owns everything under `/opt/user`.
+
+Outside SLICC, `npm install -g` this folder gives `cf-ext` only; install `cf`
+on its own (`npm install -g cf`).
 
 ## 2. Log in (OAuth device flow)
 
@@ -116,7 +109,7 @@ logged-in `cf` to do five things:
 
    ```toml
    [exec]
-   CLOUDFLARE_API_TOKEN = { argv = [["/usr/bin/node", "/usr/local/lib/cf-slicc/bin/cf"]] }
+   CLOUDFLARE_API_TOKEN = { argv = [["/usr/bin/node", "/opt/user/node_modules/cf/bin/cf"]] }
    ```
 4. Run `cf auth logout`, which deletes the on-disk OAuth tokens.
 
@@ -129,7 +122,7 @@ sh <skill>/assets/cf-slicc/seal-token.sh             # sudo approvals: fnox set,
 ```
 
 From then on the `cf` wrapper runs `fnox exec -- /usr/bin/node
-/usr/local/lib/cf-slicc/bin/cf …`. Any other program, curl and `node -e`
+/opt/user/node_modules/cf/bin/cf …`. Any other program, curl and `node -e`
 included, gets only the placeholder: fnox prints `CLOUDFLARE_API_TOKEN keeps its
 placeholder: seven's policy does not hand it to this command`.
 
