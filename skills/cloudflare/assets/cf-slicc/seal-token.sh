@@ -7,9 +7,9 @@ while [ $# -gt 0 ]; do case "$1" in
   --dry-run) DRY=1 ;; --days) DAYS=$2; shift ;; --name) NAME=$2; shift ;;
   *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
 HERE=$(cd "$(dirname "$0")" && pwd)
-CF=${CF:-"/usr/bin/node /usr/local/lib/cf-slicc/bin/cf"}
+CF=${CF:-"/usr/bin/node /opt/user/node_modules/cf/bin/cf"}
 POLICY=${SECRETS_POLICY:-/etc/slicc/secrets-policy.toml}
-GRANT='{ argv = [["/usr/bin/node", "/usr/local/lib/cf-slicc/bin/cf"]] }'
+GRANT='{ argv = [["/usr/bin/node", "/opt/user/node_modules/cf/bin/cf"]] }'
 W="$HOME/.cache/seal-token-$$"
 mkdir -p "$W"
 trap_rm() { rm -rf "$W"; }
@@ -39,7 +39,7 @@ console.error(`token "${name}": ${policies.map(p => p.permission_groups.length).
 ' "$W" "$NAME" "$EXP" || { trap_rm; exit 1; }
 
 if [ -n "$DRY" ]; then
-  $CF user tokens create --body "@$W/body.json" --dry-run | jget url
+  $CF user tokens create --body "$(cat "$W/body.json")" --dry-run | jget url
   echo
   echo "would set in $POLICY [exec]: CLOUDFLARE_API_TOKEN = $GRANT"
   trap_rm; exit 0
@@ -53,7 +53,7 @@ fi
 node "$HERE/exec-grant.mjs" CLOUDFLARE_API_TOKEN "$GRANT" < "$W/policy.old" > "$W/policy.toml" \
   || { trap_rm; echo "seal-token: could not prepare $POLICY; nothing was created" >&2; exit 1; }
 
-TOKEN=$($CF user tokens create --body "@$W/body.json" | jget value) || TOKEN=
+TOKEN=$($CF user tokens create --body "$(cat "$W/body.json")" | jget value) || TOKEN=
 if [ -z "$TOKEN" ]; then
   trap_rm; echo "seal-token: cf user tokens create returned no token; nothing was sealed and cf is still logged in" >&2; exit 1
 fi

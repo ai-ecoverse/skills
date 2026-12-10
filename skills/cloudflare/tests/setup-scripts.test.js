@@ -5,7 +5,7 @@ import test, { is, ok } from 'tst';
 import { setExecGrant } from '../assets/cf-slicc/exec-grant.mjs';
 
 const ASSETS = path.join(process.cwd(), 'assets/cf-slicc');
-const GRANT = '{ argv = [["/usr/bin/node", "/usr/local/lib/cf-slicc/bin/cf"]] }';
+const GRANT = '{ argv = [["/usr/bin/node", "/opt/user/node_modules/cf/bin/cf"]] }';
 const KEY = 'CLOUDFLARE_API_TOKEN';
 
 test('exec grant: added as a new [exec] table to an empty policy', () => {
@@ -65,7 +65,7 @@ function sandbox({
       `  "auth whoami  ") echo '{"accounts":[{"id":"a1","name":"Acct"}]}' ;;`,
       `  "user get  ") echo '{"id":"u1"}' ;;`,
       `  "user tokens permission-groups list") echo '[{"id":"g1","name":"Zone Read","scopes":["com.cloudflare.api.account.zone"]}]' ;;`,
-      `  "user tokens create --body"*) cat "${dir}/create.json" ;;`,
+      `  "user tokens create --body"*) printf '%s' "$5" > "${dir}/create-body"; cat "${dir}/create.json" ;;`,
       `  "auth logout  ") touch "${dir}/logged-out" ;;`,
       `esac`,
     ].join('\n')
@@ -95,6 +95,13 @@ test('seal-token: seals the minted value, sets the exact grant, logs cf out', ()
   is(s.read('fnox-stdin'), 'cf-token-value-123456');
   ok(/^set CLOUDFLARE_API_TOKEN --global/.test(s.read('fnox-args')));
   is(s.read('secrets-policy.toml'), `[exec]\n${KEY} = ${GRANT}\n`);
+  is(JSON.parse(s.read('create-body')).policies, [
+    {
+      effect: 'allow',
+      permission_groups: [{ id: 'g1' }],
+      resources: { 'com.cloudflare.api.account.a1': { 'com.cloudflare.api.account.zone.*': '*' } },
+    },
+  ]);
   ok(s.read('logged-out') !== null);
   ok(!r.stdout.includes('cf-token-value-123456') && !r.stderr.includes('cf-token-value-123456'));
 });
@@ -141,11 +148,9 @@ function wrapper(sealedOk) {
   const dir = fs.mkdtempSync(path.join(process.env.HOME || '/tmp', '.wrap-test-'));
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  fs.mkdirSync(path.join(dir, 'lib/bin'), { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, 'lib/bin/cf'),
-    'console.log("direct " + process.argv.slice(2).join(" "));\n'
-  );
+  const cf = path.join(dir, 'cf/bin/cf');
+  fs.mkdirSync(path.dirname(cf), { recursive: true });
+  fs.writeFileSync(cf, 'console.log("direct " + process.argv.slice(2).join(" "));\n');
   for (const [name, body] of [
     ['sealed', sealedOk ? 'exit 0' : 'exit 1'],
     ['fnox', 'echo "fnox $*"'],
@@ -155,17 +160,85 @@ function wrapper(sealedOk) {
   }
   const r = spawnSync('sh', [path.join(ASSETS, 'cf-wrapper.sh'), 'zones', 'list'], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CF_LIB: path.join(dir, 'lib') },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CF_BIN: cf },
   });
-  return { ...r, lib: path.join(dir, 'lib') };
+  return { ...r, cf };
 }
 
 test('cf wrapper: a sealed token runs cf through fnox exec with the granted argv', () => {
   const r = wrapper(true);
-  is(r.stdout.trim(), `fnox exec -- /usr/bin/node ${r.lib}/bin/cf zones list`);
+  is(r.stdout.trim(), `fnox exec -- /usr/bin/node ${r.cf} zones list`);
 });
 
 test('cf wrapper: without a sealed token cf runs directly on its own login', () => {
   const r = wrapper(false);
   is(r.stdout.trim(), 'direct zones list');
+});
+
+function install(have) {
+  const dir = fs.mkdtempSync(path.join(process.env.HOME || '/tmp', '.install-test-'));
+  const skill = path.join(dir, 'skill');
+  fs.mkdirSync(path.join(skill, 'assets'), { recursive: true });
+  fs.cpSync(ASSETS, path.join(skill, 'assets/cf-slicc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(skill, 'package.json'),
+    JSON.stringify({ dependencies: { cf: '9.8.7' } })
+  );
+  const root = path.join(dir, 'opt-user');
+  const cf = path.join(root, 'node_modules/cf');
+  fs.mkdirSync(path.join(cf, 'bin'), { recursive: true });
+  if (have) fs.writeFileSync(path.join(cf, 'package.json'), JSON.stringify({ version: have }));
+  fs.chmodSync(path.join(root, 'node_modules'), 0o700);
+  fs.writeFileSync(
+    path.join(cf, 'bin/cf'),
+    'console.log("cf " + process.argv.slice(2).join(" "));\n'
+  );
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  for (const [name, body] of [
+    ['sudo', `echo "$*" >> "${dir}/sudo-log"; exec "$@"`],
+    ['pnpm', `echo "$(pwd) $*" > "${dir}/pnpm-log"`],
+    ['chown', 'exit 0'],
+    ['sealed', 'exit 1'],
+  ]) {
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`);
+    fs.chmodSync(path.join(bin, name), 0o755);
+  }
+  const dest = path.join(dir, 'usr-local-bin/cf');
+  const r = spawnSync('sh', [path.join(skill, 'assets/cf-slicc/install.sh')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      CF_USER_ROOT: root,
+      CF_WRAPPER: dest,
+      CF_BIN: path.join(cf, 'bin/cf'),
+    },
+  });
+  const read = (f) =>
+    fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null;
+  return { ...r, root, dest, read };
+}
+
+test('install: adds the cf version the package pins to /opt/user, then the wrapper', () => {
+  const r = install('1.0.0');
+  is(r.status, 0, r.stderr);
+  is(r.read('pnpm-log'), `${r.root} add --ignore-scripts cf@9.8.7\n`);
+  is(fs.readFileSync(r.dest, 'utf8'), fs.readFileSync(path.join(ASSETS, 'cf-wrapper.sh'), 'utf8'));
+  is(r.stdout.trim(), 'cf --version');
+  is(r.read('sudo-log').split('\n').filter(Boolean).length, 1);
+});
+
+test('install: the pinned cf already in /opt/user is not installed again', () => {
+  const r = install('9.8.7');
+  is(r.status, 0, r.stderr);
+  is(r.read('pnpm-log'), null);
+  ok(fs.existsSync(r.dest));
+});
+
+test('install: a private /opt/user left by an earlier install is opened up for every user', () => {
+  const r = install('9.8.7');
+  is(r.status, 0, r.stderr);
+  is(fs.statSync(path.join(r.root, 'node_modules')).mode & 0o777, 0o755);
+  is(fs.statSync(path.join(r.root, 'node_modules/cf/bin/cf')).mode & 0o077, 0o044);
 });
