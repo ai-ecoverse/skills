@@ -188,6 +188,7 @@ function install(have) {
   const cf = path.join(root, 'node_modules/cf');
   fs.mkdirSync(path.join(cf, 'bin'), { recursive: true });
   if (have) fs.writeFileSync(path.join(cf, 'package.json'), JSON.stringify({ version: have }));
+  fs.chmodSync(path.join(root, 'node_modules'), 0o700);
   fs.writeFileSync(
     path.join(cf, 'bin/cf'),
     'console.log("cf " + process.argv.slice(2).join(" "));\n'
@@ -233,4 +234,11 @@ test('install: the pinned cf already in /opt/user is not installed again', () =>
   is(r.status, 0, r.stderr);
   is(r.read('pnpm-log'), null);
   ok(fs.existsSync(r.dest));
+});
+
+test('install: a private /opt/user left by an earlier install is opened up for every user', () => {
+  const r = install('9.8.7');
+  is(r.status, 0, r.stderr);
+  is(fs.statSync(path.join(r.root, 'node_modules')).mode & 0o777, 0o755);
+  is(fs.statSync(path.join(r.root, 'node_modules/cf/bin/cf')).mode & 0o077, 0o044);
 });

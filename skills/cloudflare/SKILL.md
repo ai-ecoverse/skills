@@ -69,7 +69,9 @@ cf --version
 ```
 
 [`install.sh`](assets/cf-slicc/install.sh) adds the pinned `cf` to `/opt/user`
-if it isn't there at that version, then installs the `cf` wrapper
+if it isn't there at that version, makes everything there readable by every
+user (`sudo` keeps a cone's `077` umask, which would leave it root-only), then
+installs the `cf` wrapper
 ([`cf-wrapper.sh`](assets/cf-slicc/cf-wrapper.sh)) in `/usr/local/bin`, ahead of
 the package's own `cf` on `PATH`. The wrapper runs
 `/usr/bin/node /opt/user/node_modules/cf/bin/cf` through `fnox exec` once
