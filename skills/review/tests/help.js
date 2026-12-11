@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+const nodeRequire = createRequire(import.meta.url);
 
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const WRITES = /write|mkdir|rm|unlink|rename|chmod|append|copy|symlink|truncate|open/i;
@@ -134,6 +137,8 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
     'fs/promises': nodeFs.promises,
     path,
     'node:path': path,
+    './lib/panel.js': nodeRequire('../scripts/lib/panel.js'),
+    'sliccy:exec': trap('sliccy:exec'),
     process: proc,
   };
   const req = (name) => (name in modules ? modules[name] : trap(name));

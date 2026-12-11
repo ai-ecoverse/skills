@@ -65,7 +65,7 @@ One object per invocation. `source` is required; everything else is used if pres
   "source": "check-llm-cliches",
   "id": "page-1",
   "title": "Security page",
-  "path": "/shared/security.md",
+  "path": "/home/drafts/security.md",
   "summary": "4 matches across 3 patterns",
   "severity": "warn",
   "findings": [
@@ -104,7 +104,7 @@ current `aem-ext review` and `aem-ext sweep` explicitly emit Publish.
 `review sweep` accepts the same CLI override, including in `--dry-run` output.
 
 ```bash
-review ingest mysource --path /shared/draft.md --primary-action-label 'Accept'
+review ingest mysource --path /home/drafts/draft.md --primary-action-label 'Accept'
 review sweep --org example --site docs --primary-action-label 'Publish' --dry-run
 ```
 

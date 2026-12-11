@@ -928,8 +928,8 @@ let state = {
   annotationsOpen: false,
 };
 
-function loadState(saved = slicc.getState()) {
-  if (saved && typeof saved === 'object') state = Object.assign(state, saved);
+function loadState(saved) {
+  if (saved && typeof saved === "object" && typeof saved.then !== "function") state = Object.assign(state, saved);
 }
 
 // Older standalone renderers omit sprinkle-init. Their host and iframe share
@@ -1396,10 +1396,8 @@ function toggleCommentDone(itemId, cid) {
   const curUrl = state.docItem && (state.docItem.previewUrl || state.docItem.liveUrl || '');
   if (typeof c.num === 'number' && reviewTabId && reviewTabUrl === curUrl
       && state.docItem && state.docItem.id === itemId) {
-    slicc.readFile('/workspace/skills/review/overlay/remove-marker.js').then(rmSrc => {
-      const code = 'window.__rvRemoveNum=' + c.num + ';window.__rvRemoveDone=' + c.done + ';\n' + rmSrc;
-      return slicc.browser.evalAsync({ targetId: reviewTabId }, code);
-    }).catch(() => {});  // non-fatal if tab closed or overlay not injected
+    job('overlay', { tab: reviewTabId, op: 'marker', num: c.num, done: !!c.done })
+      .catch(() => {});  // non-fatal if tab closed or overlay not injected
     // NOTE: slicc.lick('comment-done') removed. Scoop-side handler now obsolete for this path.
   }
 }
@@ -1418,8 +1416,18 @@ function toggleComment(id) {
 // ═══════════════════════════════════════════════════
 //  DOCUMENT VIEW
 // ═══════════════════════════════════════════════════
-// The primitive exec bridge works on runtimes predating exec.spawn's jsh migration.
-function quoteArg(value) { return "'" + String(value).replace(/'/g, "'\\''") + "'"; }
+// The frame has no exec and no browser: every command or tab operation is a job of the
+// panel's own cgi-bin/ (see `review cgi`). A job takes validated JSON parameters, never a
+// command string and never JS to evaluate.
+async function job(name, payload) {
+  const res = await fetch('cgi-bin/' + name, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  let out = null;
+  try { out = await res.json(); } catch (_) { /* no JSON body */ }
+  if (!res.ok) throw new Error((out && out.error) || ('cgi-bin/' + name + ' answered ' + res.status));
+  return out;
+}
 // ── Plan-B snapshot cache (url → decorated HTML string) ──────────────────────
 // Populated by captureSnapshot(); busted by the Reload button.
 const snapshotCache = new Map();
@@ -1439,36 +1447,23 @@ let speckActive = false;
 async function captureSnapshot(url, epoch) {
   // Return cached result if available (busted by Reload button).
   if (snapshotCache.has(url)) return snapshotCache.get(url);
-  // The snapshot builder is a static file installed alongside the sprinkle.
-  // It runs in the real playwright tab where EDS JS executes normally.
-  const builderPath = '/workspace/skills/review/overlay/snap-builder.js';
-  // Open a FOREGROUND tab — hidden tabs throttle IntersectionObserver so EDS
-  // lazy-loading stalls and sections never reach status="loaded".
-  const openRes = await slicc.exec.spawn(['playwright-cli', 'open', url, '--foreground']);
-  const tabMatch = (openRes.stdout || '').match(/\[targetId:\s*([^\]]+)\]/);
-  if (!tabMatch) return null;  // playwright unavailable — degrade to curl
-  const tabId = tabMatch[1].trim();
+  // The snapshot job opens a FOREGROUND tab (hidden tabs throttle IntersectionObserver so EDS
+  // lazy-loading stalls and sections never reach status="loaded"), runs overlay/snap-builder.js
+  // in it, and closes the tab again. Any failure degrades to the plain fetch.
   try {
+    const { result } = await job('snapshot', { url });
     if (epoch !== previewEpoch) return null;
-    // Part A1: use slicc.browser.evalAsync instead of playwright-cli eval-file subprocess.
-    // No temp file, no stdout pipe — evalAsync returns the value directly via structured clone.
-    const builderSrc = await slicc.readFile(builderPath);
-    const resultStr = await slicc.browser.evalAsync({ targetId: tabId }, builderSrc);
-    if (epoch !== previewEpoch) return null;
-    const { html } = JSON.parse(typeof resultStr === 'string' ? resultStr : JSON.stringify(resultStr));
+    const { html } = JSON.parse(typeof result === 'string' ? result : JSON.stringify(result));
     if (html) snapshotCache.set(url, html);
     return html || null;
   } catch (_) {
-    return null;  // builder failed — caller falls back to curl
-  } finally {
-    // tab-close still goes through exec (no slicc.browser.close exists).
-    slicc.exec.spawn(['playwright-cli', 'tab-close', '--tab', tabId]).catch(() => {});
+    return null;  // builder failed — caller falls back to the plain fetch
   }
 }
-async function previewCommand(command) {
+async function previewCommand(payload) {
   let timer;
   try {
-    return await Promise.race([slicc.exec(command), new Promise((_, reject) => {
+    return await Promise.race([job('render', payload), new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('Preview timed out. Check the source and retry.')), 25000);
     })]);
   } finally { clearTimeout(timer); }
@@ -1525,7 +1520,7 @@ async function openPreview(item, focusTitle = true) {
   try {
     let raw, format, base = item.path;
     if (/\.fountain$/i.test(item.path || '')) {
-      const r = await previewCommand('fountain render ' + quoteArg(item.path) + ' --json');
+      const r = await previewCommand({ op: 'fountain', path: item.path });
       if (r.exitCode !== 0) throw Error('Fountain renderer unavailable. Install the save-the-cat skill and retry. ' + (r.stderr || ''));
       const result = JSON.parse(r.stdout);
       if (typeof result.html !== 'string') throw Error('Fountain renderer returned no document.');
@@ -1544,7 +1539,7 @@ async function openPreview(item, focusTitle = true) {
           format = 'html';  // snapshot is already full HTML, not markdown
         } else {
           // Degraded path: plain curl → inert undecorated render (better than nothing).
-          const r = await previewCommand('curl -fL --max-time 20 ' + quoteArg(url));
+          const r = await previewCommand({ op: 'fetch', url });
           if (r.exitCode !== 0) throw Error('Could not fetch the preview. ' + (r.stderr || 'Check the URL and your access.'));
           raw = r.stdout; base = url;
         }
@@ -1592,7 +1587,9 @@ async function preparePreview(raw, base, format) {
     const type = ({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',svg:'image/svg+xml',woff:'font/woff',woff2:'font/woff2'})[path.split('.').pop().toLowerCase()];
     if (!type) return '';
     try {
-      const bytes = await slicc.readFileBinary(decodeURIComponent(path));
+      const res = await fetch('cgi-bin/file?path=' + encodeURIComponent(decodeURIComponent(path)));
+      if (!res.ok) return '';
+      const bytes = new Uint8Array(await res.arrayBuffer());
       let data = ''; for (const b of bytes) data += String.fromCharCode(b);
       return 'data:' + type + ';base64,' + btoa(data);
     } catch (_) { return ''; }
@@ -1817,10 +1814,8 @@ document.getElementById('reload-preview-btn').addEventListener('click', () => {
 });
 
 // ── "Open source ↗" — foreground tab + Pin Review overlay ──────────────────
-// Part A2: collapsed from 3 exec spawns to 1 exec + 1 slicc.browser.evalAsync.
-//   exec(playwright-cli open --foreground) is kept because slicc.browser.ensureTab
-//   does not foreground an existing tab and EDS IntersectionObserver needs a visible tab.
-//   The two overlay evals (seed flags + enter.resolved.js) are merged into one evalAsync.
+// Two jobs: `tab` opens a foreground tab (EDS IntersectionObserver needs a visible tab) and
+// `overlay` seeds the pins and injects the overlay in one evaluation.
 document.getElementById('preview-source-link').addEventListener('click', async (e) => {
   e.preventDefault();
   const url = state.docItem && (state.docItem.previewUrl || state.docItem.liveUrl || '');
@@ -1829,24 +1824,13 @@ document.getElementById('preview-source-link').addEventListener('click', async (
   link.textContent = 'Opening…';
   const _t0 = Date.now();
   try {
-    // (a) One exec spawn to open a foreground tab (no foreground API on slicc.browser).
-    const openRes = await slicc.exec.spawn(['playwright-cli', 'open', url, '--foreground']);
-    const tabMatch = (openRes.stdout || '').match(/\[targetId:\s*([^\]]+)\]/);
-    if (!tabMatch) throw new Error('tab open failed');
-    const tabId = tabMatch[1].trim();
-    reviewTabId = tabId;   // Part B: remember tab for Pin Review / comment-done
+    // (a) The tab job opens a foreground tab and remembers it as one this panel owns.
+    const { tab: tabId } = await job('tab', { op: 'open', url });
+    reviewTabId = tabId;   // remember tab for Pin Review / comment-done
     reviewTabUrl = url;    // bind it to this card's URL (guards against stale cross-card targeting)
-    // (b) Read overlay source + seed pins + inject — single browser.evalAsync call.
-    //     Merges what was previously 2 subprocess evals (seed + eval-file).
-    const pinUrl = url;
-    const storedPins = (state.pins && state.pins[pinUrl]) || [];
-    const overlaySrc = await slicc.readFile('/shared/review-overlay/enter.resolved.js');
-    const seedAndInject =
-      '(function(){' +
-        'window.__sliccWantAdd=false;' +
-        'window.__sliccReviewAll=' + JSON.stringify(storedPins) + ';' +
-      '})();\n' + overlaySrc;
-    await slicc.browser.evalAsync({ targetId: tabId }, seedAndInject);
+    // (b) Seed the stored pins and inject the overlay (display only) in one overlay job.
+    const storedPins = (state.pins && state.pins[url]) || [];
+    await job('overlay', { tab: tabId, op: 'inject', pins: storedPins, wantAdd: false });
     console.log('[review] open-source latency:', Date.now() - _t0, 'ms');
   } catch (_) {
     // Overlay injection failure is non-fatal — tab still opened.
@@ -1855,9 +1839,9 @@ document.getElementById('preview-source-link').addEventListener('click', async (
   }
 });
 
-// ── Pin Review toggle — Part B3: direct slicc.browser injection, no lick ─────
+// ── Pin Review toggle — Part B3: direct overlay job, no lick ─────────────────
 // Formerly emitted toggle-review-mode lick → scoop seeded pins + injected overlay.
-// Now the sprinkle does it directly: read pins from state, evalAsync entry or exit.
+// Now the sprinkle does it directly: read pins from state, run the overlay job (inject or exit).
 // (reviewModeActive is declared above, next to reviewTabId.)
 document.getElementById('review-mode-btn').addEventListener('click', async () => {
   reviewModeActive = !reviewModeActive;
@@ -1878,13 +1862,7 @@ document.getElementById('review-mode-btn').addEventListener('click', async () =>
       // Inject / re-inject overlay in add mode, seeding stored pins first.
       const url = state.docItem && (state.docItem.previewUrl || state.docItem.liveUrl || '');
       const storedPins = (state.pins && url && state.pins[url]) || [];
-      const overlaySrc = await slicc.readFile('/shared/review-overlay/enter.resolved.js');
-      const inject =
-        '(function(){' +
-          'window.__sliccWantAdd=true;' +
-          'window.__sliccReviewAll=' + JSON.stringify(storedPins) + ';' +
-        '})();\n' + overlaySrc;
-      await slicc.browser.evalAsync({ targetId: reviewTabId }, inject);
+      await job('overlay', { tab: reviewTabId, op: 'inject', pins: storedPins, wantAdd: true });
       // Mutually exclusive with Speck: turn Speck off if active.
       if (speckActive) {
         speckActive = false;
@@ -1893,8 +1871,7 @@ document.getElementById('review-mode-btn').addEventListener('click', async () =>
       }
     } else {
       // Exit add mode (crosshair off, markers stay).
-      const exitSrc = await slicc.readFile('/workspace/skills/review/overlay/exit.js');
-      await slicc.browser.evalAsync({ targetId: reviewTabId }, exitSrc);
+      await job('overlay', { tab: reviewTabId, op: 'exit' });
     }
   } catch (_) { /* overlay op failed — UI state already toggled, not fatal */ }
   // NOTE: slicc.lick removed. Scoop-side toggle-review-mode handler is now obsolete
@@ -1946,7 +1923,7 @@ document.getElementById('back-btn').addEventListener('click', () => {
 // ═══════════════════════════════════════════════════
 //  SLICC EVENTS
 // ═══════════════════════════════════════════════════
-slicc.on('update', async (msg) => {
+async function applyUpdate(msg) {
   if (!msg || !msg.action) return;
 
   if (msg.action === 'load-items') {
@@ -2077,7 +2054,7 @@ slicc.on('update', async (msg) => {
 
   else if (msg.action === 'request-pins') {
     // Part B6: this round-trip is no longer used internally — B3 seeds pins directly
-    // into the tab via slicc.browser.evalAsync at inject time. Handler kept for
+    // into the tab through the overlay job at inject time. Handler kept for
     // backwards-compat with any external callers (e.g. legacy scoop code).
     const url = msg.url;
     const pins = (state.pins && state.pins[url]) ? state.pins[url] : [];
@@ -2148,7 +2125,39 @@ slicc.on('update', async (msg) => {
       sortedComments((state.comments && state.comments[itemId]) || []).forEach(c => renderCommentEntry(el.commentsLog, c, itemId));
     });
   }
-});
+}
+
+// ═══════════════════════════════════════════════════
+//  INBOX — messages from the agent (`review send`)
+// ═══════════════════════════════════════════════════
+// SLICC 7 pushes nothing into a panel, so the panel reads cgi-bin/inbox, a log of
+// {seq, ts, msg} lines, and applies every message newer than state.inboxSeq. The seq it
+// last applied is part of the saved state, so a reload replays nothing twice.
+let inboxBusy = false;
+async function pollInbox() {
+  if (inboxBusy || !_stateReady) return;
+  inboxBusy = true;
+  try {
+    const res = await fetch('cgi-bin/inbox', { cache: 'no-store' });
+    if (!res.ok) return;
+    const entries = [];
+    for (const line of (await res.text()).split('\n')) {
+      if (!line.trim()) continue;
+      try { const e = JSON.parse(line); if (Number.isInteger(e.seq) && e.msg) entries.push(e); } catch (_) { /* torn line */ }
+    }
+    entries.sort((a, b) => a.seq - b.seq);
+    // A log that restarted (deleted, or a new install) counts from 1 again.
+    if (entries.length && entries[entries.length - 1].seq < (state.inboxSeq || 0)) { state.inboxSeq = 0; saveState(); }
+    for (const e of entries) {
+      if (e.seq <= (state.inboxSeq || 0)) continue;
+      try { await applyUpdate(e.msg); } catch (err) { console.error('[review] inbox message', e.seq, err); }
+      state.inboxSeq = e.seq;
+      saveState();
+    }
+  } catch (_) { /* no cgi-bin here: the panel still works from its saved state */ }
+  finally { inboxBusy = false; }
+}
+setInterval(pollInbox, 2000);
 
 // ═══════════════════════════════════════════════════
 //  ICON RENDER HELPER
@@ -2180,7 +2189,12 @@ function doInit(saved) {
     renderQueue();
     showView('queue');
   }
+  pollInbox();
 }
+
+// SLICC 7 sends no sprinkle-init: read the saved state at once. A host that does send it
+// finds _initDone set and ignores the message.
+Promise.resolve().then(() => slicc.getState()).then((saved) => doInit(saved), () => {});
 
 window.addEventListener('message', function onSprinkleInit(e) {
   if (!e.data || e.data.type !== 'sprinkle-init') return;

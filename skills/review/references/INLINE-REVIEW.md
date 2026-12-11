@@ -52,8 +52,8 @@ Saving notes emits no edit request. Clicking Send to agent emits:
 {
   "action": "submit-revisions",
   "data": {
-    "id": "review:/shared/draft.fountain",
-    "path": "/shared/draft.fountain",
+    "id": "review:/home/drafts/draft.fountain",
+    "path": "/home/drafts/draft.fountain",
     "url": "",
     "format": "fountain",
     "batchId": "unique-batch-id",
@@ -68,14 +68,14 @@ agent/scoop must record handled batch IDs so replayed events do not apply edits
 twice. Acknowledge the batch after checking the source change:
 
 ```sh
-sprinkle send review '{"action":"revisions-result","batchId":"unique-batch-id","status":"applied"}'
+review send '{"action":"revisions-result","batchId":"unique-batch-id","status":"applied"}'
 ```
 
 If the source cannot be changed, return a failure. The panel returns those notes
 to draft state and displays the explanation so the user can retry:
 
 ```sh
-sprinkle send review '{"action":"revisions-result","batchId":"unique-batch-id","status":"failed","message":"The source moved. Restore the file before retrying."}'
+review send '{"action":"revisions-result","batchId":"unique-batch-id","status":"failed","message":"The source moved. Restore the file before retrying."}'
 ```
 
 The source is re-read on Reload; no generated output or stale preview is written

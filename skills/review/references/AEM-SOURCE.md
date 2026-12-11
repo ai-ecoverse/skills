@@ -186,7 +186,7 @@ in-sprinkle visual review; all three were evaluated:
 
 ### (a) `aem get` → VFS → serve locally → Pin Review (mirrors Speck)
 
-**How it would work:** `aem-ext get /drafts/wac-demo.md --output /shared/...`,
+**How it would work:** `aem-ext get /drafts/wac-demo.md --output /home/drafts/...`,
 serve the markdown from a local preview URL, inject the overlay.
 
 **Measured result: NOT viable for rendered fidelity.**
@@ -231,7 +231,7 @@ review mechanism, but acceptable as a fallback for rough location notes.**
 **How it works today (Pin Review):** the cone navigates a browser tab to the
 preview URL, injects `enter.resolved.js`, and uses the existing Pin Review
 overlay. This is already implemented and working. Pins attach to DOM selectors,
-survive reflow, and POST back to the review sprinkle via the webhook.
+survive reflow, and POST back to the review panel via the webhook (`review send`).
 
 **Extension for AEM:** when a card is selected in the review queue, the cone:
 1. Opens (or navigates) a tab to `card.previewUrl`

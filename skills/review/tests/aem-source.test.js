@@ -91,11 +91,28 @@ async function review(
   );
   try {
     await run(
-      (name) => (name === 'sliccy:exec' ? { exec } : { die: (_msg, opts) => exit(opts.exitCode) }),
+      (name) => {
+        if (name === 'sliccy:exec') return { exec };
+        // The panel inbox is stubbed: a message sent to the panel is recorded as the
+        // pseudo-argv ['sprinkle', 'send', 'review', json] the assertions below read.
+        if (name === './lib/panel.js') {
+          return {
+            Refused: class extends Error {},
+            send: async (_fs, _dir, raw) => {
+              const r = await exec.spawn(['sprinkle', 'send', 'review', raw]);
+              if (r.exitCode !== 0) throw new Error(String(r.stderr || r.stdout || 'send failed'));
+            },
+          };
+        }
+        if (name === 'fs') return {};
+        if (name === 'path') return path;
+        if (name === 'sliccy:skill') return {};
+        return { die: (_msg, opts) => exit(opts.exitCode) };
+      },
       {
         argv,
         exit,
-        env,
+        env: { HOME: '/home/test', ...env },
         stdout: {
           write: (s) => {
             stdout += s;

@@ -13,6 +13,11 @@
 const { exec } = require('sliccy:exec');
 const cli = require('sliccy:cli');
 
+const fs = require('fs');
+const nodePath = require('path');
+const skill = require('sliccy:skill');
+const panel = require('./lib/panel.js');
+
 const KNOWN_INTEGRATIONS = ['pangram', 'check-llm-cliches'];
 
 function helpText() {
@@ -22,9 +27,14 @@ function helpText() {
     '                    [--primary-action-label LABEL]',
     '                    [--org ORG --site SITE] (for aem-ext)',
     '       review sources',
+    '       review install [--dir DIR] [--webhook-url URL] [--speck-webhook-url URL]',
+    '       review send \'<json>\'   (or: review send -  to read the JSON from stdin)',
     '       review sweep --org ORG --site SITE [--never-published] [--stale]',
     '                   [--include-assets] [--snapshot NAME] [--dry-run]',
     '                   [--primary-action-label LABEL]',
+    '',
+    'review install puts the panel (template, overlay, cgi-bin) in ~/sprinkles/review;',
+    'review send queues one action for the open panel (see SKILL.md for the actions).',
     '',
     'Discover review-compatible commands and attach their findings to the',
     'review sprinkle. Protocol: skills/review/references/SOURCE_PROTOCOL.md',
@@ -128,17 +138,19 @@ async function invokeSource(cmd, filePath, id) {
   return json;
 }
 
+// The panel reads its messages from an inbox file in its folder (SLICC 7 has no
+// `sprinkle send`); a failure here is the same "open the panel, then re-run" case.
 async function sprinkleSend(msg) {
-  const r = await exec.spawn(['sprinkle', 'send', 'review', JSON.stringify(msg)]);
-  if (r.exitCode !== 0) {
-    const err = new Error(
-      (r.stderr || r.stdout || 'sprinkle send failed').toString().trim() ||
-        'sprinkle send review exited ' + r.exitCode
-    );
-    err.exitCode = r.exitCode;
-    throw err;
+  try {
+    return await panel.send(fs, panelDir(), JSON.stringify(msg));
+  } catch (e) {
+    if (e instanceof panel.Refused) {
+      const err = new Error(e.message);
+      err.exitCode = 1;
+      throw err;
+    }
+    throw e;
   }
-  return r;
 }
 
 function stableCardId(filePath, sources) {
@@ -263,6 +275,63 @@ async function cmdSweep() {
   if (failed > 0) process.exit(1);
 }
 
+// ── panel: install, send, cgi (SLICC 7 sprinkle bridge) ─────────────────────
+// The panel lives in ~/sprinkles/review. The sprinkle frame has no exec and no
+// browser, so it calls the cgi jobs of this command through its cgi-bin/ wrappers.
+function panelDir() {
+  if (typeof flags.dir === 'string' && flags.dir) return nodePath.resolve(flags.dir);
+  const home = (process.env && process.env.HOME) || '';
+  if (!home) cli.die('HOME is not set: pass --dir <folder>', { exitCode: 2, prefix: '' });
+  return nodePath.join(home, 'sprinkles', 'review');
+}
+
+async function readStdinText() {
+  if (process.stdin && process.stdin.isTTY) return '';
+  return fs.readFileSync(0, 'utf8');
+}
+
+async function panelCommand(which) {
+  try {
+    if (which === 'install') {
+      const root = nodePath.resolve((typeof skill.dir === 'string' && skill.dir) ? skill.dir : __dirname, '..');
+      const r = panel.install({
+        fs, pkgRoot: root, dir: panelDir(),
+        webhook: typeof flags['webhook-url'] === 'string' ? flags['webhook-url'] : undefined,
+        speckWebhook: typeof flags['speck-webhook-url'] === 'string' ? flags['speck-webhook-url'] : undefined,
+      });
+      if (flags.json) process.stdout.write(JSON.stringify(r, null, 2) + '\n');
+      else {
+        process.stdout.write('review panel: ' + r.dir + (r.changed.length ? ' (' + r.changed.length + ' file(s) written)' : ' (up to date)') + '\n');
+        process.stdout.write('webhook: ' + (r.webhookUrl || '(none: pins are not delivered; pass --webhook-url)') + '\n');
+        process.stdout.write('open it with: panel open sprinkle:review\n');
+      }
+      return;
+    }
+    if (which === 'send') {
+      const arg = positional[1];
+      const raw = arg === '-' ? await readStdinText() : arg;
+      if (!raw) cli.die("usage: review send '<json>'  |  review send -", { exitCode: 2, prefix: '' });
+      const r = panel.send(fs, panelDir(), raw);
+      if (flags.json) process.stdout.write(JSON.stringify(r) + '\n');
+      return;
+    }
+    // which === 'cgi': one job per call, CGI/1.1 in, CGI response out.
+    const name = positional[1];
+    const body = process.env.REQUEST_METHOD === 'POST' ? await readStdinText() : '';
+    const out = await panel.cgi(name, {
+      env: process.env, stdin: body, fs, dir: process.cwd(),
+      exec: require('sliccy:exec'), now: () => Date.now(),
+      browser: () => require('sliccy:browser'),
+      log: (m) => process.stderr.write(m + '\n'),
+    });
+    process.stdout.write(out);
+  } catch (err) {
+    if (err && err.name === 'NodeExitError') throw err;
+    process.stderr.write('review ' + which + ': ' + (err && err.message ? err.message : String(err)) + '\n');
+    process.exit(err instanceof panel.Refused ? 2 : 1);
+  }
+}
+
 const parsed = process.argv.parseFlags();
 const { positional, flags, subcommand } = parsed;
 const cmd = subcommand || positional[0];
@@ -278,6 +347,11 @@ try {
   }
   if (flags['primary-action-label'] !== undefined && !actionLabel(flags['primary-action-label'])) {
     cli.die('--primary-action-label requires a non-empty label', { exitCode: 2, prefix: '' });
+  }
+
+  if (cmd === 'install' || cmd === 'send' || cmd === 'cgi') {
+    await panelCommand(cmd);
+    process.exit(0);
   }
 
   if (cmd === 'sweep') {
@@ -367,9 +441,9 @@ try {
     }
   } catch (err) {
     process.stderr.write(
-      '[review] sprinkle send failed: ' + (err && err.message ? err.message : String(err)) + '\n'
+      '[review] sending to the panel failed: ' + (err && err.message ? err.message : String(err)) + '\n'
     );
-    process.stderr.write('[review] open the review sprinkle, then re-run. Dumping payload:\n');
+    process.stderr.write('[review] run `review install && panel open sprinkle:review`, then re-run. Dumping payload:\n');
     process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
     process.exit(1);
   }
