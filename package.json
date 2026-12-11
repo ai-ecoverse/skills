@@ -16,7 +16,7 @@
     "release": "semantic-release"
   },
   "devDependencies": {
-    "@ai-ecoverse/biome-jsh": "6.260.25",
+    "@ai-ecoverse/biome-jsh": "6.260.26",
     "@ai-ecoverse/slicc-cdp": "2.15.14",
     "@ai-ecoverse/slicc-jsh": "0.64.18",
     "@ai-ecoverse/slicc-kernel": "1.204.0",
