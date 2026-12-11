@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review'), 'utf8')
-  // an AsyncFunction body can't start with the hashbang: blank it, keeping line numbers
   .replace(/^#!.*/, '');
 // Live SLICC CI installs only the skill under test. Cross-skill aemCard
 // fixtures need skills/aem; skip those cases when it is absent.
@@ -93,8 +92,6 @@ async function review(
     await run(
       (name) => {
         if (name === 'sliccy:exec') return { exec };
-        // The panel inbox is stubbed: a message sent to the panel is recorded as the
-        // pseudo-argv ['sprinkle', 'send', 'review', json] the assertions below read.
         if (name === './lib/panel.js') {
           return {
             Refused: class extends Error {},

@@ -1,11 +1,4 @@
 'use strict';
-// panel.js — the review panel's SLICC 7 side: install, the agent -> panel inbox,
-// and the cgi-bin jobs the sprinkle frame calls. Everything the host provides
-// (fs, exec, browser, env) is passed in, so tests run it with mocks.
-//
-// The frame can only call this through `cgi-bin/<name>`, and each job takes
-// validated JSON parameters, never a command string and never JS to evaluate:
-// the page scripts it injects are the overlay files in the sprinkle folder.
 
 const path = require('path');
 
@@ -15,10 +8,10 @@ const ACTIONS = [
   'request-pins', 'remove-pin', 'revisions-result', 'set-review-mode', 'set-speck',
   'clear-pins',
 ];
-const JOBS = ['tab', 'snapshot', 'overlay', 'render', 'file'];
+const JOBS = ['tab', 'snapshot', 'overlay', 'render', 'file', 'ack'];
+const ACK = 'inbox.ack';
 const INBOX = 'inbox.jsonl';
-const MAX_MESSAGE = 48 * 1024;      // one inbox line
-const KEEP_LINES = 200;              // after compaction
+const MAX_MESSAGE = 48 * 1024;
 const COMPACT_AT = 256 * 1024;
 const MAX_TABS = 20;
 const EVAL_MS = 25000;
@@ -35,8 +28,6 @@ class Refused extends Error {
   }
 }
 
-// ── inbox: agent -> panel ────────────────────────────────────────────────────
-
 function parseInbox(text) {
   const out = [];
   for (const line of String(text || '').split('\n')) {
@@ -44,17 +35,22 @@ function parseInbox(text) {
     try {
       const e = JSON.parse(line);
       if (e && Number.isInteger(e.seq) && e.msg && typeof e.msg === 'object') out.push(e);
-    } catch (_) { /* a torn line is skipped */ }
+    } catch (_) {}
   }
   return out;
+}
+
+function readAck(fs, dir) {
+  try {
+    const n = parseInt(fs.readFileSync(path.join(dir, ACK), 'utf8'), 10);
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  } catch (_) { return 0; }
 }
 
 function readInbox(fs, dir) {
   try { return parseInbox(fs.readFileSync(path.join(dir, INBOX), 'utf8')); } catch (_) { return []; }
 }
 
-// Append one message with the next sequence number. The panel keeps the last seq
-// it applied in its own state, so a reload replays nothing twice.
 function send(fs, dir, raw, now = Date.now()) {
   let msg;
   try { msg = JSON.parse(raw); } catch (_) { throw new Refused('review send: the argument is not JSON'); }
@@ -73,21 +69,26 @@ function send(fs, dir, raw, now = Date.now()) {
   fs.appendFileSync(file, line, { mode: 0o644 });
   try {
     if (fs.statSync(file).size > COMPACT_AT) {
-      const keep = readInbox(fs, dir).slice(-KEEP_LINES).map((e) => JSON.stringify(e)).join('\n') + '\n';
-      fs.writeFileSync(file + '.tmp', keep, { mode: 0o644 });
-      fs.renameSync(file + '.tmp', file);
+      const acked = readAck(fs, dir);
+      const all2 = readInbox(fs, dir);
+      const keep = all2.filter((e, i2) => e.seq > acked || i2 === all2.length - 1);
+      if (keep.length < all2.length) {
+        fs.writeFileSync(file + '.tmp', keep.map((e) => JSON.stringify(e)).join('\n') + '\n', { mode: 0o644 });
+        fs.renameSync(file + '.tmp', file);
+      }
     }
-  } catch (_) { /* compaction is best effort */ }
+  } catch (_) {}
   return { seq };
 }
 
-// ── install ──────────────────────────────────────────────────────────────────
-
-function cgiWrapper(name) {
-  return `#!/bin/sh\n# ${name}: runs the review package's job of this name. Parameters arrive as CGI\n# environment and JSON on stdin; nothing here is built into a shell command.\nexec review cgi ${name}\n`;
+function cgiWrapper(name, reviewPath) {
+  return `#!/bin/sh\nexec '${reviewPath}' cgi ${name}\n`;
 }
 const INBOX_SCRIPT = `#!/bin/sh
-# inbox: GET answers the agent's messages, one JSON object per line (seq, ts, msg).
+if [ "$HTTP_SEC_FETCH_SITE" = "cross-site" ]; then
+  printf 'Status: 403 Forbidden\\r\\nContent-Type: application/json\\r\\n\\r\\n{"error":"cross-site request refused"}'
+  exit 0
+fi
 printf 'Content-Type: text/plain; charset=utf-8\\r\\nCache-Control: no-store\\r\\n\\r\\n'
 [ -f inbox.jsonl ] && cat inbox.jsonl
 exit 0
@@ -101,21 +102,27 @@ function webhookUrl(value, flag) {
   return String(value);
 }
 
-// Write only what differs: editing a sprinkle file reloads its open panel.
 function put(fs, file, content, mode, changed) {
   let same = false;
-  try { same = fs.readFileSync(file, 'utf8') === content; } catch (_) { /* absent */ }
+  try { same = fs.readFileSync(file, 'utf8') === content; } catch (_) {}
   if (!same) { fs.writeFileSync(file, content, { mode }); changed.push(file); }
   fs.chmodSync(file, mode);
 }
 
-function install({ fs, pkgRoot, dir, webhook, speckWebhook }) {
+function reviewCommandPath(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value) || /['\\\s\0]/.test(value)) {
+    throw new Refused('install: could not find the absolute path of the review command');
+  }
+  return value;
+}
+
+function install({ fs, pkgRoot, dir, webhook, speckWebhook, reviewPath }) {
+  const reviewBin = reviewCommandPath(reviewPath);
   const read = (p) => fs.readFileSync(path.join(pkgRoot, p), 'utf8');
   const changed = [];
   const mk = (d) => { fs.mkdirSync(d, { recursive: true, mode: 0o755 }); fs.chmodSync(d, 0o755); };
   mk(dir); mk(path.join(dir, 'overlay')); mk(path.join(dir, 'cgi-bin'));
 
-  // Webhook URLs persist in config.json so a re-install keeps them.
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')); } catch (_) { cfg = {}; }
   if (webhook !== undefined) cfg.webhookUrl = webhookUrl(webhook, '--webhook-url');
@@ -132,12 +139,10 @@ function install({ fs, pkgRoot, dir, webhook, speckWebhook }) {
     .split('__WEBHOOK_URL__').join(cfg.webhookUrl)
     .split('__SPECK_WEBHOOK_URL__').join(cfg.speckWebhookUrl);
   put(fs, path.join(dir, 'enter.resolved.js'), resolved, 0o644, changed);
-  for (const j of JOBS) put(fs, path.join(dir, 'cgi-bin', j), cgiWrapper(j), 0o755, changed);
+  for (const j of JOBS) put(fs, path.join(dir, 'cgi-bin', j), cgiWrapper(j, reviewBin), 0o755, changed);
   put(fs, path.join(dir, 'cgi-bin', 'inbox'), INBOX_SCRIPT, 0o755, changed);
   return { dir, changed, webhookUrl: cfg.webhookUrl, speckWebhookUrl: cfg.speckWebhookUrl };
 }
-
-// ── cgi jobs ─────────────────────────────────────────────────────────────────
 
 function httpUrl(value, what = 'url') {
   if (typeof value !== 'string' || value.length > 2048) throw new Refused(`${what}: expected a string of at most 2048 characters`);
@@ -152,9 +157,9 @@ function homePath(value) {
     throw new Refused('path: expected an absolute path');
   }
   if (value.split('/').some((s) => s === '..' || s === '.')) throw new Refused('path: . and .. segments are refused');
-  const p = value.startsWith('/shared/') ? '/home/' + value.slice('/shared/'.length) : value;
-  if (!p.startsWith('/home/')) throw new Refused('path: only files under /home are readable', 403);
-  return p;
+  if (value.startsWith('/shared/')) throw new Refused('path: /shared does not exist on SLICC 7, use the /home/... path');
+  if (!value.startsWith('/home/')) throw new Refused('path: only files under /home are readable', 403);
+  return value;
 }
 
 function readTabs(fs, dir) {
@@ -168,7 +173,6 @@ function writeTabs(fs, dir, tabs) {
   fs.writeFileSync(path.join(dir, 'tabs.json'), JSON.stringify(Object.fromEntries(keep)) + '\n', { mode: 0o644 });
 }
 
-// Eval is limited to tabs this panel opened: a tab id has to be in tabs.json.
 function ownedTab(ctx, id) {
   if (typeof id !== 'string' || !TAB_ID.test(id)) throw new Refused('tab: expected a tab id');
   if (!readTabs(ctx.fs, ctx.dir)[id]) throw new Refused('tab: not a tab the review panel opened', 403);
@@ -188,7 +192,7 @@ async function closeTab(ctx, id) {
   const tabs = readTabs(ctx.fs, ctx.dir);
   delete tabs[id];
   writeTabs(ctx.fs, ctx.dir, tabs);
-  try { await ctx.exec.spawn(['playwright-cli', 'tab-close', '--tab', id]); } catch (_) { /* already gone */ }
+  try { await ctx.exec.spawn(['playwright-cli', 'tab-close', '--tab', id]); } catch (_) {}
 }
 
 function withTimeout(promise, ms, what) {
@@ -212,7 +216,6 @@ function jsonAnswer(value, status = 200) {
 }
 
 const jobs = {
-  // POST {op:'open', url} -> {tab}; POST {op:'close', tab}
   async tab(ctx, req) {
     if (req.method !== 'POST') throw new Refused('POST only', 405);
     const p = req.json;
@@ -224,7 +227,6 @@ const jobs = {
     throw new Refused('op: open or close');
   },
 
-  // POST {url} -> {html}: render in a foreground tab so the page's own JS decorates it.
   async snapshot(ctx, req) {
     if (req.method !== 'POST') throw new Refused('POST only', 405);
     const url = httpUrl(req.json.url);
@@ -238,7 +240,6 @@ const jobs = {
     }
   },
 
-  // POST {tab, op:'inject', pins:[...], wantAdd} | {tab, op:'exit'} | {tab, op:'marker', num, done}
   async overlay(ctx, req) {
     if (req.method !== 'POST') throw new Refused('POST only', 405);
     const p = req.json;
@@ -262,7 +263,6 @@ const jobs = {
     return jsonAnswer({ result: out === undefined ? null : out });
   },
 
-  // POST {op:'fountain', path} | {op:'fetch', url} -> {exitCode, stdout, stderr}
   async render(ctx, req) {
     if (req.method !== 'POST') throw new Refused('POST only', 405);
     const p = req.json;
@@ -274,7 +274,14 @@ const jobs = {
     return jsonAnswer({ exitCode: r.exitCode, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') });
   },
 
-  // GET ?path=/shared/x.png -> the bytes of an image or font under /home
+  async ack(ctx, req) {
+    if (req.method !== 'POST') throw new Refused('POST only', 405);
+    const n = req.json.seq;
+    if (!Number.isInteger(n) || n < 0) throw new Refused('seq: expected a non-negative integer');
+    if (n > readAck(ctx.fs, ctx.dir)) ctx.fs.writeFileSync(path.join(ctx.dir, ACK), String(n) + '\n', { mode: 0o644 });
+    return jsonAnswer({ ack: n });
+  },
+
   async file(ctx, req) {
     if (req.method !== 'GET') throw new Refused('GET only', 405);
     const p = homePath(req.query.path);
@@ -284,13 +291,21 @@ const jobs = {
   },
 };
 
+function refuseCrossSite(env) {
+  if (String(env.HTTP_SEC_FETCH_SITE || '').toLowerCase() === 'cross-site') throw new Refused('cross-site request refused', 403);
+  if (env.HTTP_ORIGIN) {
+    let host = '';
+    try { host = new URL(env.HTTP_ORIGIN).host; } catch (_) { host = ''; }
+    if (!host || host !== env.HTTP_HOST) throw new Refused('cross-origin request refused', 403);
+  }
+}
+
 function parseQuery(qs) {
   const out = {};
   for (const [k, v] of new URLSearchParams(qs || '')) out[k] = v;
   return out;
 }
 
-// Runs one job from its CGI environment; returns the CGI response text/bytes.
 async function cgi(name, ctx) {
   const env = ctx.env || {};
   const respond = (a) => {
@@ -300,7 +315,9 @@ async function cgi(name, ctx) {
   try {
     if (!JOBS.includes(name)) throw new Refused(`unknown job ${JSON.stringify(name)}`, 404);
     const req = { method: env.REQUEST_METHOD || 'GET', query: parseQuery(env.QUERY_STRING), json: {} };
+    refuseCrossSite(env);
     if (req.method === 'POST') {
+      if (!/^application\/json\s*(;|$)/i.test(env.CONTENT_TYPE || '')) throw new Refused('Content-Type: application/json is required', 415);
       try { req.json = JSON.parse(String(ctx.stdin || '') || '{}'); } catch (_) { throw new Refused('body: not JSON'); }
       if (!req.json || typeof req.json !== 'object' || Array.isArray(req.json)) throw new Refused('body: expected a JSON object');
     }

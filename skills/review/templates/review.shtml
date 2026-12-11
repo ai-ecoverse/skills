@@ -485,6 +485,8 @@
     #annotation-popup { max-width:calc(100vw - 24px); max-height:calc(100vh - 24px); overflow:auto; }
     #annotation-popup:focus-within { border-color:var(--s2-accent); }
     #annotation-note { min-height:72px; }
+    #panel-error { position:fixed; left:8px; right:8px; bottom:8px; z-index:50; padding:8px 12px; border:1px solid var(--s2-negative); border-radius:6px; background:var(--s2-bg-layer-2); color:var(--s2-content-default); overflow-wrap:anywhere; }
+    #panel-error[hidden] { display:none; }
     .preview-error { align-self:center; padding:24px; overflow-wrap:anywhere; }
     #doc-filename:focus-visible { outline:2px solid var(--link); outline-offset:4px; }
 
@@ -712,6 +714,7 @@
   <!-- ════════════════════════════
        QUEUE VIEW
   ════════════════════════════ -->
+  <div id="panel-error" role="alert" hidden></div>
   <div id="queue-view" class="view hidden">
     <div class="top-bar">
       <i data-lucide="clipboard-list" class="sprinkle-icon lg"></i>
@@ -1397,7 +1400,7 @@ function toggleCommentDone(itemId, cid) {
   if (typeof c.num === 'number' && reviewTabId && reviewTabUrl === curUrl
       && state.docItem && state.docItem.id === itemId) {
     job('overlay', { tab: reviewTabId, op: 'marker', num: c.num, done: !!c.done })
-      .catch(() => {});  // non-fatal if tab closed or overlay not injected
+      .catch((error) => panelError('Marking the pin done on the page', error));
     // NOTE: slicc.lick('comment-done') removed. Scoop-side handler now obsolete for this path.
   }
 }
@@ -1416,15 +1419,21 @@ function toggleComment(id) {
 // ═══════════════════════════════════════════════════
 //  DOCUMENT VIEW
 // ═══════════════════════════════════════════════════
-// The frame has no exec and no browser: every command or tab operation is a job of the
-// panel's own cgi-bin/ (see `review cgi`). A job takes validated JSON parameters, never a
-// command string and never JS to evaluate.
+let panelErrorTimer = null;
+function panelError(what, error) {
+  const el = document.getElementById('panel-error');
+  if (!el) return;
+  el.textContent = what + ': ' + ((error && error.message) || String(error));
+  el.hidden = false;
+  clearTimeout(panelErrorTimer);
+  panelErrorTimer = setTimeout(() => { el.hidden = true; }, 8000);
+}
 async function job(name, payload) {
   const res = await fetch('cgi-bin/' + name, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
   });
   let out = null;
-  try { out = await res.json(); } catch (_) { /* no JSON body */ }
+  try { out = await res.json(); } catch (_) {}
   if (!res.ok) throw new Error((out && out.error) || ('cgi-bin/' + name + ' answered ' + res.status));
   return out;
 }
@@ -1447,9 +1456,6 @@ let speckActive = false;
 async function captureSnapshot(url, epoch) {
   // Return cached result if available (busted by Reload button).
   if (snapshotCache.has(url)) return snapshotCache.get(url);
-  // The snapshot job opens a FOREGROUND tab (hidden tabs throttle IntersectionObserver so EDS
-  // lazy-loading stalls and sections never reach status="loaded"), runs overlay/snap-builder.js
-  // in it, and closes the tab again. Any failure degrades to the plain fetch.
   try {
     const { result } = await job('snapshot', { url });
     if (epoch !== previewEpoch) return null;
@@ -1457,7 +1463,7 @@ async function captureSnapshot(url, epoch) {
     if (html) snapshotCache.set(url, html);
     return html || null;
   } catch (_) {
-    return null;  // builder failed — caller falls back to the plain fetch
+    return null;
   }
 }
 async function previewCommand(payload) {
@@ -1824,16 +1830,14 @@ document.getElementById('preview-source-link').addEventListener('click', async (
   link.textContent = 'Opening…';
   const _t0 = Date.now();
   try {
-    // (a) The tab job opens a foreground tab and remembers it as one this panel owns.
     const { tab: tabId } = await job('tab', { op: 'open', url });
-    reviewTabId = tabId;   // remember tab for Pin Review / comment-done
+    reviewTabId = tabId;
     reviewTabUrl = url;    // bind it to this card's URL (guards against stale cross-card targeting)
-    // (b) Seed the stored pins and inject the overlay (display only) in one overlay job.
     const storedPins = (state.pins && state.pins[url]) || [];
     await job('overlay', { tab: tabId, op: 'inject', pins: storedPins, wantAdd: false });
     console.log('[review] open-source latency:', Date.now() - _t0, 'ms');
-  } catch (_) {
-    // Overlay injection failure is non-fatal — tab still opened.
+  } catch (error) {
+    panelError('Open source', error);
   } finally {
     link.textContent = 'Open source ↗';
   }
@@ -1873,7 +1877,7 @@ document.getElementById('review-mode-btn').addEventListener('click', async () =>
       // Exit add mode (crosshair off, markers stay).
       await job('overlay', { tab: reviewTabId, op: 'exit' });
     }
-  } catch (_) { /* overlay op failed — UI state already toggled, not fatal */ }
+  } catch (error) { panelError('Pin Review', error); }
   // NOTE: slicc.lick removed. Scoop-side toggle-review-mode handler is now obsolete
   // for the mechanical overlay op; it may still handle legacy external callers.
 });
@@ -2127,12 +2131,6 @@ async function applyUpdate(msg) {
   }
 }
 
-// ═══════════════════════════════════════════════════
-//  INBOX — messages from the agent (`review send`)
-// ═══════════════════════════════════════════════════
-// SLICC 7 pushes nothing into a panel, so the panel reads cgi-bin/inbox, a log of
-// {seq, ts, msg} lines, and applies every message newer than state.inboxSeq. The seq it
-// last applied is part of the saved state, so a reload replays nothing twice.
 let inboxBusy = false;
 async function pollInbox() {
   if (inboxBusy || !_stateReady) return;
@@ -2143,10 +2141,9 @@ async function pollInbox() {
     const entries = [];
     for (const line of (await res.text()).split('\n')) {
       if (!line.trim()) continue;
-      try { const e = JSON.parse(line); if (Number.isInteger(e.seq) && e.msg) entries.push(e); } catch (_) { /* torn line */ }
+      try { const e = JSON.parse(line); if (Number.isInteger(e.seq) && e.msg) entries.push(e); } catch (_) {}
     }
     entries.sort((a, b) => a.seq - b.seq);
-    // A log that restarted (deleted, or a new install) counts from 1 again.
     if (entries.length && entries[entries.length - 1].seq < (state.inboxSeq || 0)) { state.inboxSeq = 0; saveState(); }
     for (const e of entries) {
       if (e.seq <= (state.inboxSeq || 0)) continue;
@@ -2154,7 +2151,8 @@ async function pollInbox() {
       state.inboxSeq = e.seq;
       saveState();
     }
-  } catch (_) { /* no cgi-bin here: the panel still works from its saved state */ }
+    if (entries.length) job('ack', { seq: state.inboxSeq || 0 }).catch(() => {});
+  } catch (_) {}
   finally { inboxBusy = false; }
 }
 setInterval(pollInbox, 2000);
@@ -2192,14 +2190,15 @@ function doInit(saved) {
   pollInbox();
 }
 
-// SLICC 7 sends no sprinkle-init: read the saved state at once. A host that does send it
-// finds _initDone set and ignores the message.
-Promise.resolve().then(() => slicc.getState()).then((saved) => doInit(saved), () => {});
+Promise.resolve().then(() => slicc.getState()).then((saved) => {
+  if (saved && typeof saved === 'object' && Object.keys(saved).length) doInit(saved);
+  else setTimeout(() => doInit(saved), 300);
+}, () => {});
 
 window.addEventListener('message', function onSprinkleInit(e) {
   if (!e.data || e.data.type !== 'sprinkle-init') return;
   window.removeEventListener('message', onSprinkleInit);
-  doInit(slicc.getState());
+  Promise.resolve(slicc.getState()).then((saved) => doInit(saved), () => doInit());
 }, false);
 
 // A missing init event is not permission to assume an empty saved queue.

@@ -1,4 +1,5 @@
 import test, { is, ok } from 'tst';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,8 +12,8 @@ const panel = require('../scripts/lib/panel.js');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'review-'));
 const TAB = 'ABCDEF0123456789';
+const REVIEW = '/opt/user/node_modules/@ai-ecoverse/review/scripts/review';
 
-// ── review send ─────────────────────────────────────────────────────────────
 test('send appends numbered lines to inbox.jsonl, one per message', () => {
   const dir = tmp();
   is(panel.send(fs, dir, '{"action":"load-items","items":[]}', 1), { seq: 1 });
@@ -41,19 +42,43 @@ test('every action the panel handles is accepted by send, and the template handl
   is([...new Set(handled)].sort(), [...panel.ACTIONS].sort());
 });
 
-test('sequence numbers continue after a compaction', () => {
+test('compaction never drops a message the panel has not acknowledged', async () => {
   const dir = tmp();
-  const big = 'x'.repeat(40000);
-  for (let i = 0; i < 8; i++) panel.send(fs, dir, JSON.stringify({ action: 'add-comment', id: 'a', text: big }));
-  const seqs = panel.readInbox(fs, dir).map((e) => e.seq);
-  is(seqs[seqs.length - 1], 8);
-  is(panel.send(fs, dir, '{"action":"clear-pins"}').seq, 9);
+  const pad = 'x'.repeat(2000);
+  for (let i = 0; i < 250; i++) {
+    panel.send(fs, dir, JSON.stringify({ action: 'ensure-item', id: 'card-' + i, title: pad }));
+    panel.send(fs, dir, JSON.stringify({ action: 'add-findings', id: 'card-' + i, source: 's', summary: pad }));
+  }
+  const all = panel.readInbox(fs, dir);
+  is(all.length, 500);
+  is(all.map((e) => e.seq), Array.from({ length: 500 }, (_, i) => i + 1));
+  is(new Set(all.filter((e) => e.msg.action === 'ensure-item').map((e) => e.msg.id)).size, 250);
 });
 
-// ── review install ──────────────────────────────────────────────────────────
+test('after an ack, compaction drops only acknowledged lines and keeps the numbering', async () => {
+  const dir = tmp();
+  const pad = 'x'.repeat(40000);
+  for (let i = 0; i < 8; i++) panel.send(fs, dir, JSON.stringify({ action: 'add-comment', id: 'a', text: pad }));
+  is(panel.readInbox(fs, dir).length, 8);
+  const ack = await panel.cgi('ack', { fs, dir, env: { REQUEST_METHOD: 'POST', CONTENT_TYPE: 'application/json' }, stdin: '{"seq":5}' });
+  ok(ack.toString().includes('Status: 200'));
+  panel.send(fs, dir, JSON.stringify({ action: 'add-comment', id: 'a', text: pad }));
+  is(panel.readInbox(fs, dir).map((e) => e.seq), [6, 7, 8, 9]);
+  is(panel.send(fs, dir, '{"action":"clear-pins"}').seq, 10);
+});
+
+test('an ack never moves backwards, and is refused when it is not a number', async () => {
+  const dir = tmp();
+  const ack = (body) => panel.cgi('ack', { fs, dir, env: { REQUEST_METHOD: 'POST', CONTENT_TYPE: 'application/json' }, stdin: JSON.stringify(body) });
+  await ack({ seq: 7 });
+  await ack({ seq: 3 });
+  is(fs.readFileSync(path.join(dir, 'inbox.ack'), 'utf8').trim(), '7');
+  ok((await ack({ seq: '9' })).toString().includes('Status: 400'));
+});
+
 test('install lays out the panel, resolves the webhook, is idempotent and keeps panel data', () => {
   const dir = path.join(tmp(), 'sprinkles', 'review');
-  const r1 = panel.install({ fs, pkgRoot: root, dir, webhook: 'https://hooks.example/review' });
+  const r1 = panel.install({ fs, pkgRoot: root, dir, webhook: 'https://hooks.example/review', reviewPath: REVIEW });
   ok(r1.changed.length > 10);
   for (const f of ['review.shtml', 'enter.resolved.js', 'overlay/enter.js', 'overlay/snap-builder.js', 'cgi-bin/inbox', 'cgi-bin/tab', 'cgi-bin/overlay']) {
     ok(fs.existsSync(path.join(dir, f)), f);
@@ -61,25 +86,31 @@ test('install lays out the panel, resolves the webhook, is idempotent and keeps 
   const resolved = fs.readFileSync(path.join(dir, 'enter.resolved.js'), 'utf8');
   ok(resolved.includes("WEBHOOK_URL = 'https://hooks.example/review'"));
   ok(!resolved.includes('__WEBHOOK_URL__') && !resolved.includes('__SPECK_WEBHOOK_URL__'));
-  // cgi-bin and its scripts: owner-writable only, scripts executable
   is(fs.statSync(path.join(dir, 'cgi-bin')).mode & 0o777, 0o755);
   is(fs.statSync(path.join(dir, 'cgi-bin/tab')).mode & 0o777, 0o755);
   is(fs.statSync(path.join(dir, 'review.shtml')).mode & 0o022, 0);
-  ok(fs.readFileSync(path.join(dir, 'cgi-bin/tab'), 'utf8').startsWith('#!/bin/sh\n'));
-  // panel data survives, nothing is rewritten, the webhook is remembered
+  is(fs.readFileSync(path.join(dir, 'cgi-bin/tab'), 'utf8'), `#!/bin/sh\nexec '${REVIEW}' cgi tab\n`);
   panel.send(fs, dir, '{"action":"clear-pins"}');
   fs.writeFileSync(path.join(dir, 'tabs.json'), '{}\n');
-  const r2 = panel.install({ fs, pkgRoot: root, dir });
+  const r2 = panel.install({ fs, pkgRoot: root, dir, reviewPath: REVIEW });
   is(r2.changed, []);
   is(r2.webhookUrl, 'https://hooks.example/review');
   is(panel.readInbox(fs, dir).length, 1);
   is(fs.readFileSync(path.join(dir, 'tabs.json'), 'utf8'), '{}\n');
 });
 
+test('install refuses a review path that is relative or holds a quote', () => {
+  for (const bad of ['review', "/opt/it's/review", '', undefined]) {
+    let err = '';
+    try { panel.install({ fs, pkgRoot: root, dir: path.join(tmp(), 'r'), reviewPath: bad }); } catch (e) { err = e.message; }
+    ok(err.includes('absolute path'), String(bad));
+  }
+});
+
 test('install refuses a webhook that is not a plain http(s) URL', () => {
   for (const bad of ["javascript:alert(1)", "https://x/'+alert(1)+'", 'not a url']) {
     let err = '';
-    try { panel.install({ fs, pkgRoot: root, dir: path.join(tmp(), 'r'), webhook: bad }); } catch (e) { err = e.message; }
+    try { panel.install({ fs, pkgRoot: root, dir: path.join(tmp(), 'r'), webhook: bad, reviewPath: REVIEW }); } catch (e) { err = e.message; }
     ok(err.includes('--webhook-url'), bad);
   }
 });
@@ -89,10 +120,9 @@ test('the shipped overlay placeholders are the two install resolves', () => {
   is([...new Set(src.match(/__[A-Z_]*WEBHOOK_URL__/g))].sort(), ['__SPECK_WEBHOOK_URL__', '__WEBHOOK_URL__']);
 });
 
-// ── cgi jobs ────────────────────────────────────────────────────────────────
 function setup(extra = {}) {
   const dir = path.join(tmp(), 'review');
-  panel.install({ fs, pkgRoot: root, dir, webhook: 'https://hooks.example/r' });
+  panel.install({ fs, pkgRoot: root, dir, webhook: 'https://hooks.example/r', reviewPath: REVIEW });
   const spawned = [];
   const evals = [];
   const ctx = {
@@ -100,8 +130,8 @@ function setup(extra = {}) {
     exec: { spawn: async (argv) => { spawned.push(argv); return extra.spawn ? extra.spawn(argv) : { exitCode: 0, stdout: `opened [targetId: ${TAB}]`, stderr: '' }; } },
     browser: () => ({ evalAsync: async (tab, src) => { evals.push({ tab, src }); return extra.evalResult ?? { ok: true }; } }),
   };
-  const call = async (name, method, body, query = '') => {
-    const out = await panel.cgi(name, { ...ctx, env: { REQUEST_METHOD: method, QUERY_STRING: query }, stdin: body === undefined ? '' : JSON.stringify(body) });
+  const call = async (name, method, body, query = '', env = {}) => {
+    const out = await panel.cgi(name, { ...ctx, env: { REQUEST_METHOD: method, QUERY_STRING: query, CONTENT_TYPE: 'application/json', ...env }, stdin: body === undefined ? '' : JSON.stringify(body) });
     const text = out.toString('utf8');
     const at = text.indexOf('\r\n\r\n');
     const head = text.slice(0, at);
@@ -174,12 +204,12 @@ test('snapshot job opens a tab, runs the builder file, and always closes the tab
 
 test('render job runs fixed argv: fountain on a /home path, curl on an http(s) URL', async () => {
   const t = setup({ spawn: async () => ({ exitCode: 0, stdout: 'OUT', stderr: '' }) });
-  is(JSON.parse((await t.call('render', 'POST', { op: 'fountain', path: '/shared/a b.fountain' })).text).stdout, 'OUT');
+  is(JSON.parse((await t.call('render', 'POST', { op: 'fountain', path: '/home/a b.fountain' })).text).stdout, 'OUT');
   is(t.spawned[0], ['fountain', 'render', '/home/a b.fountain', '--json']);
   await t.call('render', 'POST', { op: 'fetch', url: 'https://example.com/a?b=c d' });
   is(t.spawned[1], ['curl', '-fL', '--max-time', '20', 'https://example.com/a?b=c%20d']);
   for (const body of [
-    { op: 'fountain', path: '/etc/passwd' }, { op: 'fountain', path: '/home/../etc/x' },
+    { op: 'fountain', path: '/etc/passwd' }, { op: 'fountain', path: '/shared/a.fountain' }, { op: 'fountain', path: '/home/../etc/x' },
     { op: 'fountain', path: 'relative' }, { op: 'fountain', path: '-x' },
     { op: 'fetch', url: 'file:///etc/passwd' }, { op: 'sh', cmd: 'id' }, {},
   ]) {
@@ -191,12 +221,12 @@ test('render job runs fixed argv: fountain on a /home path, curl on an http(s) U
 test('file job serves images and fonts under /home, nothing else', async () => {
   const t = setup();
   const home = tmp();
-  const real = panel.homePath('/shared/x.png');
-  is(real, '/home/x.png');
-  // the job reads the mapped path; serve it from a stub fs
+  let shared = '';
+  try { panel.homePath('/shared/x.png'); } catch (e) { shared = e.message; }
+  ok(shared.includes('/shared does not exist on SLICC 7'));
   const png = Buffer.from([137, 80, 78, 71]);
   const ctx = { fs: { readFileSync: (p) => { if (p !== '/home/pics/x.png') throw new Error('ENOENT ' + p); return png; } }, dir: home };
-  const out = await panel.cgi('file', { ...ctx, env: { REQUEST_METHOD: 'GET', QUERY_STRING: 'path=' + encodeURIComponent('/shared/pics/x.png') } });
+  const out = await panel.cgi('file', { ...ctx, env: { REQUEST_METHOD: 'GET', QUERY_STRING: 'path=' + encodeURIComponent('/home/pics/x.png') } });
   const text = out.toString('latin1');
   ok(text.includes('Status: 200') && text.includes('Content-Type: image/png'));
   ok(out.subarray(out.length - 4).equals(png));
@@ -209,13 +239,12 @@ test('file job serves images and fonts under /home, nothing else', async () => {
 test('an unknown job, a bad body and an exception answer JSON errors, not a crash', async () => {
   const t = setup();
   is((await t.call('shell', 'POST', {})).status, 404);
-  const bad = await panel.cgi('tab', { fs, dir: t.dir, env: { REQUEST_METHOD: 'POST' }, stdin: 'not json' });
+  const bad = await panel.cgi('tab', { fs, dir: t.dir, env: { REQUEST_METHOD: 'POST', CONTENT_TYPE: 'application/json' }, stdin: 'not json' });
   ok(bad.toString().includes('Status: 400'));
   const boom = setup({ spawn: async () => { throw new Error('boom'); } });
   is((await boom.call('tab', 'POST', { op: 'open', url: 'https://example.com/' })).status, 500);
 });
 
-// ── the shipped panel ───────────────────────────────────────────────────────
 test('the template uses only the SLICC 7 frame bridge', () => {
   const tpl = fs.readFileSync(path.join(root, 'templates/review.shtml'), 'utf8');
   for (const gone of ['slicc.on(', 'slicc.exec', 'slicc.browser', 'readFileBinary', '/workspace/', '/shared/']) {
@@ -223,7 +252,6 @@ test('the template uses only the SLICC 7 frame bridge', () => {
   }
   const used = new Set([...tpl.matchAll(/\bslicc\.([A-Za-z]+)/g)].map((m) => m[1]));
   for (const name of used) ok(['lick', 'getState', 'setState', 'readFile', 'name'].includes(name), `slicc.${name}`);
-  // every cgi-bin target the panel fetches is a job install ships
   const targets = new Set([
     ...[...tpl.matchAll(/cgi-bin\/([a-z]+)/g)].map((m) => m[1]),
     ...[...tpl.matchAll(/\bjob\('([a-z]+)'/g)].map((m) => m[1]),
@@ -233,33 +261,57 @@ test('the template uses only the SLICC 7 frame bridge', () => {
   for (const j of [...panel.JOBS, 'inbox']) ok(targets.has(j), `panel never calls ${j}`);
 });
 
-test('every job wrapper hands the job name to review cgi, and nothing else', () => {
+test('every job wrapper execs the absolute review path with its job name, and nothing else', () => {
   const dir = path.join(tmp(), 'r');
-  panel.install({ fs, pkgRoot: root, dir });
+  panel.install({ fs, pkgRoot: root, dir, reviewPath: REVIEW });
   for (const j of panel.JOBS) {
-    const body = fs.readFileSync(path.join(dir, 'cgi-bin', j), 'utf8');
-    ok(body.trimEnd().split('\n').pop() === `exec review cgi ${j}`, j);
-    ok(!/\$[A-Za-z{(]/.test(body), `${j} interpolates nothing`);
+    is(fs.readFileSync(path.join(dir, 'cgi-bin', j), 'utf8'), `#!/bin/sh\nexec '${REVIEW}' cgi ${j}\n`);
   }
 });
 
-test('the template script parses, and its poller applies the inbox by seq', () => {
+test('the inbox script refuses a cross-site request and otherwise prints the log', () => {
+  const dir = path.join(tmp(), 'r');
+  panel.install({ fs, pkgRoot: root, dir, reviewPath: REVIEW });
+  panel.send(fs, dir, '{"action":"clear-pins"}');
+  const script = path.join(dir, 'cgi-bin/inbox');
+  const run = (env) => spawnSync('sh', [script], { cwd: dir, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  const bad = run({ HTTP_SEC_FETCH_SITE: 'cross-site' });
+  ok(bad.stdout.includes('403') && !bad.stdout.includes('clear-pins'));
+  ok(run({ HTTP_SEC_FETCH_SITE: 'same-origin' }).stdout.includes('clear-pins'));
+});
+
+test('cgi refuses cross-site and cross-origin requests and non-JSON POSTs, and changes nothing', async () => {
+  const t = setup();
+  const open = { op: 'open', url: 'https://example.com/' };
+  is((await t.call('tab', 'POST', open, '', { HTTP_SEC_FETCH_SITE: 'cross-site' })).status, 403);
+  is((await t.call('tab', 'POST', open, '', { HTTP_ORIGIN: 'https://evil.example', HTTP_HOST: 'localhost:8787' })).status, 403);
+  is((await t.call('tab', 'POST', open, '', { HTTP_ORIGIN: 'null', HTTP_HOST: 'localhost:8787' })).status, 403);
+  is((await t.call('tab', 'POST', open, '', { CONTENT_TYPE: 'text/plain' })).status, 415);
+  is((await t.call('tab', 'POST', open, '', { CONTENT_TYPE: 'application/x-www-form-urlencoded' })).status, 415);
+  is((await t.call('file', 'GET', undefined, 'path=/home/a.png', { HTTP_SEC_FETCH_SITE: 'cross-site' })).status, 403);
+  is(t.spawned.length, 0);
+  is((await t.call('tab', 'POST', open, '', { HTTP_SEC_FETCH_SITE: 'same-origin', HTTP_ORIGIN: 'http://h:1', HTTP_HOST: 'h:1', CONTENT_TYPE: 'application/json; charset=utf-8' })).status, 200);
+});
+
+test('hydration uses saved state at once, and gives a host a moment to send its own init first', async () => {
   const tpl = fs.readFileSync(path.join(root, 'templates/review.shtml'), 'utf8');
-  const scripts = [...tpl.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-  ok(scripts.length > 0);
-  for (const src of scripts) new Function(src); // throws on a syntax error
-  const start = tpl.indexOf('async function pollInbox()');
-  const body = tpl.slice(start, tpl.indexOf('setInterval(pollInbox', start));
-  const applied = [];
-  const state = { inboxSeq: 2 };
-  const text = [1, 2, 3, 4].map((seq) => JSON.stringify({ seq, ts: 0, msg: { action: 'clear-pins', n: seq } })).join('\n') + '\n{torn';
-  const run = new Function(
-    'state', 'fetch', 'applyUpdate', 'saveState', 'console', '_stateReady',
-    `let inboxBusy=false;\n${body}\nreturn pollInbox;`
-  )(state, async () => ({ ok: true, text: async () => text }), async (m) => { applied.push(m.n); }, () => {}, console, true);
-  return run().then(() => {
-    is(applied, [3, 4]);
-    is(state.inboxSeq, 4);
-    return run().then(() => is(applied, [3, 4], 'a second poll replays nothing'));
-  });
+  const start = tpl.indexOf('Promise.resolve().then(() => slicc.getState())');
+  const block = tpl.slice(start, tpl.indexOf('}, () => {});', start) + '}, () => {});'.length);
+  const run = async (saved) => {
+    const inits = [];
+    const timers = [];
+    new Function('slicc', 'doInit', 'setTimeout', block)(
+      { getState: async () => saved }, (s) => inits.push(s), (fn) => timers.push(fn)
+    );
+    await new Promise((r) => setImmediate(r));
+    return { inits, timers };
+  };
+  const full = await run({ items: [1] });
+  is(full.inits, [{ items: [1] }]);
+  is(full.timers.length, 0);
+  const fresh = await run(undefined);
+  is(fresh.inits, []);
+  is(fresh.timers.length, 1);
+  const handler = tpl.slice(tpl.indexOf("window.addEventListener('message', function onSprinkleInit"));
+  ok(handler.includes('Promise.resolve(slicc.getState()).then((saved) => doInit(saved)'));
 });

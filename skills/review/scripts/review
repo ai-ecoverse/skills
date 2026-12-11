@@ -75,8 +75,7 @@ function withFilingCone(msg, env) {
 async function which(cmd) {
   const r = await exec('which ' + escapeShellArg(cmd) + ' 2>/dev/null');
   if (r.exitCode === 0) return true;
-  // SLICC 6 registered .jsh commands without always exposing them to nested `which`;
-  // SLICC 7 has them in /usr/bin. The --help probe stays for SLICC 6.
+  // SLICC registers .jsh commands without always exposing them to nested `which`.
   try {
     const probe = await exec.spawn([cmd, '--help']);
     return probe.exitCode !== 127;
@@ -138,8 +137,6 @@ async function invokeSource(cmd, filePath, id) {
   return json;
 }
 
-// The panel reads its messages from an inbox file in its folder (SLICC 7 has no
-// `sprinkle send`); a failure here is the same "open the panel, then re-run" case.
 async function sprinkleSend(msg) {
   try {
     return await panel.send(fs, panelDir(), JSON.stringify(msg));
@@ -275,9 +272,6 @@ async function cmdSweep() {
   if (failed > 0) process.exit(1);
 }
 
-// ── panel: install, send, cgi (SLICC 7 sprinkle bridge) ─────────────────────
-// The panel lives in ~/sprinkles/review. The sprinkle frame has no exec and no
-// browser, so it calls the cgi jobs of this command through its cgi-bin/ wrappers.
 function panelDir() {
   if (typeof flags.dir === 'string' && flags.dir) return nodePath.resolve(flags.dir);
   const home = (process.env && process.env.HOME) || '';
@@ -295,7 +289,7 @@ async function panelCommand(which) {
     if (which === 'install') {
       const root = nodePath.resolve((typeof skill.dir === 'string' && skill.dir) ? skill.dir : __dirname, '..');
       const r = panel.install({
-        fs, pkgRoot: root, dir: panelDir(),
+        fs, pkgRoot: root, dir: panelDir(), reviewPath: nodePath.resolve(process.argv[1] || ''),
         webhook: typeof flags['webhook-url'] === 'string' ? flags['webhook-url'] : undefined,
         speckWebhook: typeof flags['speck-webhook-url'] === 'string' ? flags['speck-webhook-url'] : undefined,
       });
@@ -315,7 +309,6 @@ async function panelCommand(which) {
       if (flags.json) process.stdout.write(JSON.stringify(r) + '\n');
       return;
     }
-    // which === 'cgi': one job per call, CGI/1.1 in, CGI response out.
     const name = positional[1];
     const body = process.env.REQUEST_METHOD === 'POST' ? await readStdinText() : '';
     const out = await panel.cgi(name, {

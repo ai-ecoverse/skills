@@ -37,7 +37,7 @@ panel open sprinkle:review                        # your cone becomes its owner
 `cgi-bin/` into `~/sprinkles/review` (`--dir` to choose another folder). It is
 idempotent: it rewrites only files whose content changed (an edit reloads an open panel)
 and never touches the panel's own data (`inbox.jsonl`, `tabs.json`, `config.json`).
-Run it as the user who will own the panel, from the cone: a sprinkle script that its
+The cgi wrappers run the absolute path of the `review` that installed them, so they work with a minimal `PATH`; run `review install` again after moving the package. Run it as the user who will own the panel, from the cone: a sprinkle script that its
 owner doesn't own, or that others can write, is refused. Pin comments reach the agent
 through a webhook; give its URL with `review install --webhook-url URL
 [--speck-webhook-url URL]` (see [EXTERNAL-PAGES.md](references/EXTERNAL-PAGES.md)). The URLs are kept in `config.json`.
@@ -55,11 +55,11 @@ A sprinkle frame has only `slicc.lick()`, `slicc.readFile()`/`exists()` (under `
 - **Agent to panel:** `review send '<json>'` appends `{seq, ts, msg}` to `inbox.jsonl`
   in the panel folder. The panel polls `cgi-bin/inbox` every 2 s and applies each
   message newer than the `seq` it saved in its state, so a reload replays nothing twice.
-  Messages are at most 48 KB; the log keeps the newest 200 lines once it passes 256 KB.
+  Messages are at most 48 KB. The panel acknowledges what it applied (`inbox.ack`), and past 256 KB the log drops only acknowledged lines, so a message sent before the panel opened is never lost.
 - **Large or quoted JSON:** `review send -` reads the message from stdin, so nothing has to be shell-quoted.
 - **Panel to agent:** `slicc.lick()`, as before (see [Lick Events](#lick-events)).
 - **Commands and tabs:** the frame calls jobs of its `cgi-bin/` (`tab`, `snapshot`,
-  `overlay`, `render`, `file`). Each takes validated JSON, never a command string or
+  `overlay`, `render`, `file`). Each takes validated JSON (`Content-Type: application/json`, refused when cross-site), never a command string or
   script text. Page scripts are the overlay files in the panel folder; the browser
   work uses `sliccy:browser`, and only tabs the panel opened itself (listed in
   `tabs.json`) can be evaluated in.
