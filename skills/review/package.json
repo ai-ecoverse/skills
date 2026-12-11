@@ -1,0 +1,20 @@
+{
+  "name": "@ai-ecoverse/review",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The review CLI for jsh: ingest review-compatible sources (pangram, check-llm-cliches, aem-ext) into the review sprinkle backlog, and sweep an AEM site for unpublished pages. Ships the sprinkle template and the Pin Review overlay. `pnpm add` it in /opt/user on SLICC 7 to get `review`, or `npm install -g` this folder to put it on PATH.",
+  "bin": {
+    "review": "scripts/review"
+  },
+  "files": [
+    "scripts",
+    "overlay",
+    "templates",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

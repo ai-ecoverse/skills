@@ -1,4 +1,5 @@
-// review.jsh — ingest review-compatible sources into the sprinkle backlog
+#!/usr/bin/env jsh
+// review — ingest review-compatible sources into the sprinkle backlog
 // Protocol: references/SOURCE_PROTOCOL.md
 //
 // Usage:
@@ -64,7 +65,8 @@ function withFilingCone(msg, env) {
 async function which(cmd) {
   const r = await exec('which ' + escapeShellArg(cmd) + ' 2>/dev/null');
   if (r.exitCode === 0) return true;
-  // SLICC registers .jsh commands without always exposing them to nested `which`.
+  // SLICC 6 registered .jsh commands without always exposing them to nested `which`;
+  // SLICC 7 has them in /usr/bin. The --help probe stays for SLICC 6.
   try {
     const probe = await exec.spawn([cmd, '--help']);
     return probe.exitCode !== 127;

@@ -152,7 +152,7 @@ async function reviewContribution(args) {
 ## Registering a new source
 
 - **One-off:** name it — `review ingest mysource --path FILE`.
-- **Auto-discovery:** add the command name to `KNOWN_INTEGRATIONS` in `scripts/review.jsh`.
+- **Auto-discovery:** add the command name to `KNOWN_INTEGRATIONS` in `scripts/review`.
 
 The `review` command itself is excluded from `KNOWN_INTEGRATIONS` so it never recurses.
 

@@ -134,7 +134,7 @@ This does not change the existing `publish` event or execute a publication.
 | Existing sources | Unaffected | Risk of collision |
 
 The limitation: `aem-ext` cannot be added to `KNOWN_INTEGRATIONS` in
-`review.jsh` for auto-discovery, because the enrichment invocation needs
+`scripts/review` for auto-discovery, because the enrichment invocation needs
 `--org` and `--site` which the discovery protocol does not pass. Named
 invocation (`review ingest aem-ext --path PATH --org O --site S`) forwards the
 site flags to `aem-ext`. They are not passed to unrelated review sources.
@@ -143,7 +143,7 @@ site flags to `aem-ext`. They are not passed to unrelated review sources.
 
 ### `aem-ext sweep` (enumeration)
 
-File: `skills/aem/scripts/aem-ext.jsh`
+File: `skills/aem/scripts/aem-ext`
 
 ```
 aem-ext sweep --org ORG --site SITE
@@ -168,7 +168,7 @@ Calls `GET .../status/{path}` and emits one card with preview/live status,
 
 ### `review sweep` (backlog population)
 
-File: `skills/review/scripts/review.jsh`
+File: `skills/review/scripts/review`
 
 ```
 review sweep --org ORG --site SITE

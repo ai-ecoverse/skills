@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review.jsh'), 'utf8');
+const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review'), 'utf8')
+  // an AsyncFunction body can't start with the hashbang: blank it, keeping line numbers
+  .replace(/^#!.*/, '');
 // Live SLICC CI installs only the skill under test. Cross-skill aemCard
 // fixtures need skills/aem; skip those cases when it is absent.
 const aemPath = path.join(__dirname, '../../aem/scripts/aem-ext');

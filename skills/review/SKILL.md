@@ -19,6 +19,29 @@ allowed-tools: bash
 
 # Review
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `review` to the extensionless
+`#!/usr/bin/env jsh` script `scripts/review`. The sprinkle template, overlay scripts
+and references ship in the same package (`files`).
+
+```bash
+cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: the review command
+which review
+```
+
+Outside SLICC 7, `npm install -g` this folder and run it with slicc-jsh. `review
+ingest` and `review sweep` call other commands by name (`pangram`, `check-llm-cliches`,
+`aem-ext`, `sprinkle`); they must be installed too, and a missing source is skipped.
+`aem-ext` comes from the `aem` skill package.
+
+> **Paths in this file.** The examples below name `/workspace/skills/review/...` and
+> `/shared/...`, the SLICC 6 layout. Neither directory exists on SLICC 7 (measured in a
+> scoop of slicc-agent 8.13.0; the skill folder was `/usr/share/skills/review`). Read
+> `<skill folder>` for the first and use a directory you own for the second. The
+> template itself still reads `/workspace/skills/review/overlay/...` at run time; that
+> is unchanged here and tracked as a follow-up in the PR.
+
 ## Scope — save first, act only on an explicit request
 
 Saving a comment records feedback; it does not authorize editing the asset.
@@ -226,7 +249,7 @@ review ingest pangram --path /shared/page.md --dry-run
 
 `review ingest` discovers `pangram` and `check-llm-cliches` on PATH (both optional; missing commands are skipped), runs `[cmd] review --path PATH`, then `ensure-item` + `add-findings` on the sprinkle. Each source appears as a collapsed disclosure showing its name and severity. Expand it to read the source's summary and finding rows, including summary-only results. Findings and external-tab tools use the same chevron style as Loose ends; mouse, Enter, and Space use native disclosure behavior. The queue works with zero integrations installed.
 
-To add a source: implement `[cmd] review --path PATH [--id ID]`, then either name it (`review ingest mysource --path FILE`) or add it to `KNOWN_INTEGRATIONS` in `scripts/review.jsh`.
+To add a source: implement `[cmd] review --path PATH [--id ID]`, then either name it (`review ingest mysource --path FILE`) or add it to `KNOWN_INTEGRATIONS` in `scripts/review`.
 
 ## AEM Source
 
