@@ -184,6 +184,8 @@ tab, so the browser sends the `auth_token` cookie and SLICC never sees it. Resul
 `GET /profile` 200; `GET source/<path>.html` 200; `PUT` with `-H 'Content-Type:
 text/html' --data-binary @file` 201 and a byte-identical read-back; `POST
 preview/<path>` 200; `POST live/<path>` 200. A tab left from an earlier session
-answered 401: open a new one. `aem-ext --tab <id>` (or `AEM_TAB`) builds these
-`curlwright` requests; its unit tests stub `curlwright`. The Helix 5 login
+answered 401: open a new one. `aem-ext --tab [id]` (or `AEM_TAB`) makes the same
+requests through `require('sliccy:browser')`: `findTab({ domain: 'api.aem.live' })` when
+no id is given, then `fetch(tab, url, ...)` in the tab; its unit tests mock the module
+and a live check is still open. The Helix 5 login
 (`jerk aem create`, `admin.hlx.page/login`) is tracked in ai-ecoverse/slicc-jerk#525.

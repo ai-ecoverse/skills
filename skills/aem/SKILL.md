@@ -8,7 +8,7 @@ description: |
   (api.aem.live Source Bus) and Helix 5 (admin.hlx.page, admin.da.live).
   On SLICC 7, for Helix 6, lead with the no-token path: sign in at
   api.aem.live in a browser tab and call the Source Bus with
-  `curlwright --tab` (or `aem-ext --tab`). `aem-ext` also gives longer-lived
+  `aem-ext --tab` (or `curlwright --tab`). `aem-ext` also gives longer-lived
   auth: `auth login` (a ~24-hour session cookie) and `auth key create`
   (365-day admin API keys), both outlasting the ~20-minute Adobe IMS token.
   Triggers: login, session expired, 401 from AEM, API keys, apiKeys,
@@ -41,34 +41,41 @@ token through `skill.token('adobe')`. On SLICC 7 prefer the tab path below.
 ## Helix 6 on SLICC 7: sign in at api.aem.live in a tab (no token)
 
 Lead with this for a Helix 6 site (Source Bus at `api.aem.live`). No token, API key
-or cookie value enters SLICC: `curlwright` runs the request inside the signed-in
-`api.aem.live` tab, a same-origin fetch, so the browser sends the session cookie
-itself. Measured 2026-12-10 on `ai-ecoverse/slicc-website`, slicc-agent 8.13.0.
+or cookie value enters SLICC: the request runs inside the signed-in `api.aem.live`
+tab (a same-origin fetch), so the browser sends the session cookie itself. `aem-ext`
+does this through `require('sliccy:browser')` (package `@ai-ecoverse/sliccy-browser`,
+a dependency of this package); the raw `curlwright` calls below are the same requests
+by hand. Measured by hand 2026-12-10 on `ai-ecoverse/slicc-website`, slicc-agent
+8.13.0; the `aem-ext` path is covered by mocked tests and awaits a live check.
 
 ```bash
-# 1. The user signs in; the tab lands on https://api.aem.live/profile
+# 1. The user signs in; the tab lands on https://api.aem.live/profile.
+#    aem-ext never opens this tab itself: with no signed-in tab it says so and prints this command.
 playwright-cli open 'https://api.aem.live/auth/adobe?selectAccount=true'
-playwright-cli tab-list                      # note the tab id of the api.aem.live tab
 
-# 2. Check the session (200 with the user's email; 401 = expired, sign in again)
-curlwright -s --tab <tab> https://api.aem.live/profile
-
-B=https://api.aem.live/<org>/sites/<site>
-# 3. Read (200)
-curlwright -s --tab <tab> $B/source/<path>.html
-# 4. Write (201 for a new page and an existing one; a GET returns the same bytes)
-curlwright -s --tab <tab> -X PUT -H 'Content-Type: text/html' --data-binary @page.html $B/source/<path>.html
-# 5. Preview (200; preview.url on main--<site>--<org>.aem.page)
-curlwright -s --tab <tab> -X POST $B/preview/<path>
-# 6. Publish (200): only after the user's explicit yes
-curlwright -s --tab <tab> -X POST $B/live/<path>
+# 2. Tab mode is opt-in: --tab (no id) finds the open api.aem.live tab, --tab <id>
+#    overrides it, AEM_TAB=auto|<id> does the same. /profile is checked first.
+aem-ext --tab list /<folder>/ --org <org> --site <site>
+aem-ext --tab get /<path> --org <org> --site <site> --output page.html
+aem-ext --tab put /<path> --org <org> --site <site> page.html     # 201, bytes sent unchanged
+aem-ext --tab preview /<path> --org <org> --site <site>           # 200
+aem-ext --tab publish /<path> --org <org> --site <site>           # 200: only after the user's explicit yes
 ```
 
-`GET $B/source/<folder>/` (trailing slash) lists a folder. The same verbs through the
-CLI: `aem-ext --tab <tab> get|put|list|preview|publish ... --org <o> --site <s>` (or
-set `AEM_TAB`); `aem-ext` then adds no credential and builds the same `curlwright`
-requests. `--tab` is not verified end to end against a live tab yet: the unit tests
-stub `curlwright`; the raw `curlwright` calls above are the measured path.
+A missing tab, or a `/profile` that answers 401, ends with the sign-in command above;
+open it only when the user asks. Manual fallback with `curlwright` (use
+`playwright-cli tab-list` for the tab id):
+
+```bash
+curlwright -s --tab <tab> https://api.aem.live/profile                       # 200; 401 = sign in again
+B=https://api.aem.live/<org>/sites/<site>
+curlwright -s --tab <tab> $B/source/<path>.html                              # 200
+curlwright -s --tab <tab> -X PUT -H 'Content-Type: text/html' --data-binary @page.html $B/source/<path>.html  # 201
+curlwright -s --tab <tab> -X POST $B/preview/<path>                          # 200
+curlwright -s --tab <tab> -X POST $B/live/<path>                             # 200: only after the user's explicit yes
+```
+
+`GET $B/source/<folder>/` (trailing slash) lists a folder.
 
 Traps:
 
@@ -120,13 +127,14 @@ own `fetch()`.** SLICC's global `fetch()` goes through the browser Fetch API, wh
 silently strips a caller-set `Cookie` header. `curl` does not strip it, and
 `aem` and `aem-ext` shell out to `curl` for cookie-credentialed requests (verified
 live 2026-09-07: GET, PUT and POST authenticated against `api.aem.live` with
-`curl -H "Cookie: auth_token=..."`). `curlwright --tab <api.aem.live tab>` needs no
-`Cookie` header at all: its fetch runs inside the signed-in tab (same origin), so the
-browser sends the cookie itself (verified live 2026-12-10, see the section above).
+`curl -H "Cookie: auth_token=..."`). `aem-ext --tab` (through `sliccy:browser`) and `curlwright --tab <api.aem.live tab>`
+need no `Cookie` header at all: the fetch runs inside the signed-in tab (same origin),
+so the browser sends the cookie itself (verified live 2026-12-10, see the section above).
 
 ### Credential resolution order (`aem-ext`)
 
-0. `--tab <id>` or `AEM_TAB`: requests run through `curlwright` in that tab
+0. `--tab [id]` or `AEM_TAB`: requests run inside the signed-in api.aem.live tab
+   through `sliccy:browser` (no id: the open tab is found)
 1. `--api-key <value>`, or the `AEM_API_KEY` environment variable
 2. the `aem.apikey` secret (or `--secret-name <name>`), via the `secret` command
 3. an `auth_token` cookie from `aem-ext auth login` (up to 24h) — stored the same way

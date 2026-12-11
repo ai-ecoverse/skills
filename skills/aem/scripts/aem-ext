@@ -123,9 +123,11 @@ USAGE
   aem-ext review --path <content-path> --org <o> --site <s> [--id <id>]
 
 CREDENTIAL RESOLUTION (first match wins)
-  0. --tab <id> (or AEM_TAB): a tab signed in at api.aem.live. Requests run through
-     'curlwright --tab <id>' inside that tab; the browser sends the cookie itself, so
-     no token enters SLICC. Open one with:
+  0. --tab [id] (or AEM_TAB): a tab signed in at api.aem.live. Requests run inside
+     that tab through sliccy:browser; the browser sends the cookie itself, so no token
+     enters SLICC. Without an id the open api.aem.live tab is found; an id overrides
+     that. No tab, or a 401 on /profile, prints the sign-in command (nothing is
+     opened for you):
        playwright-cli open 'https://api.aem.live/auth/adobe?selectAccount=true'
   1. --api-key <value>, or the AEM_API_KEY environment variable
   2. the '${SECRET_NAME}' secret, or --secret-name <name>
@@ -160,7 +162,7 @@ TARGETS
   or a plain path together with --org and --site.
 
 FLAGS
-  --tab <id>        Run requests in this signed-in api.aem.live tab (curlwright)
+  --tab [id]        Run requests in the signed-in api.aem.live tab (found, or this id)
   --api-key <v>     Use this API key (sent as X-Auth-Token)
   --secret-name <n> Resolve the API key from this secret instead of '${SECRET_NAME}'
   --ims             Ignore API keys and use the Adobe IMS user token
@@ -209,6 +211,8 @@ function parseArgv(argv) {
       const name = m[1];
       const next = argv[i + 1];
       if (BOOL_FLAGS.has(name) || next === undefined || /^--/.test(next)) { f[name] = true; continue; }
+      // --tab takes an optional id: a bare --tab must not swallow a path or subcommand.
+      if (name === 'tab' && !/^[A-Za-z0-9_.:-]{16,}$/.test(next)) { f[name] = true; continue; }
       f[name] = next; i += 1; continue;
     }
     m = /^-([A-Za-z])$/.exec(a);
@@ -337,17 +341,88 @@ async function readSecretValue(name) {
 
 let _cred = null;
 
+const TAB_DOMAIN = 'api.aem.live';
+const TAB_ID_RE = /^[A-Za-z0-9_.:-]{16,}$/;
+const SIGN_IN_URL = `https://${TAB_DOMAIN}/auth/adobe?selectAccount=true`;
+const SIGN_IN_HINT =
+  `  Sign in (I do not open a tab for you):  playwright-cli open '${SIGN_IN_URL}'\n` +
+  '  then run the command again.';
+
+// Required lazily so --help and the other credentials never load the browser bridge.
+function tabBrowser() {
+  return require('sliccy:browser');
+}
+
+// A request run inside the signed-in api.aem.live tab through sliccy:browser. The
+// browser sends the cookie; aem-ext never sees it. Same result shape as the curl path.
+async function tabFetch(cred, method, url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (opts.contentType) headers['Content-Type'] = opts.contentType;
+  let res;
+  try {
+    res = await tabBrowser().fetch(cred.tab, url, {
+      method,
+      headers,
+      body: opts.body === '' ? undefined : opts.body,
+      responseType: 'text',
+    });
+  } catch (err) {
+    cli.die(`request to ${url} failed: ${err.message}`, { prefix: PREFIX });
+  }
+  const text = typeof res.body === 'string' ? res.body : res.body == null ? '' : JSON.stringify(res.body);
+  const looksHtml = /^\s*(<!DOCTYPE|<html)/i.test(text);
+  let json = null;
+  if (!looksHtml && text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+  }
+  return {
+    status: res.status,
+    ok: res.status >= 200 && res.status < 300,
+    text,
+    json,
+    looksHtml,
+    xError: (res.headers && res.headers['x-error']) || '',
+    cred,
+    url,
+    method,
+  };
+}
+
 async function credential() {
   if (_cred) return _cred;
 
-  // Signed-in api.aem.live tab: no credential enters SLICC. curlwright runs the
-  // request inside that tab, so the browser sends the session cookie itself.
-  const tab = flag('tab') ?? process.env.AEM_TAB;
-  if (!flags.ims && tab !== undefined) {
-    if (tab === true || !/^[A-Za-z0-9_.:-]+$/.test(String(tab))) {
-      cli.die('--tab needs a tab target id (see: playwright-cli tab-list)', { prefix: PREFIX });
+  // Signed-in api.aem.live tab: no credential enters SLICC. sliccy:browser runs the
+  // request inside that tab (same origin), so the browser sends the session cookie
+  // itself. Opt in with --tab [id] or AEM_TAB; with no id the open api.aem.live tab
+  // is found with findTab. An id is an override.
+  const tabFlag = flag('tab');
+  const tabEnv = process.env.AEM_TAB;
+  if (!flags.ims && (tabFlag !== undefined || tabEnv)) {
+    let id = typeof tabFlag === 'string' ? tabFlag : (tabEnv && tabEnv !== 'auto' ? tabEnv : '');
+    if (id && !TAB_ID_RE.test(id)) {
+      cli.die(`--tab needs a tab target id (got "${id}"); omit the value to find the api.aem.live tab`, { prefix: PREFIX });
     }
-    _cred = { kind: 'tab', source: `--tab ${tab} (curlwright)`, value: '', tab: String(tab), masked: true };
+    if (!id) {
+      let found = null;
+      try {
+        found = await tabBrowser().findTab({ domain: TAB_DOMAIN });
+      } catch (err) {
+        cli.die(`could not look for an ${TAB_DOMAIN} tab: ${err.message}`, { prefix: PREFIX });
+      }
+      if (!found) cli.die(`no ${TAB_DOMAIN} tab is open.\n${SIGN_IN_HINT}`, { prefix: PREFIX });
+      id = found.targetId;
+    }
+    _cred = { kind: 'tab', source: `${TAB_DOMAIN} tab ${id} (sliccy:browser)`, value: '', tab: id, masked: true };
+    const probe = await tabFetch(_cred, 'GET', `https://${TAB_DOMAIN}/profile`);
+    if (probe.status === 401 || probe.status === 403 || probe.looksHtml) {
+      const bad = _cred;
+      _cred = null;
+      cli.die(`the ${TAB_DOMAIN} tab ${bad.tab} is not signed in (/profile answered ${probe.status}).\n${SIGN_IN_HINT}`, { prefix: PREFIX });
+    }
     return _cred;
   }
 
@@ -482,20 +557,13 @@ function authCurlArgs(cred) {
   return out;
 }
 
-// curlwright is curl's argument set executed inside a browser tab (page-context
-// fetch). On the signed-in api.aem.live tab the request is same-origin, so the
-// browser attaches the session cookie and no token is ever visible to SLICC.
-function tabCurlHead(cred, method) {
-  return ['curlwright', '-s', '--tab', cred.tab, '-X', method];
-}
-
 // A cookie credential's request, routed through curl (see the file-header note:
 // fetch() strips Cookie, curl does not — verified live 2026-09-07). exec.spawn takes
 // an argv array, so nothing here is shell-interpolated.
 async function curlAuthFetch(method, url, cred, opts = {}) {
   const headers = { ...authHeaders(cred), ...(opts.headers || {}) };
   if (opts.contentType) headers['Content-Type'] = opts.contentType;
-  const args = cred.kind === 'tab' ? tabCurlHead(cred, method) : ['curl', '-sS', '-X', method];
+  const args = ['curl', '-sS', '-X', method];
   for (const [k, v] of Object.entries(headers)) args.push('-H', `${k}: ${v}`);
   // Every current caller sends a small JSON body at most (content commands that can
   // reach this path — list/get/status/preview/publish — send none at all; PUT has
@@ -552,7 +620,8 @@ async function apiFetch(method, url, opts = {}) {
   // there transparently instead of refusing the request — this is what makes
   // 'auth login' usable for every content verb, not just 'put' (which already had
   // its own curl path).
-  if (cred.kind === 'cookie' || cred.kind === 'tab') {
+  if (cred.kind === 'tab') return tabFetch(cred, method, url, opts);
+  if (cred.kind === 'cookie') {
     return curlAuthFetch(method, url, cred, opts);
   }
   const headers = { ...authHeaders(cred), ...(opts.headers || {}) };
@@ -618,9 +687,8 @@ function dieOnError(res, hint) {
     if (res.cred.kind === 'tab') {
       cli.die(
         `${hint}: ${res.status} from the api.aem.live tab ${res.cred.tab}.\n` +
-        '  The session in that tab expired or the account has no access to the site. Sign in again:\n' +
-        "    playwright-cli open 'https://api.aem.live/auth/adobe?selectAccount=true'\n" +
-        '  then pass the new tab id with --tab.\n' +
+        '  The session in that tab expired or the account has no access to the site.\n' +
+        `${SIGN_IN_HINT}\n` +
         (detail ? `  server said: ${detail}` : ''),
         { prefix: PREFIX },
       );
@@ -797,7 +865,7 @@ async function cmdAuthStatus() {
 
   const out = {
     credential: {
-      type: cred.kind === 'apikey' ? 'api-key' : cred.kind === 'cookie' ? 'auth_token cookie' : cred.kind === 'tab' ? 'api.aem.live tab (curlwright)' : 'ims-user-token',
+      type: cred.kind === 'apikey' ? 'api-key' : cred.kind === 'cookie' ? 'auth_token cookie' : cred.kind === 'tab' ? 'api.aem.live tab (sliccy:browser)' : 'ims-user-token',
       source: cred.source,
       header: headerDescription(cred),
       locallyDecodable: !!claims,
@@ -1534,23 +1602,32 @@ async function cmdPut() {
   // bytes off the VFS, which also avoids holding the file in memory (review: Codex P1).
   // Helix 5's source endpoint additionally needs a multipart 'data' part rather than a
   // raw body, so branch on the backend (review: Codex P1).
-  const bytes = (await fs.promises.readFile(file)).length;
+  const raw = await fs.promises.readFile(file);
+  const bytes = raw.length;
   const cred = await credential();
   const url = sourceUrl(t.org, t.site, path);
-  const curlArgs = cred.kind === 'tab'
-    ? [...tabCurlHead(cred, 'PUT')]
-    : ['curl', '-sS', '-X', 'PUT', ...authCurlArgs(cred)];
-  if (isHelix5()) {
-    curlArgs.push('-F', `data=@${file};type=text/html`);
+  let status;
+  let body;
+  if (cred.kind === 'tab') {
+    // Bytes, not a string: the browser fetch sends them unchanged (no re-encoding).
+    if (isHelix5()) cli.die('--tab is for Helix 6 (api.aem.live); Helix 5 needs another credential', { prefix: PREFIX });
+    const res = await tabFetch(cred, 'PUT', url, { contentType: 'text/html', body: new Uint8Array(raw) });
+    status = res.status;
+    body = res.text;
   } else {
-    curlArgs.push('-H', 'Content-Type: text/html', '--data-binary', `@${file}`);
+    const curlArgs = ['curl', '-sS', '-X', 'PUT', ...authCurlArgs(cred)];
+    if (isHelix5()) {
+      curlArgs.push('-F', `data=@${file};type=text/html`);
+    } else {
+      curlArgs.push('-H', 'Content-Type: text/html', '--data-binary', `@${file}`);
+    }
+    curlArgs.push('-w', '\\n%{http_code}', url);
+    const r = await exec(curlArgs.map(shellQuote).join(' '));
+    if (r.exitCode !== 0) cli.die(`upload failed: ${(r.stderr || r.stdout || '').slice(0, 300)}`, { prefix: PREFIX });
+    const lines = (r.stdout || '').split('\n');
+    status = parseInt(lines.pop(), 10);
+    body = lines.join('\n');
   }
-  curlArgs.push('-w', '\\n%{http_code}', url);
-  const r = await exec(curlArgs.map(shellQuote).join(' '));
-  if (r.exitCode !== 0) cli.die(`upload failed: ${(r.stderr || r.stdout || '').slice(0, 300)}`, { prefix: PREFIX });
-  const lines = (r.stdout || '').split('\n');
-  const status = parseInt(lines.pop(), 10);
-  const body = lines.join('\n');
   if (!status || status >= 400) {
     cli.die(`writing ${t.org}/${t.site}/${path} failed: HTTP ${status || '(no status)'}${body ? ` — ${body.slice(0, 200)}` : ''}`, { prefix: PREFIX });
   }
