@@ -80,7 +80,7 @@ const identity = new Proxy((s) => String(s ?? ''), {
 
 export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 } = {}) {
   const file = fileURLToPath(new URL(`../${script}`, import.meta.url));
-  const source = fs.readFileSync(file, 'utf8');
+  const source = fs.readFileSync(file, 'utf8').replace(/^#!.*\n/, '// $&');
   const out = [];
   const err = [];
   const argv = ['node', file, ...words];

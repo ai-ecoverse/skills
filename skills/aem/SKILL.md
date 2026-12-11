@@ -1,25 +1,85 @@
 ---
 name: aem
 description: |
-  AEM Edge Delivery Services (EDS) skill for the `aem` CLI. Use for AEM Edge
-  Delivery Services, EDS pages, Franklin, Helix, AEM EDS, edge delivery
-  content, document-based authoring, or to list, get, put, preview, publish,
-  upload, unpublish, or delete content in AEM EDS, including to remove a published page or asset.
-  Supports the get→edit→put→preview→publish pipeline on Helix 5
-  (admin.hlx.page, admin.da.live) and Helix 6 (api.aem.live Source Bus) sites.
-  Also provides `aem-ext` for longer-lived auth: `aem-ext auth login` gets a
-  ~24-hour session cookie via a browser IDP login, and `aem-ext auth key
-  create` mints/registers/revokes 365-day admin API keys (`X-Auth-Token`) —
-  both outlast the ~20-minute Adobe IMS token. Use `aem-ext` for login,
-  session expired, auth expired, API keys, admin keys, apiKeys, token expiry,
-  authentication keeps expiring, 401 from AEM, `access.admin.apiKeyId`, or a
-  non-interactive/long-running AEM job.
+  AEM Edge Delivery Services (EDS) skill: the `aem` and `aem-ext` commands.
+  Use for AEM Edge Delivery Services, EDS pages, Franklin, Helix, document-based
+  authoring, or to list, get, put, preview, publish, upload, unpublish or delete
+  content, including removing a published page or asset. Covers Helix 6
+  (api.aem.live Source Bus) and Helix 5 (admin.hlx.page, admin.da.live).
+  On SLICC 7, for Helix 6, lead with the no-token path: sign in at
+  api.aem.live in a browser tab and call the Source Bus with
+  `curlwright --tab` (or `aem-ext --tab`). `aem-ext` also gives longer-lived
+  auth: `auth login` (a ~24-hour session cookie) and `auth key create`
+  (365-day admin API keys), both outlasting the ~20-minute Adobe IMS token.
+  Triggers: login, session expired, 401 from AEM, API keys, apiKeys,
+  `access.admin.apiKeyId`, authentication keeps expiring, long-running jobs.
 allowed-tools: bash
 ---
 
 # AEM (Edge Delivery Services)
 
-Shell command for AEM Edge Delivery Services. Manages EDS page content.
+Shell commands for AEM Edge Delivery Services: `aem` and `aem-ext` manage EDS page
+content on Helix 5 and Helix 6.
+
+## Install (SLICC 7)
+
+This skill is an npm package whose `bin` maps `aem` and `aem-ext` to the
+extensionless `#!/usr/bin/env jsh` scripts in `scripts/`. On SLICC 7 a skill folder's
+scripts are not commands by themselves (measured on slicc-agent 8.13.0, with the old
+`.jsh` layout: `which aem aem-ext oauth-token` found nothing, though the files were in
+`/usr/share/skills/aem/scripts`); installing the package makes them commands:
+
+```bash
+cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: aem, aem-ext
+which aem aem-ext
+```
+
+Outside SLICC 7, `npm install -g` this folder and run the commands with slicc-jsh.
+`oauth-token` is not part of this package; `aem` and `aem-ext` get the Adobe IMS
+token through `skill.token('adobe')`. On SLICC 7 prefer the tab path below.
+
+## Helix 6 on SLICC 7: sign in at api.aem.live in a tab (no token)
+
+Lead with this for a Helix 6 site (Source Bus at `api.aem.live`). No token, API key
+or cookie value enters SLICC: `curlwright` runs the request inside the signed-in
+`api.aem.live` tab, a same-origin fetch, so the browser sends the session cookie
+itself. Measured 2026-12-10 on `ai-ecoverse/slicc-website`, slicc-agent 8.13.0.
+
+```bash
+# 1. The user signs in; the tab lands on https://api.aem.live/profile
+playwright-cli open 'https://api.aem.live/auth/adobe?selectAccount=true'
+playwright-cli tab-list                      # note the tab id of the api.aem.live tab
+
+# 2. Check the session (200 with the user's email; 401 = expired, sign in again)
+curlwright -s --tab <tab> https://api.aem.live/profile
+
+B=https://api.aem.live/<org>/sites/<site>
+# 3. Read (200)
+curlwright -s --tab <tab> $B/source/<path>.html
+# 4. Write (201 for a new page and an existing one; a GET returns the same bytes)
+curlwright -s --tab <tab> -X PUT -H 'Content-Type: text/html' --data-binary @page.html $B/source/<path>.html
+# 5. Preview (200; preview.url on main--<site>--<org>.aem.page)
+curlwright -s --tab <tab> -X POST $B/preview/<path>
+# 6. Publish (200): only after the user's explicit yes
+curlwright -s --tab <tab> -X POST $B/live/<path>
+```
+
+`GET $B/source/<folder>/` (trailing slash) lists a folder. The same verbs through the
+CLI: `aem-ext --tab <tab> get|put|list|preview|publish ... --org <o> --site <s>` (or
+set `AEM_TAB`); `aem-ext` then adds no credential and builds the same `curlwright`
+requests. `--tab` is not verified end to end against a live tab yet: the unit tests
+stub `curlwright`; the raw `curlwright` calls above are the measured path.
+
+Traps:
+
+- An `api.aem.live/profile` tab left from an earlier session answers 401. Open a
+  fresh `/auth/adobe` tab instead of reusing it.
+- `jerk aem create` opens `admin.hlx.page/login/...?client_id=aem-cli`, the Helix 5
+  host, and answered 401 in the user's browser (ai-ecoverse/slicc-jerk#525, fix in
+  progress). Do not depend on it; Helix 5 keeps working through the sections below.
+- A page on a site such as `www.sliccy.com` can be a Source Bus document
+  (`sourcebus:/...` in the `sourceLocation` of the preview response), not a file in
+  the site's git repo. Edit it through `source/`, not through git.
 
 ## Authentication
 
@@ -50,22 +110,23 @@ The three credential types use different auth schemes and **do not cross over**:
 | Adobe IMS user token | `Authorization: Bearer <token>` | ~20 minutes in practice |
 | Admin API key (a JWT) | `X-Auth-Token: <key>` (or `Authorization: token <key>`) | up to 365 days |
 | `auth login` cookie | `Cookie: auth_token=<value>` | up to 24h (curl only — see below) |
+| signed-in `api.aem.live` tab | none (the tab sends its own cookie) | the tab's session |
 
 Sending `Bearer <api-key>` returns 401, and so does `X-Auth-Token: <ims-token>`. An API
 key sent with the wrong scheme looks exactly like an expired credential.
 
-**The cookie authenticates only through curl, never through `fetch()`.** SLICC's
-global `fetch()` goes through the browser Fetch API, which silently strips a
-caller-set `Cookie` header — that part of the earlier claim in this file was correct.
-What was wrong was the conclusion drawn from it: **`curl` does not strip `Cookie`**,
-and `aem.jsh`/`aem-ext.jsh` already shell out to `curl` for some operations, so a
-cookie credential is fully usable — verified live 2026-09-07 (GET, PUT and POST all
-authenticated against `api.aem.live` with `curl -H "Cookie: auth_token=..."`).
-`aem-ext` routes every cookie-credentialed request through `curl` accordingly; it is
-never handed to `fetch()`.
+**The cookie authenticates through curl or through curlwright, never through SLICC's
+own `fetch()`.** SLICC's global `fetch()` goes through the browser Fetch API, which
+silently strips a caller-set `Cookie` header. `curl` does not strip it, and
+`aem` and `aem-ext` shell out to `curl` for cookie-credentialed requests (verified
+live 2026-09-07: GET, PUT and POST authenticated against `api.aem.live` with
+`curl -H "Cookie: auth_token=..."`). `curlwright --tab <api.aem.live tab>` needs no
+`Cookie` header at all: its fetch runs inside the signed-in tab (same origin), so the
+browser sends the cookie itself (verified live 2026-12-10, see the section above).
 
 ### Credential resolution order (`aem-ext`)
 
+0. `--tab <id>` or `AEM_TAB`: requests run through `curlwright` in that tab
 1. `--api-key <value>`, or the `AEM_API_KEY` environment variable
 2. the `aem.apikey` secret (or `--secret-name <name>`), via the `secret` command
 3. an `auth_token` cookie from `aem-ext auth login` (up to 24h) — stored the same way
@@ -73,7 +134,7 @@ never handed to `fetch()`.
    secrets manager rejects the write
 4. the Adobe IMS user token from `skill.token('adobe')`
 
-`--ims` skips 1–3 and forces the IMS token. Minting, registering and revoking keys
+`--ims` skips 0–3 and forces the IMS token. Minting, registering and revoking keys
 always require the IMS token — neither an API key nor a login cookie can write site
 config.
 
@@ -97,7 +158,7 @@ redirects straight to `/profile` with no interaction — verified live 2026-09-0
 login in that visible tab and `aem-ext` keeps polling until it reaches `/profile`
 (`--timeout <sec>`, default 120).
 
-Three traps found while building this, all handled in `aem-ext.jsh` — see
+Three traps found while building this, all handled in `aem-ext` — see
 `references/auth.md` for the detail:
 
 1. `playwright-cli cookie-get auth_token` prints `auth_token=<jwt>` plus
@@ -119,7 +180,7 @@ rather than hanging.
 
 ```
 aem <command> <eds-url-or-path> [options]
-aem-ext <command> [<eds-url-or-path>] [options]     # same verbs + API-key auth
+aem-ext <command> [<eds-url-or-path>] [options]     # same verbs + API-key / tab auth
 ```
 
 Run `aem-ext --help` for the full flag list.
@@ -203,8 +264,9 @@ which the team calls the Source Bus. It is a plain HTTP resource:
   and folders like `{"name":"blog/","content-type":"application/folder"}`. The
   reported `size` has been observed to disagree with the byte length returned by
   `GET`, so treat it as informational.
-- Everything requires `Authorization: Bearer <IMS access token>`; without one the
-  answer is 401.
+- Everything requires a credential: `Authorization: Bearer <IMS access token>`, an
+  API key, or the session cookie of a signed-in `api.aem.live` tab (see the top of
+  this file); without one the answer is 401.
 
 Keep request headers minimal. Adding headers such as `Cache-Control` triggers a
 CORS preflight that the endpoint rejects.
@@ -231,8 +293,8 @@ claiming success. `delete` on Helix 5 is refused — see [Deleting content](#del
 **Update 2026-09-03:** Helix 6 `POST .../preview/<path>` and `GET .../status/<path>`
 were verified live (200 with an admin API key), so `aem-ext` treats them as supported.
 The `aem` command still requires the explicit `--hlx6` for `preview`/`publish`;
-relaxing it for `preview` is a safe follow-up. Helix 6 `live` (publish) is still
-unexercised.
+relaxing it for `preview` is a safe follow-up. Helix 6 `POST live/<path>` (publish)
+answered 200 through the signed-in tab on 2026-12-10 (`ai-ecoverse/slicc-website`).
 
 ## Long-lived API keys (`aem-ext`)
 

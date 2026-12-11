@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review.jsh'), 'utf8');
 // Live SLICC CI installs only the skill under test. Cross-skill aemCard
 // fixtures need skills/aem; skip those cases when it is absent.
-const aemPath = path.join(__dirname, '../../aem/scripts/aem-ext.jsh');
+const aemPath = path.join(__dirname, '../../aem/scripts/aem-ext');
 const hasAem = fs.existsSync(aemPath);
 const aemSource = hasAem ? fs.readFileSync(aemPath, 'utf8') : '';
 const aemStart = aemSource.indexOf('function treeListUrl(');

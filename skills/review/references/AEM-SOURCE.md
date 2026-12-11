@@ -143,7 +143,7 @@ site flags to `aem-ext`. They are not passed to unrelated review sources.
 
 ### `aem-ext sweep` (enumeration)
 
-File: `skills/aem/scripts/aem-ext.jsh`
+File: `skills/aem/scripts/aem-ext`
 
 ```
 aem-ext sweep --org ORG --site SITE
