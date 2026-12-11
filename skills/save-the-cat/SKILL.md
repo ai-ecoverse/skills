@@ -20,14 +20,17 @@ Keep the screenplay in a `.fountain` source file. The bundled `fountain` command
 renders title pages, scene headings, action, dialogue, parentheticals, dual
 dialogue, transitions, emphasis, and page breaks. It includes the MIT-licensed
 [fountain-js 1.2.4 parser](assets/vendor/fountain-js/README.md); no network or
-package installation is needed at runtime.
+package installation is needed at runtime. On SLICC 7, `cd /opt/user && pnpm add
+<this skill's folder>` puts `fountain` on PATH; `package.json` maps it to
+`scripts/fountain.jsh`. Review's Fountain preview runs `fountain render`, so
+install it before reviewing a screenplay.
 
 ```sh
-fountain render /shared/draft.fountain --out /shared/draft.html
-fountain review /shared/draft.fountain
+fountain render /home/drafts/draft.fountain --out /home/drafts/draft.html
+fountain review /home/drafts/draft.fountain
 ```
 
-For a concrete first input, save this as `/shared/draft.fountain`:
+For a concrete first input, save this as `/home/drafts/draft.fountain`:
 
 ```fountain
 Title: Night Shift
@@ -42,20 +45,20 @@ MARA
 Somebody is still out there.
 ```
 
-Before `fountain review`, install the `review` skill, follow its Quick-Start
-Workflow to assign the owning scoop, and run `sprinkle open review`. If the
-panel template is not installed yet, copy it first:
+Before `fountain review`, install the `review` package and open its panel, as
+in Review's Quick-Start Workflow:
 
 ```sh
-mkdir -p /shared/sprinkles/review
-cp /workspace/skills/review/templates/review.shtml /shared/sprinkles/review/review.shtml
-sprinkle refresh
-sprinkle open review
+review install && panel open sprinkle:review
 ```
 
-`fountain review` adds the source to the queue and opens its rendered screenplay
-in Review's iframe. If Review is closed, it reports a
-delivery error; open the panel and retry.
+`fountain review` sends `ensure-item`, then `open-file`, with `review send -`;
+the JSON goes on stdin, never on the command line. The panel adds the source to
+the queue and opens its rendered screenplay in its iframe. A message sent before
+the panel is open is applied when it loads. Review reads files only under
+`/home`, so keep the source there. If `review send` fails (for example, the
+panel is not installed), `fountain review` exits nonzero with its error; run
+the command above and retry.
 
 In the preview, click a scene, action paragraph, or dialogue block, or select a
 passage. Type a comment and choose **Save comment**. Comments remain drafts when

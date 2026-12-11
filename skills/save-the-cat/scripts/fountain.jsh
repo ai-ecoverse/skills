@@ -1,4 +1,4 @@
-// fountain — render a screenplay and open its source in the Review queue.
+#!/usr/bin/env jsh
 const fs = require('fs');
 const path = require('path');
 const cli = require('sliccy:cli');
@@ -7,7 +7,7 @@ const { renderFountain } = require('../assets/render-fountain.js');
 const { positional, flags } = process.argv.parseFlags();
 const command = positional[0];
 if (flags.help || flags.h || !command) {
-  cli.help('Usage: fountain render <file.fountain> [--json | --out <file.html>]\n       fountain review <file.fountain> [--title <title>]\n\nRender Fountain as a screenplay. Review queues the source for inline comments;\nit requires the review skill and its open sprinkle. Comments are sent only\nwhen the user clicks Send to agent.');
+  cli.help('Usage: fountain render <file.fountain> [--json | --out <file.html>]\n       fountain review <file.fountain> [--title <title>]\n\nRender Fountain as a screenplay. Review queues the source for inline comments;\nit sends through review send -, so install and open the panel first:\nreview install && panel open sprinkle:review. Comments are sent only when the\nuser clicks Send to agent.');
 }
 try {
   if (!['render', 'review'].includes(command)) cli.die('Use fountain render or fountain review.');
@@ -33,10 +33,16 @@ try {
       ensure,
       { action: 'open-file', id, path: file, title: flags.title || result.title },
     ]) {
-      const r = await exec.spawn(['sprinkle', 'send', 'review', JSON.stringify(msg)]);
-      if (r.exitCode !== 0) cli.die('Open the Review sprinkle and retry. ' + (r.stderr || r.stdout || 'Delivery failed.'));
+      const send = exec.start(['review', 'send', '-']);
+      send.stdin.write(JSON.stringify(msg));
+      send.stdin.end();
+      const r = await send.done;
+      if (r.exitCode !== 0) {
+        const detail = String(r.stderr || r.stdout || 'review send failed.').trim();
+        cli.die('Install and open the Review panel (review install && panel open sprinkle:review), then retry. ' + detail);
+      }
     }
-    cli.out(flags.json ? { id, path: file, title: result.title } : 'Opened in Review: ' + file);
+    cli.out(flags.json ? { id, path: file, title: result.title } : 'Sent to Review: ' + file);
   }
 } catch (error) {
   if (error?.name === 'NodeExitError') throw error;
