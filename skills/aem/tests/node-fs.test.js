@@ -7,8 +7,8 @@ import { nodeFs } from './node-fs.js';
 // works on SLICC 6 and on slicc-jsh (SLICC 7); the SLICC 6 promise dialect
 // fails under Node semantics (ai-ecoverse/skills#487). The commands run are the
 // shipped ones, cut out of the scripts, with their network calls stubbed.
-const AEM = fs.readFileSync(path.join(process.cwd(), 'scripts/aem.jsh'), 'utf8');
-const AEM_EXT = fs.readFileSync(path.join(process.cwd(), 'scripts/aem-ext.jsh'), 'utf8');
+const AEM = fs.readFileSync(path.join(process.cwd(), 'scripts/aem'), 'utf8');
+const AEM_EXT = fs.readFileSync(path.join(process.cwd(), 'scripts/aem-ext'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 // Cut a top-level function out of the shipped script and run it with `scope`

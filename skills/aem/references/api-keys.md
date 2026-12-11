@@ -6,7 +6,7 @@ live on **2026-09-03** against org `ai-ecoverse`, site `slicc-website`, which ru
 <https://www.aem.live/docs/admin-apikeys>, the doc is wrong for Helix 6 — see
 [The registration gotcha](#the-registration-gotcha-helix-6).
 
-Used by `skills/aem/scripts/aem-ext.jsh` (`aem-ext`). `aem.jsh` (`aem`) is unaffected
+Used by `skills/aem/scripts/aem-ext` (`aem-ext`). `aem` (`aem`) is unaffected
 and still uses IMS tokens only.
 
 ## 1. Three credential types, and the header rule
@@ -142,7 +142,7 @@ A raw `jti` can contain `+` and `/` (e.g. `AbCd1E+FgHi7jkL5MnOpQrStUvWxYz8/9v` �
 **Moved to `references/auth.md`.** An earlier version of this section claimed a
 cookie credential "cannot be used" because SLICC's `fetch()` strips a caller-supplied
 `Cookie` header. That is half right: `fetch()` does strip it, but **`curl` does not**,
-and `aem-ext.jsh` already shells out to `curl` for some operations — so the cookie is
+and `aem-ext` already shells out to `curl` for some operations — so the cookie is
 fully usable, not refused. `references/auth.md` has the corrected, live-verified
 write-up: the `/login` JSON, the browser-driven harvest (`aem-ext auth login`, verified
 live 2026-09-07), the three traps found building it, and the curl-vs-`fetch()` header
@@ -163,7 +163,7 @@ rule for all three credential types.
 | `GET /<org>/sites/<site>/config.json` | full site config incl. `access` and `apiKeys` |
 | `GET /profile` | whoami; works with both credential types — **not a site-access probe** |
 
-`aem.jsh`'s guard calling Helix 6 `preview`/`live` "unverified design intent" is
+`aem`'s guard calling Helix 6 `preview`/`live` "unverified design intent" is
 obsolete for `preview` and `status` as of 2026-09-03.
 
 Helix 5 hosts: `https://admin.hlx.page` (operations, config) and `https://admin.da.live`

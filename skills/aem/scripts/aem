@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // aem.jsh — AEM Edge Delivery Services CLI
 // Accepts full EDS URLs: https://main--repo--org.aem.page/path
 // Auth via skill.token('adobe') (user OAuth, no manual config needed)

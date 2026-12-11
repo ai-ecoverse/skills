@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/aem",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The aem and aem-ext CLIs for jsh: content verbs for AEM Edge Delivery Services (Helix 5 and Helix 6 Source Bus), long-lived admin API keys and browser-login sessions, and a no-token mode that runs requests in a signed-in api.aem.live tab (via sliccy:browser). `pnpm add` it in /opt/user on SLICC 7 to get `aem` and `aem-ext`, or `npm install -g` this folder to put them on PATH.",
+  "bin": {
+    "aem": "scripts/aem",
+    "aem-ext": "scripts/aem-ext"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.4"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

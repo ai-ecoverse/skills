@@ -12,17 +12,17 @@ status/<path>`); no `PUT`/`POST`/`DELETE` was sent to that site while building t
 
 ## The false claim this corrects
 
-An earlier version of `aem-ext.jsh` (and this reference) said a cookie credential
+An earlier version of `aem-ext` (and this reference) said a cookie credential
 "cannot be used" for `aem-ext`'s JSON/API routes, because:
 
 > SLICC's `fetch()` goes through the browser Fetch API, which silently strips a
 > caller-supplied `Cookie` header.
 
 **That premise is true. The conclusion drawn from it was not.** `fetch()` does strip
-`Cookie` — but **`curl` does not**, and `aem.jsh` / `aem-ext.jsh` already shell out to
+`Cookie` — but **`curl` does not**, and `aem` / `aem-ext` already shell out to
 `curl` for some operations (`cmdPut`'s byte-faithful upload, for one). So a cookie
 credential is fully usable; it just has to go through `curl` instead of `fetch()`.
-`aem-ext.jsh` now does that for every operation, not only `put`.
+`aem-ext` now does that for every operation, not only `put`.
 
 Verified live 2026-09-07, all against `https://api.aem.live/ai-ecoverse/sites/slicc-website`:
 
@@ -75,7 +75,7 @@ per identity provider:
 4. Harvests the cookie: `playwright-cli cookie-get --tab=<id> auth_token`.
 5. Decodes and validates it, then stores it, then closes the tab.
 
-## Three traps (all handled in `aem-ext.jsh`)
+## Three traps (all handled in `aem-ext`)
 
 ### 1. `cookie-get`'s output is not the bare value
 
@@ -107,14 +107,14 @@ while (b64.length % 4) b64 += '=';
 JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
 ```
 
-`aem-ext.jsh`'s `decodeJwt()` already did this correctly before this PR (it predates
+`aem-ext`'s `decodeJwt()` already did this correctly before this PR (it predates
 the login flow, from the API-key work) — reused as-is for the cookie.
 
 ### 3. An expired cookie is byte-identical to a fresh one
 
 A cookie that expired 50 hours ago decodes exactly like a live one; the only
 difference is `exp`. Using it produces a plain 401, indistinguishable from a wrong
-credential. `aem-ext.jsh` decodes `exp` and compares it to "now" **before** storing a
+credential. `aem-ext` decodes `exp` and compares it to "now" **before** storing a
 freshly harvested cookie, and again every time a stored cookie is read back for
 `credential()` resolution — a stale stored cookie is skipped (with a warning) rather
 than handed to a request that is guaranteed to fail.
@@ -173,3 +173,19 @@ Two things made this path worth guarding explicitly:
   scratch content, not against `ai-ecoverse/slicc-website`'s real pages — the
   read-only checks in the table above are what this PR's verification touched on that
   site.
+
+## The signed-in tab (no credential in SLICC)
+
+Verified live 2026-12-10 on `ai-ecoverse/slicc-website` (slicc-agent 8.13.0,
+ai-ecoverse/skills#917). After `playwright-cli open
+'https://api.aem.live/auth/adobe?selectAccount=true'` and a sign-in, the tab lands on
+`/profile`. `curlwright -s --tab <tab> <url>` issues a same-origin fetch inside that
+tab, so the browser sends the `auth_token` cookie and SLICC never sees it. Results:
+`GET /profile` 200; `GET source/<path>.html` 200; `PUT` with `-H 'Content-Type:
+text/html' --data-binary @file` 201 and a byte-identical read-back; `POST
+preview/<path>` 200; `POST live/<path>` 200. A tab left from an earlier session
+answered 401: open a new one. `aem-ext --tab [id]` (or `AEM_TAB`) makes the same
+requests through `require('sliccy:browser')`: `findTab({ domain: 'api.aem.live' })` when
+no id is given, then `fetch(tab, url, ...)` in the tab; its unit tests mock the module
+and a live check is still open. The Helix 5 login
+(`jerk aem create`, `admin.hlx.page/login`) is tracked in ai-ecoverse/slicc-jerk#525.

@@ -2,8 +2,8 @@ import test, { is, ok } from 'tst';
 import { runHelp } from './help.js';
 
 const cases = [
-  ['scripts/aem.jsh', ['list', '--help'], 'aem -- AEM Edge Delivery Services CLI'],
-  ['scripts/aem.jsh', ['get', '-h'], 'aem -- AEM Edge Delivery Services CLI'],
+  ['scripts/aem', ['list', '--help'], 'aem -- AEM Edge Delivery Services CLI'],
+  ['scripts/aem', ['get', '-h'], 'aem -- AEM Edge Delivery Services CLI'],
 ];
 
 for (const [script, words, usage] of cases) {
