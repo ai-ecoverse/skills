@@ -73,7 +73,7 @@ that remote CSP blocks.
 
 ## Why the pin icon is never sent as an emoji
 
-Passing the 📍 emoji through the scoop's jq/shell pipeline double-encodes it (mojibake — renders like
+Passing the 📍 emoji through an agent's jq/shell pipeline double-encodes it (mojibake — renders like
 an Icelandic `ð`). The **sprinkle renders the icon itself**: `renderCommentEntry` detects a pin
 (numeric `num`), draws a Lucide `map-pin` icon, and strips any leading emoji/mojibake/`PIN #n:` prefix
 from the display text. So the cone always sends plain ASCII comment text.

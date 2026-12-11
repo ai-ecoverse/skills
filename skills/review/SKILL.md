@@ -19,6 +19,51 @@ allowed-tools: bash
 
 # Review
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `review` to the extensionless
+`#!/usr/bin/env jsh` script `scripts/review`. The sprinkle template, overlay scripts
+and references ship in the same package (`files`). Its one dependency,
+`@ai-ecoverse/sliccy-browser`, is what the panel's `cgi-bin/` jobs use to reach tabs.
+
+```bash
+cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: the review command
+which review
+review install                                    # the panel, in ~/sprinkles/review
+panel open sprinkle:review                        # your cone becomes its owner
+```
+
+`review install` writes `review.shtml`, `overlay/`, a generated `enter.resolved.js` and
+`cgi-bin/` into `~/sprinkles/review` (`--dir` to choose another folder). It is
+idempotent: it rewrites only files whose content changed (an edit reloads an open panel)
+and never touches the panel's own data (`inbox.jsonl`, `tabs.json`, `config.json`).
+The cgi wrappers run the absolute path of the `review` that installed them, so they work with a minimal `PATH`; run `review install` again after moving the package. Run it as the user who will own the panel, from the cone: a sprinkle script that its
+owner doesn't own, or that others can write, is refused. Pin comments reach the agent
+through a webhook; give its URL with `review install --webhook-url URL
+[--speck-webhook-url URL]` (see [EXTERNAL-PAGES.md](references/EXTERNAL-PAGES.md)). The URLs are kept in `config.json`.
+
+Outside SLICC 7 there is no sprinkle panel; `review ingest` and `review sweep` still
+run (`npm install -g` this folder, with slicc-jsh), and send nothing without a panel.
+They call other commands by name (`pangram`, `check-llm-cliches`, `aem-ext`); a missing
+source is skipped, and `aem-ext` comes from the `aem` skill package.
+
+## How the panel talks to SLICC 7
+
+A sprinkle frame has only `slicc.lick()`, `slicc.readFile()`/`exists()` (under `/home`),
+`getState()`/`setState()` and its own `cgi-bin/`. So:
+
+- **Agent to panel:** `review send '<json>'` appends `{seq, ts, msg}` to `inbox.jsonl`
+  in the panel folder. The panel polls `cgi-bin/inbox` every 2 s and applies each
+  message newer than the `seq` it saved in its state, so a reload replays nothing twice.
+  Messages are at most 48 KB. The panel acknowledges what it applied (`inbox.ack`), and past 256 KB the log drops only acknowledged lines, so a message sent before the panel opened is never lost.
+- **Large or quoted JSON:** `review send -` reads the message from stdin, so nothing has to be shell-quoted.
+- **Panel to agent:** `slicc.lick()`, as before (see [Lick Events](#lick-events)).
+- **Commands and tabs:** the frame calls jobs of its `cgi-bin/` (`tab`, `snapshot`,
+  `overlay`, `render`, `file`). Each takes validated JSON (`Content-Type: application/json`, refused when cross-site), never a command string or
+  script text. Page scripts are the overlay files in the panel folder; the browser
+  work uses `sliccy:browser`, and only tabs the panel opened itself (listed in
+  `tabs.json`) can be evaluated in.
+
 ## Scope — save first, act only on an explicit request
 
 Saving a comment records feedback; it does not authorize editing the asset.
@@ -29,22 +74,21 @@ explicit editing path; it is separate from the preview's draft comments.
 
 ## Quick-Start Workflow
 
-1. **Create the scoop** — `scoop_scoop("review")`
-2. **Copy and open the template:**
+1. **Install and open the panel:**
+   ```bash
+   review install && panel open sprinkle:review
    ```
-   feed_scoop("review", "Copy template: cp /workspace/skills/review/templates/review.shtml /shared/sprinkles/review/review.shtml\nRun: sprinkle refresh && sprinkle open review\nConfirm the sprinkle panel is visible before proceeding.")
-   ```
-3. **Verify the sprinkle opened** — wait for the scoop to confirm the panel is active before sending items.
-4. **Instruct the scoop to stay alive** for lick events:
-   ```
-   feed_scoop("review", "Stay alive for lick events.")
-   ```
-5. **Load items** — send a `load-items` payload (see [Loading items](#loading-items)).
-6. **Handle lick events** — forward each lick to the scoop and push a matching `update-status` response.
+   Check with `panel list` that `sprinkle:review` is open. The cone that runs
+   `panel open` is the panel's owner and receives its licks.
+2. **Load items** — `review send` a `load-items` payload (see [Loading items](#loading-items)).
+   Messages sent before the panel was open are applied when it first loads.
+3. **Handle lick events** — a click arrives as a `<lick channel="sprinkle" source="sprinkle:review">`;
+   do what its action asks and answer with a matching `review send` (`update-status`).
 
-> **Template file:** The sprinkle HTML template lives at `/workspace/skills/review/templates/review.shtml`. Inspect that file directly for markup structure, CSS variables, and advanced configuration options.
-
-> **Reloading after edits:** `sprinkle refresh` only re-scans the VFS — it does NOT reload an already-open panel. To pick up template changes, **close then reopen**: `sprinkle close review && sprinkle refresh && sprinkle open review`, then re-send `load-items`. When editing the template from a scoop, prefer `sed`/shell edits over `edit_file` (the latter has had sync issues on the shared sprinkle path) and verify with `grep` afterwards.
+> **Reloading after edits:** editing `~/sprinkles/review/review.shtml` (or running
+> `review install` after a package update) reloads an open panel by itself. Its saved
+> state, including the last inbox message it applied, survives the reload. Edit the
+> package's `templates/review.shtml`, not the installed copy, and run `review install`.
 
 ## Preview and annotate
 
@@ -69,15 +113,15 @@ scripts, forms, and navigation are inactive while reviewing.
 Read [INLINE-REVIEW.md](references/INLINE-REVIEW.md) when implementing a renderer,
 handling review batches, or troubleshooting anchors and delivery.
 
-## Scoop Workflow
+## Agent workflow
 
-One scoop named `review` owns the sprinkle. Follow the Quick-Start Workflow above to initialise it.
+The cone that opened the panel owns it, receives its licks and sends it messages with `review send`. There is no separate `review` scoop on SLICC 7; delegate with `agent` only for work that needs it.
 
 ### Loading items
 
 ```bash
-sprinkle send review '{"action":"load-items","items":[
-  {"id":"page-1","title":"Security Page","path":"/shared/security.md","previewUrl":"https://preview.example.com/security","liveUrl":"https://www.example.com/security","status":"pending"},
+review send '{"action":"load-items","items":[
+  {"id":"page-1","title":"Security Page","path":"/home/drafts/security.md","previewUrl":"https://preview.example.com/security","liveUrl":"https://www.example.com/security","status":"pending"},
   {"id":"pr-42","title":"PR #42 — Fix nav","path":"","previewUrl":"https://github.com/org/repo/pull/42","liveUrl":"","status":"pending"}
 ]}'
 ```
@@ -87,8 +131,8 @@ The primary button defaults to **Approve**. For a publication queue, set
 The same field works in `load-items`, `ensure-item`, and source contributions:
 
 ```bash
-sprinkle send review '{"action":"ensure-item","id":"page-1","primaryActionLabel":"Publish"}'
-review ingest --path /shared/draft.md --primary-action-label 'Approve'
+review send '{"action":"ensure-item","id":"page-1","primaryActionLabel":"Publish"}'
+review ingest --path /home/drafts/draft.md --primary-action-label 'Approve'
 ```
 
 `review ingest` and `review sweep` accept `--primary-action-label LABEL`; it
@@ -103,13 +147,13 @@ when implementing a producer.
 ### Opening a document for annotation
 
 ```bash
-sprinkle send review '{"action":"open-file","path":"/shared/document.md","title":"Document Title"}'
+review send '{"action":"open-file","path":"/home/drafts/document.md","title":"Document Title"}'
 ```
 
 ### Updating a single item's status
 
 ```bash
-sprinkle send review '{"action":"update-status","id":"page-1","status":"published"}'
+review send '{"action":"update-status","id":"page-1","status":"published"}'
 ```
 
 ### Creating or updating a single item (upsert)
@@ -127,14 +171,14 @@ buttons and invite a duplicate lick.
 
 ```bash
 # Repoint an existing card at a readable path, leaving title/status/comments alone
-sprinkle send review '{"action":"ensure-item","id":"page-1","path":"/shared/review/security.md"}'
+review send '{"action":"ensure-item","id":"page-1","path":"/home/drafts/security.md"}'
 ```
 
 Use this instead of re-sending `load-items` when you only need to fix one card.
 
 ## Lick Events
 
-The sprinkle fires these licks back to the cone:
+The sprinkle fires these licks back to its owner cone:
 
 | Action | Data | When |
 |--------|------|------|
@@ -147,7 +191,7 @@ The sprinkle fires these licks back to the cone:
 | `comment-done` | `{ num, done, itemId, cid }` | User clicks the ✓/✗ "done" button on a comment line (only fired for pin comments, which carry `num`) |
 | `pins` | `{ url, pins:[...] }` | Reply to a `request-pins` message — the durable marker objects stored for `url` (used to seed the overlay on injection) |
 
-The sprinkle accepts these inbound messages (`sprinkle send review`):
+The panel accepts these inbound messages (`review send '<json>'`, each is one inbox line):
 
 | Action | Payload | Effect |
 |--------|---------|--------|
@@ -168,7 +212,7 @@ The sprinkle accepts these inbound messages (`sprinkle send review`):
 | `add-findings` | `{ id, source, summary?, severity?, findings? }` | Attach one integration's result to a card (creates the card if missing). Re-running the same `source` replaces that block; other sources stay. See [Integrations](#integrations). |
 | `clear-findings` | `{ id, source? }` | Drop one source's findings on a card, or every source if `source` is omitted. |
 
-### Handling revision batches (cone)
+### Handling revision batches
 
 For `submit-revisions`, deduplicate by `batchId`, verify each quote/anchor against
 the current source, then carry out the requested changes. Edit `path`, never a
@@ -181,13 +225,12 @@ with a short `message`; the panel preserves the notes and enables retry. Do not
 acknowledge success before checking the actual edited source. See
 [the protocol and example](references/INLINE-REVIEW.md).
 
-### Handling other licks (cone)
+### Handling other licks
 
-Forward lick events to the owning scoop using this pattern:
+Execute the action in the lick yourself, then push the status update:
 
-```
-feed_scoop("review", "Lick event on YOUR sprinkle: { action: '<ACTION>', data: <DATA> }.
-Execute the action, then push status update: sprinkle send review '{\"action\":\"update-status\",\"id\":\"<ID>\",\"status\":\"<STATUS>\"}'") 
+```bash
+review send '{"action":"update-status","id":"<ID>","status":"<STATUS>"}'
 ```
 
 A `publish` lick resolves to `"status":"published"`; `defer` resolves to `"status":"deferred"`; `comment` needs no status update.
@@ -205,14 +248,14 @@ page editing setup, read [SPECK-FIX.md](references/SPECK-FIX.md).
 
 ## In-flight indicators and failure recovery
 
-`publish` and `defer` show a pulsing in-flight indicator and disable action buttons until the cone sends a matching `update-status`. The template supports three statuses: `pending`, `published`, `deferred`.
+`publish` and `defer` show a pulsing in-flight indicator and disable action buttons until the agent sends a matching `update-status`. The template supports three statuses: `pending`, `published`, `deferred`.
 
 - **Success** — send `update-status` with `"published"` or `"deferred"` to clear the indicator.
-- **Failure** — send `update-status` with `"status":"pending"` to revert the card so the user can retry. Report the failure detail to the user via the cone (not via the sprinkle message field, which is not rendered):
+- **Failure** — send `update-status` with `"status":"pending"` to revert the card so the user can retry. Report the failure detail to the user in chat (not via the sprinkle message field, which is not rendered):
   ```bash
-  sprinkle send review '{"action":"update-status","id":"page-1","status":"pending"}'
+  review send '{"action":"update-status","id":"page-1","status":"pending"}'
   ```
-- **Timeout** — if the scoop does not respond in time, push `"status":"pending"` to avoid a stuck UI.
+- **Timeout** — if the agent does not respond in time, push `"status":"pending"` to avoid a stuck UI.
 
 ## Integrations
 
@@ -220,13 +263,13 @@ Other skills attach checks to the review backlog the same way monday sources att
 
 ```bash
 review sources
-review ingest --path /shared/page.md --id page-1
-review ingest pangram --path /shared/page.md --dry-run
+review ingest --path /home/drafts/page.md --id page-1
+review ingest pangram --path /home/drafts/page.md --dry-run
 ```
 
-`review ingest` discovers `pangram` and `check-llm-cliches` on PATH (both optional; missing commands are skipped), runs `[cmd] review --path PATH`, then `ensure-item` + `add-findings` on the sprinkle. Each source appears as a collapsed disclosure showing its name and severity. Expand it to read the source's summary and finding rows, including summary-only results. Findings and external-tab tools use the same chevron style as Loose ends; mouse, Enter, and Space use native disclosure behavior. The queue works with zero integrations installed.
+`review ingest` discovers `pangram` and `check-llm-cliches` on PATH (both optional; missing commands are skipped), runs `[cmd] review --path PATH`, then `ensure-item` + `add-findings` in the panel. Each source appears as a collapsed disclosure showing its name and severity. Expand it to read the source's summary and finding rows, including summary-only results. Findings and external-tab tools use the same chevron style as Loose ends; mouse, Enter, and Space use native disclosure behavior. The queue works with zero integrations installed.
 
-To add a source: implement `[cmd] review --path PATH [--id ID]`, then either name it (`review ingest mysource --path FILE`) or add it to `KNOWN_INTEGRATIONS` in `scripts/review.jsh`.
+To add a source: implement `[cmd] review --path PATH [--id ID]`, then either name it (`review ingest mysource --path FILE`) or add it to `KNOWN_INTEGRATIONS` in `scripts/review`.
 
 ## AEM Source
 

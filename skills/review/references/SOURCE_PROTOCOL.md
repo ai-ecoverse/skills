@@ -65,7 +65,7 @@ One object per invocation. `source` is required; everything else is used if pres
   "source": "check-llm-cliches",
   "id": "page-1",
   "title": "Security page",
-  "path": "/shared/security.md",
+  "path": "/home/drafts/security.md",
   "summary": "4 matches across 3 patterns",
   "severity": "warn",
   "findings": [
@@ -104,7 +104,7 @@ current `aem-ext review` and `aem-ext sweep` explicitly emit Publish.
 `review sweep` accepts the same CLI override, including in `--dry-run` output.
 
 ```bash
-review ingest mysource --path /shared/draft.md --primary-action-label 'Accept'
+review ingest mysource --path /home/drafts/draft.md --primary-action-label 'Accept'
 review sweep --org example --site docs --primary-action-label 'Publish' --dry-run
 ```
 
@@ -152,7 +152,7 @@ async function reviewContribution(args) {
 ## Registering a new source
 
 - **One-off:** name it — `review ingest mysource --path FILE`.
-- **Auto-discovery:** add the command name to `KNOWN_INTEGRATIONS` in `scripts/review.jsh`.
+- **Auto-discovery:** add the command name to `KNOWN_INTEGRATIONS` in `scripts/review`.
 
 The `review` command itself is excluded from `KNOWN_INTEGRATIONS` so it never recurses.
 

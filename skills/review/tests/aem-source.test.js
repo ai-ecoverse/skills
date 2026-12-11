@@ -5,7 +5,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review.jsh'), 'utf8');
+const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review'), 'utf8')
+  .replace(/^#!.*/, '');
 // Live SLICC CI installs only the skill under test. Cross-skill aemCard
 // fixtures need skills/aem; skip those cases when it is absent.
 const aemPath = path.join(__dirname, '../../aem/scripts/aem-ext');
@@ -89,11 +90,26 @@ async function review(
   );
   try {
     await run(
-      (name) => (name === 'sliccy:exec' ? { exec } : { die: (_msg, opts) => exit(opts.exitCode) }),
+      (name) => {
+        if (name === 'sliccy:exec') return { exec };
+        if (name === './lib/panel.js') {
+          return {
+            Refused: class extends Error {},
+            send: async (_fs, _dir, raw) => {
+              const r = await exec.spawn(['sprinkle', 'send', 'review', raw]);
+              if (r.exitCode !== 0) throw new Error(String(r.stderr || r.stdout || 'send failed'));
+            },
+          };
+        }
+        if (name === 'fs') return {};
+        if (name === 'path') return path;
+        if (name === 'sliccy:skill') return {};
+        return { die: (_msg, opts) => exit(opts.exitCode) };
+      },
       {
         argv,
         exit,
-        env,
+        env: { HOME: '/home/test', ...env },
         stdout: {
           write: (s) => {
             stdout += s;

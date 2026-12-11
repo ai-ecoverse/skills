@@ -231,13 +231,6 @@ test('anchor recovery verifies content and rejects an ambiguous relocated quote'
   ok(find(ann) === old, 'recovered selector target by identity');
 });
 
-test('command arguments preserve quotes and shell metacharacters literally', () => {
-  const quote = new Function(
-    extract('function quoteArg(', 'let previewEpoch') + '\nreturn quoteArg;'
-  )();
-  is(quote("a '$(echo x)'.fountain"), "'a '\\''$(echo x)'\\''.fountain'");
-});
-
 test('standalone hydration reads durable state and waits if the host store is inaccessible', () => {
   const source = extract('function standaloneSavedState(', '// _stateReady');
   const saved = {
