@@ -49,7 +49,7 @@ const source =
   'Title: Last Signal\nAuthor: Example Writer\n\nINT. OBSERVATORY - NIGHT #1#\n\nA **green light** blinks.\n\nMARA\n(quietly)\nSomebody is there.\n\nELI ^\nOr the machine is remembering.\n\n> CUT TO:\n\nEXT. MOUNTAIN - DAWN\n\n===\n\n[[private note]]\n\n/* omitted action */\n';
 
 test('renders screenplay structure, emphasis, dual dialogue and stable review anchors', () => {
-  const result = renderFountain(source, '/shared/draft.fountain');
+  const result = renderFountain(source, '/home/writer/draft.fountain');
   is(result.title, 'Last Signal');
   for (const expected of [
     'class="title-page"',
@@ -79,15 +79,19 @@ test('source HTML and scene numbers cannot inject executable markup', () => {
 });
 
 test('empty, CRLF, Unicode, forced headings and dialogue are handled', () => {
-  is(renderFountain('', '/shared/empty.fountain').title, 'empty.fountain');
+  is(renderFountain('', '/home/writer/empty.fountain').title, 'empty.fountain');
   const result = renderFountain('.雪の駅\r\n\r\n@ÉLISE\r\nBonjour.\r\n');
   ok(result.html.includes('data-fountain-type="scene_heading"'));
   ok(result.html.includes('雪の駅'));
   ok(result.html.includes('ÉLISE'));
 });
 
+const deliveryError =
+  'review send: /home/writer/sprinkles/review does not exist. Run: review install';
+
 async function run(args, delivery = 0, env = {}) {
   const messages = [],
+    spawned = [],
     output = [],
     written = [];
   const argv = ['node', '/custom/save-the-cat/scripts/fountain.jsh', ...args];
@@ -110,7 +114,7 @@ async function run(args, delivery = 0, env = {}) {
         .map(String)
         .join('/');
       if (joined.startsWith('/')) return joined.replace(/\/+/g, '/');
-      return ('/shared/' + joined).replace(/\/+/g, '/');
+      return ('/home/writer/' + joined).replace(/\/+/g, '/');
     },
     dirname: (p) => {
       const s = String(p);
@@ -143,14 +147,44 @@ async function run(args, delivery = 0, env = {}) {
     if (id === 'sliccy:exec')
       return {
         spawn: async (a) => {
-          messages.push(a);
-          return { exitCode: delivery, stderr: delivery ? 'Panel closed' : '' };
+          spawned.push(a);
+          return { exitCode: 0, stdout: '', stderr: '' };
+        },
+        start: (argv, opts = {}) => {
+          const chunks = [];
+          const call = { argv };
+          let resolveDone;
+          const done = new Promise((resolve) => {
+            resolveDone = resolve;
+          });
+          return {
+            stdin: {
+              write: (chunk) => chunks.push(String(chunk)),
+              end: () => {
+                call.stdin = chunks.length ? chunks.join('') : opts.stdin;
+                messages.push(call);
+                resolveDone({
+                  exitCode: delivery,
+                  stdout: '',
+                  stderr: delivery ? deliveryError : '',
+                });
+              },
+            },
+            kill: async () => true,
+            done,
+          };
         },
       };
     if (id === 'sliccy:cli')
       return {
         out: (v) => output.push(v),
-        help: (v) => output.push(v),
+        help: (v) => {
+          output.push(v);
+          const e = Error('help');
+          e.name = 'NodeExitError';
+          e.code = 0;
+          throw e;
+        },
         die: (m) => {
           const e = Error(m);
           e.name = 'NodeExitError';
@@ -159,47 +193,86 @@ async function run(args, delivery = 0, env = {}) {
       };
     throw Error('Unexpected dependency: ' + id);
   };
-  const program = fs.readFileSync(path.join(ROOT, 'scripts/fountain.jsh'), 'utf8');
+  const program = fs
+    .readFileSync(path.join(ROOT, 'scripts/fountain.jsh'), 'utf8')
+    .replace(/^#![^\n]*/, '');
   try {
     await new (Object.getPrototypeOf(async function () {}).constructor)(
       'require',
       'process',
       program
-    )(req, { argv, cwd: () => '/shared', env });
+    )(req, { argv, cwd: () => '/home/writer', env });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
+    if (err?.name === 'NodeExitError' && err.code === 0)
+      return { messages, spawned, output, written };
+    err.calls = messages;
     throw err;
   }
-  return { messages, output, written };
+  return { messages, spawned, output, written };
 }
 
 test('render --json returns a complete preview, without queue side effects', async () => {
   const r = await run(['render', 'draft.fountain', '--json']);
-  is(r.output[0].path, '/shared/draft.fountain');
+  is(r.output[0].path, '/home/writer/draft.fountain');
   is(r.output[0].format, 'fountain');
   is(r.messages.length, 0);
 });
 
-test('review opens the source, preserves literal paths, and reports failed delivery', async () => {
+test('review queues the source through review send -, with the JSON on stdin only', async () => {
   const name = "a '$(echo test)'.fountain";
   const r = await run(['review', name]);
+  is(r.spawned.length, 0);
   is(r.messages.length, 2);
-  const [item, open] = r.messages.map((a) => JSON.parse(a[3]));
-  is(item.path, '/shared/' + name);
+  for (const call of r.messages) is(call.argv, ['review', 'send', '-']);
+  const [item, open] = r.messages.map((call) => JSON.parse(call.stdin));
   is(item.action, 'ensure-item');
+  is(item.path, '/home/writer/' + name);
+  is(item.id, 'review:/home/writer/' + name);
+  is(item.title, 'Last Signal');
   is(item.cone, undefined);
+  is(open.action, 'open-file');
   is(open.path, item.path);
   is(open.id, item.id);
-  await rejects(() => run(['review', 'draft.fountain'], 1), /Open the Review sprinkle/);
+  is(r.output, ['Sent to Review: /home/writer/' + name]);
+});
+
+test('review --title and --json carry through the review send messages', async () => {
+  const r = await run(['review', 'draft.fountain', '--title', 'Draft 2', '--json']);
+  const [item, open] = r.messages.map((call) => JSON.parse(call.stdin));
+  is(item.title, 'Draft 2');
+  is(open.title, 'Draft 2');
+  is(r.output.length, 1);
+  is(r.output[0].id, 'review:/home/writer/draft.fountain');
+  is(r.output[0].path, '/home/writer/draft.fountain');
+});
+
+test('a failed review send stops before open-file and says how to install the panel', async () => {
+  const error = await run(['review', 'draft.fountain'], 2).then(
+    () => null,
+    (e) => e
+  );
+  ok(error, 'a failed delivery exits nonzero');
+  is(error.calls.length, 1);
+  is(JSON.parse(error.calls[0].stdin).action, 'ensure-item');
+  ok(error.message.includes('review install && panel open sprinkle:review'), error.message);
+  ok(error.message.includes(deliveryError), error.message);
+  ok(!error.message.includes('sprinkle send'), error.message);
 });
 
 test('review stamps the filing cone from TMPDIR on ensure-item', async () => {
   const r = await run(['review', 'draft.fountain'], 0, { TMPDIR: '/tmp/cone-helix' });
-  const item = JSON.parse(r.messages[0][3]);
+  const item = JSON.parse(r.messages[0].stdin);
   is(item.action, 'ensure-item');
   is(item.cone, 'cone-helix');
-  const open = JSON.parse(r.messages[1][3]);
+  const open = JSON.parse(r.messages[1].stdin);
+  is(open.action, 'open-file');
   is(open.cone, undefined);
+});
+
+test('help names the review send route and the panel install', async () => {
+  const r = await run(['--help']);
+  ok(r.output[0].includes('review install && panel open sprinkle:review'), r.output[0]);
+  ok(!r.output[0].includes('sprinkle send'), r.output[0]);
 });
 
 test('render refuses to overwrite its Fountain source', async () => {
