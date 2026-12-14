@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -110,6 +110,10 @@ test('the installed tinybrowser command renders text and a PNG on Seven', async 
       { cwd: '/opt/user', env: { SLICC_CDP_URL: ready.url } }
     );
     assert.equal(js.status, 0, js.stderr);
-    assert.deepEqual(JSON.parse(js.stdout), { product: 'tinybrowser/0.0.17', pages: [url] });
+    const manifest = JSON.parse(
+      await readFile(join(REPO_ROOT, 'skills/tinybrowser/package.json'), 'utf8')
+    );
+    const pinned = manifest.dependencies['@tinybrowser/wasm'];
+    assert.deepEqual(JSON.parse(js.stdout), { product: `tinybrowser/${pinned}`, pages: [url] });
   });
 });
