@@ -1530,7 +1530,6 @@ async function openLiveFrame(url, epoch) {
   stage.id = 'live-stage';
   stage.textContent = 'Opening the live page…';
   content.replaceChildren(stage);
-  await new Promise(requestAnimationFrame);
   let id;
   try {
     id = await api.open({ url, rect: liveRect(stage) });
