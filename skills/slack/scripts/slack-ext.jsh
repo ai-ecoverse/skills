@@ -492,42 +492,81 @@ async function findSlackTab() {
   return tab;
 }
 
+let _configFault = null;
+
 async function readLocalConfig(tab, attempts) {
   const tries = attempts || 4;
+  _configFault = null;
   for (let i = 0; i < tries; i += 1) {
     try {
       const raw = await browser.localStorage(tab, 'localConfig_v2');
       if (raw) {
         const cfg = JSON.parse(raw);
         if (cfg && cfg.teams) return cfg;
+        _configFault = 'localConfig_v2 has no teams';
+      } else {
+        _configFault = 'localConfig_v2 is empty';
       }
     } catch (e) {
-      // transient — retry
+      _configFault = String((e && e.message) || e).split('\n')[0].slice(0, 160);
     }
     if (i < tries - 1) await new Promise((r) => setTimeout(r, 300));
   }
   return null;
 }
 
-async function resolveWorkspaceToken(workspaceId) {
-  const tab = await findSlackTab();
-  let cfg = await readLocalConfig(tab);
-  let team = cfg && cfg.teams && cfg.teams[workspaceId];
-  if (team && team.token) return { tab, token: team.token };
+const TOKEN_RECHECKS = 3;
+const TOKEN_RECHECK_MS = 1000;
 
-  // Fallback: find a tab scoped to this workspace
-  const wsTab = await browser.findTab({
+function describeMissingToken(workspaceId, cfg, fault, scopedTab) {
+  const head = 'No token for workspace ' + workspaceId;
+  if (!cfg) return head + ': could not read localConfig_v2 from the Slack tab (' + (fault || 'unknown error') + ')';
+  const ids = Object.keys(cfg.teams || {});
+  const pending = Array.isArray(cfg.pendingAuthTeams) ? cfg.pendingAuthTeams : Object.keys(cfg.pendingAuthTeams || {});
+  const home = 'https://app.slack.com/client/' + workspaceId;
+  if (pending.includes(workspaceId)) {
+    return head + ': Slack is waiting for you to sign in to it again (pendingAuthTeams). Finish the sign-in at ' + home + ', then retry';
+  }
+  if (cfg.teams && cfg.teams[workspaceId]) {
+    return head + ': localConfig_v2 lists it without a token. Reload ' + home + ' to refresh the session, then retry';
+  }
+  return head + ': localConfig_v2 lists ' + ids.length + ' signed-in workspaces (' + ids.slice(0, 6).join(', ') +
+    (ids.length > 6 ? ', …' : '') + ') and not this one; ' + (scopedTab ? 'a tab on it is open' : 'no tab on it is open') +
+    '. Open or reload ' + home + ' so Slack signs it in, then retry';
+}
+
+async function resolveWorkspaceToken(workspaceId) {
+  const scopedMatch = {
     domain: SLACK_DOMAIN,
     urlMatch: new RegExp('/client/' + workspaceId + '(?![A-Z0-9])'),
-  });
-  if (wsTab) {
-    _cachedTab = wsTab;
-    _cachedTabUrl = wsTab.url;
-    cfg = await readLocalConfig(wsTab);
-    team = cfg && cfg.teams && cfg.teams[workspaceId];
-    if (team && team.token) return { tab: wsTab, token: team.token };
+  };
+  let tab = await findSlackTab();
+  let cfg = null;
+  let fault = null;
+  let scopedTab = null;
+  for (let round = 0; round < TOKEN_RECHECKS; round += 1) {
+    if (round > 0) await new Promise((r) => setTimeout(r, TOKEN_RECHECK_MS));
+    cfg = await readLocalConfig(tab);
+    fault = _configFault;
+    let team = cfg && cfg.teams && cfg.teams[workspaceId];
+    if (team && team.token) return { tab, token: team.token };
+
+    scopedTab = await browser.findTab(scopedMatch);
+    if (scopedTab) {
+      _cachedTab = scopedTab;
+      _cachedTabUrl = scopedTab.url;
+      tab = scopedTab;
+      const scopedCfg = await readLocalConfig(scopedTab);
+      if (scopedCfg) {
+        cfg = scopedCfg;
+        fault = null;
+      } else fault = _configFault;
+      team = scopedCfg && scopedCfg.teams && scopedCfg.teams[workspaceId];
+      if (team && team.token) return { tab: scopedTab, token: team.token };
+    }
+    if (!cfg) break;
   }
-  return { tab, token: null };
+  return { tab, token: null, detail: describeMissingToken(workspaceId, cfg, fault, scopedTab) };
 }
 
 // ── Workspace resolution ──────────────────────────────────────────────────────
@@ -580,14 +619,14 @@ async function resolveWorkspace(forMutation) {
 
 async function slackApi(method, params, workspaceId, opts) {
   const fatal = !opts || opts.fatal !== false;
-  const { tab, token } = await resolveWorkspaceToken(workspaceId);
+  const { tab, token, detail } = await resolveWorkspaceToken(workspaceId);
 
   let data;
   if (!token) {
     data = {
       ok: false,
       error: 'token_not_found',
-      detail: 'No token for workspace ' + workspaceId,
+      detail,
     };
   } else {
     const body = new URLSearchParams();
@@ -613,9 +652,10 @@ async function slackApi(method, params, workspaceId, opts) {
   if (!data.ok) {
     const { error } = data;
     if (error === 'invalid_auth' || error === 'token_not_found') {
-      if (!fatal) return data;
+      if (!fatal && error === 'invalid_auth') return data;
       cli.die(
-        'Auth failed. Log into Slack at app.slack.com in your browser and try again.',
+        'Auth failed. Log into Slack at app.slack.com in your browser and try again.' +
+          (data.detail ? '\n  Detail: ' + data.detail : ''),
         { prefix: PREFIX }
       );
     }
@@ -1443,11 +1483,12 @@ async function resolveAppAuth() {
 
 async function openSessionClient() {
   const workspaceId = await resolveWorkspace(false);
-  const { tab, token } = await resolveWorkspaceToken(workspaceId);
+  const { tab, token, detail } = await resolveWorkspaceToken(workspaceId);
   if (!token) {
     cli.die(
       'No app configuration token, and no Slack session token for workspace ' +
         workspaceId + ' in the open Slack tab.\n' +
+        '  ' + detail + '\n' +
         '  Log into app.slack.com (or pass --ws=<id> for a workspace the tab knows),\n' +
         '  or ' + APP_TOKEN_HELP,
       { prefix: PREFIX }

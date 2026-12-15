@@ -1951,6 +1951,7 @@ test('session path with no token for the workspace dies naming it, without calli
     /no Slack session token for workspace T0UNKNOWN1/.test(err.message),
     'must name the workspace'
   );
+  ok(/localConfig_v2 lists \d+ signed-in workspaces/.test(err.message), err.message);
   is(h.tabCalls.length, 0);
 });
 

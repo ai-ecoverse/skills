@@ -46,6 +46,9 @@ class NodeExitError extends Error {
  * @param {function} [opts.api]   (method, params) => body | undefined. Consulted
  *                                first; undefined falls through to the defaults.
  * @param {boolean} [opts.noTab]  browser.findTab finds no Slack tab.
+ * @param {function} [opts.localConfig] (tab, n) => localConfig_v2 object or Error
+ *                                for the n-th read of that tab.
+ * @param {object[]} [opts.tabs]  open Slack tabs; findTab honours urlMatch.
  * @param {boolean} [opts.fakeTimers] replace setTimeout inside the script with
  *                                one that fires at once and records each delay
  *                                in h.sleeps (the read-back waits 5 s per retry).
@@ -73,12 +76,23 @@ async function load(opts) {
   const resolvedUser = Object.assign({}, defaultUser, opts.user || {});
 
   const fakeTab = { id: 'tab1', url: tabUrl };
+  const configReads = [];
 
   const browserStub = {
-    async findTab() {
-      return opts.noTab ? null : fakeTab;
+    async findTab(query) {
+      if (opts.noTab) return null;
+      if (!opts.tabs) return fakeTab;
+      const re = query && query.urlMatch ? new RegExp(query.urlMatch) : null;
+      return opts.tabs.find((t) => !re || re.test(t.url)) || null;
     },
     async localStorage(tab, key) {
+      if (key === 'localConfig_v2' && opts.localConfig) {
+        const n = configReads.filter((id) => id === tab.id).length;
+        configReads.push(tab.id);
+        const value = opts.localConfig(tab, n);
+        if (value instanceof Error) throw value;
+        return JSON.stringify(value);
+      }
       if (key === 'localConfig_v2') {
         return JSON.stringify({
           teams: {
@@ -283,6 +297,7 @@ return {
     runError,
     calls,
     sleeps,
+    configReads,
     stdout,
     stderr,
     text: () => stdout.join('\n'),
@@ -2226,4 +2241,61 @@ test('channel-search --json with zero matches (entry point) still emits JSON', a
   is(j.total, 0);
   is(j.complete, true);
   is(j.scanned, 5);
+});
+
+// ── Token discovery for a workspace that localConfig_v2 lacks ─────────────────
+
+const GRID = 'E23RE8G4F';
+const homeTab = { id: 'home', url: 'https://app.slack.com/client/T06DUTYDQ/C000' };
+const gridTab = { id: 'grid', url: 'https://app.slack.com/client/' + GRID + '/D1' };
+const teamsOf = (ids, extra) =>
+  Object.assign({ teams: Object.fromEntries(ids.map((id) => [id, { token: 'xoxc-' + id }])) }, extra);
+
+async function statusOn(localConfig, tabs) {
+  const h = await load({
+    argv: ['--ws=' + GRID, 'status', 'U12345'],
+    tabs: tabs || [homeTab, gridTab],
+    localConfig,
+    fakeTimers: true,
+  });
+  let err = null;
+  try {
+    await h.mod.cmdStatus();
+  } catch (e) {
+    err = e;
+  }
+  return { h, err };
+}
+
+test('token: a workspace localConfig_v2 lists only on a later read is found', async () => {
+  const { h, err } = await statusOn((_tab, n) =>
+    n < 2 ? teamsOf(['T06DUTYDQ']) : teamsOf(['T06DUTYDQ', GRID])
+  );
+  is(err, null);
+  ok(h.apiCalls().includes('users.info'), h.apiCalls().join(','));
+  ok(h.sleeps.includes(1000), 'rechecks after a pause: ' + h.sleeps.join(','));
+});
+
+test('token: a workspace in pendingAuthTeams dies with Auth failed and says to sign in again', async () => {
+  const { h, err } = await statusOn(() => teamsOf(['T06DUTYDQ'], { pendingAuthTeams: [GRID] }));
+  ok(err && err.name === 'NodeExitError', String(err));
+  ok(/Auth failed/.test(err.message), err.message);
+  ok(/Detail: No token for workspace E23RE8G4F/.test(err.message), err.message);
+  ok(/pendingAuthTeams/.test(err.message), err.message);
+  is(h.calls.length, 0);
+});
+
+test('token: a storage read that throws is reported with its cause, without rechecking', async () => {
+  const { h, err } = await statusOn(() => new Error('surface is protected'));
+  ok(err && err.name === 'NodeExitError', String(err));
+  ok(/Detail: No token for workspace E23RE8G4F: could not read localConfig_v2/.test(err.message), err.message);
+  ok(/surface is protected/.test(err.message), err.message);
+  ok(!h.sleeps.includes(1000), 'no token recheck: ' + h.sleeps.join(','));
+});
+
+test('token: an absent workspace lists the signed-in ones and whether a tab on it is open', async () => {
+  const { h, err } = await statusOn(() => teamsOf(['T06DUTYDQ']), [homeTab]);
+  ok(/Detail: .*localConfig_v2 lists 1 signed-in workspaces \(T06DUTYDQ\)/.test(err.message), err.message);
+  ok(/no tab on it is open/.test(err.message), err.message);
+  is(h.sleeps.filter((ms) => ms === 1000).length, 2);
 });
