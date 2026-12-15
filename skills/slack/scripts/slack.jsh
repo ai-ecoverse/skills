@@ -7,29 +7,10 @@ const SLACK_DOMAIN = 'app.slack.com';
 
 // Runtime capability bridges. The bespoke bare globals were hard-cut; reach
 // them via the sliccy: virtual-module scheme. `fs` is the VFS bridge.
-const { exec } = require('sliccy:exec');
 const fs = require('fs');
-
-// Single POSIX-shell-quote a value for safe interpolation into an exec()
-// command line (exec runs through the jsh shell bridge).
-function escapeShellArg(value) {
-  return "'" + String(value).replace(/'/g, "'\\''") + "'";
-}
 
 const browser = require('sliccy:browser');
 
-// --- Runtime: SLICC 6 or jsh ---
-//
-// SLICC 6's realm has the `webhook` and `crontask` shell commands, and its
-// browser bridge has a `webhook` sink, so `watch` and the post auto-watch hand
-// Slack frames to a lick and return. jsh (on a host, where sliccy:browser is
-// @ai-ecoverse/sliccy-browser over SLICC_CDP_URL, and in SLICC 7's kernel) has
-// neither: that package's `webhook` sink throws ENOTSUP. Under jsh, `watch`
-// runs in the foreground and prints messages (watchForeground), and state goes
-// to a per-user directory instead of the skill folder (stateDir).
-// `process.versions.jsh` is set by both jsh runtimes; SLICC 6's realm reports
-// only `process.versions.node` (slicc realm-node-shims.ts, checked 2026-11-04).
-const JSH = Boolean(process.versions && process.versions.jsh);
 // On a host, sliccy-browser finds Chrome itself when SLICC_CDP_URL is unset:
 // `slicc browsers --json`, then DevToolsActivePort under SLICC's profile dirs
 // (for a Chrome started with --remote-debugging-port=0), then 127.0.0.1:9222.
@@ -166,30 +147,6 @@ function validateWorkspaceId(id) {
     process.exit(1);
   }
   return id;
-}
-
-// SECURITY: watch()/unwatch() interpolate --scoop and the channel-derived
-// watchId directly into exec() shell command strings (`slicc webhook
-// create --scoop=${scoop} ...`) and into a VFS file path
-// (`/workspace/skills/slack/.watch-${watchId}.json`). Confirmed live that
-// sliccy:exec's exec() runs its argument through a real shell -- a probe
-// value like "x; echo INJECTED" actually executed the injected command --
-// so an unvalidated --scoop or channel value is a real, directly
-// user-reachable shell-injection / path-traversal vector on every
-// invocation of `slack watch`. This is a pre-existing issue (unchanged
-// from the pre-migration file, not introduced by this PR's diff), but
-// since this PR is already the designated security-review pass for this
-// file, fixing it here rather than letting it through unflagged.
-// `label` names the source of the value in the error message: a value taken
-// from the SLICC_LICK_TARGET environment variable reaches exactly the same
-// shell command strings and VFS paths as one taken from --scoop, so it must
-// pass exactly the same guard.
-function validateScoopName(name, label = '--scoop') {
-  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-    console.error(`Error: Invalid ${label} "${name}". Expected format: alphanumeric, dash, or underscore only.`);
-    process.exit(1);
-  }
-  return name;
 }
 
 function validateChannelId(id) {
@@ -700,85 +657,6 @@ function decideWatchScope(numMembers) {
   return n > 100 ? 'thread' : 'channel';
 }
 
-// Compute the cron minute/hour (5-field expr) for a one-shot teardown ~offsetMs
-// from now. The scheduler evaluates cron in LOCAL time, and the JS realm's
-// `new Date()` is already local, so we read local fields directly (do NOT use
-// bash `date`, which is UTC in this environment). We pin minute+hour+day+month
-// so the task fires once; the teardown handler deletes itself so a same-time
-// recurrence next month never runs.
-function computeTeardownCron(offsetMs = 3600 * 1000, now = new Date()) {
-  const at = new Date(now.getTime() + offsetMs);
-  const min = at.getMinutes();
-  const hour = at.getHours();
-  const dom = at.getDate();
-  const month = at.getMonth() + 1; // cron months are 1-12
-  return { cron: `${min} ${hour} ${dom} ${month} *`, at };
-}
-
-// --- Lick routing -------------------------------------------------------------
-// Replies must come back to the cone that posted. A workspace can run several
-// cones at once, and every cone that is NOT the default root gets its own scoop
-// folder named in `SLICC_LICK_TARGET` in its shell environment (slicc
-// `packages/webapp/src/shell/lick-target-env.ts`; env vars do reach .jsh
-// scripts — measured, older notes claiming otherwise are stale). Reading it is
-// the whole fix: hardcoding `cone` sent every secondary cone's replies to the
-// default root's chat (observed live: `cone-helix` posted, `cone` was woken).
-//
-// When SLICC_LICK_TARGET is UNSET this process IS the default root, and the
-// correct thing is to pass no --scoop at all and let dispatch choose the
-// untargeted destination (`rootsOf(scoops)[0]`, the OLDEST root — deliberately
-// not necessarily whoever currently holds the reserved `cone` folder, since
-// that folder is recycled to the next new cone when the original is dropped).
-// `crontask create` accepts an omitted --scoop, so the teardown does exactly
-// that. `webhook create` still rejects it with "--scoop is required" (exit 1),
-// so the webhook keeps naming `cone` explicitly.
-//
-// Overridable per-post with --watch-scoop.
-//
-// Stopgap target for `webhook create` when there is no explicit target: this is
-// the pre-existing hardcoded value and it is knowingly retained, NOT an
-// oversight. `webhook create` rejects an omitted --scoop ("--scoop is
-// required", exit 1) while `crontask create` accepts it; that asymmetry is
-// slicc#2525. Once it lands, drop this constant and omit --scoop here too, the
-// same way scheduleTeardown() already does.
-const WEBHOOK_FALLBACK_SCOOP = 'cone';
-// Fallback standing relay scoop if the target is ever rejected as a webhook target.
-const RELAY_WATCH_SCOOP = 'slack-reply-watch';
-const AUTOWATCH_TTL_MS = 3600 * 1000; // 1 hour
-
-// This cone's own lick target, or null when this process is the default root
-// (SLICC_LICK_TARGET unset) and dispatch should pick the destination itself.
-// The value is interpolated into exec() shell command strings, so it goes
-// through validateScoopName() exactly like a --scoop flag value.
-function envLickTarget() {
-  const raw = process.env ? process.env.SLICC_LICK_TARGET : null;
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return validateScoopName(trimmed, 'SLICC_LICK_TARGET');
-}
-
-// Resolve the lick target for a watch: an explicit --watch-scoop/--scoop value
-// wins, else this cone's own target, else null ("let dispatch decide").
-function resolveLickTarget(explicit) {
-  if (typeof explicit === 'string' && explicit) return validateScoopName(explicit);
-  return envLickTarget();
-}
-
-// The owning target recorded in a state file, normalized. `null` means "the
-// default root". `undefined` means the file predates ownership tracking, so the
-// owner is unknown and cross-cone checks must not fire on it.
-function stateOwner(state) {
-  if (!state || typeof state !== 'object') return undefined;
-  if (!('lickTarget' in state)) return undefined;
-  return state.lickTarget || null;
-}
-
-// Human-readable name for a target, for log lines and conflict messages.
-function describeTarget(target) {
-  return target || 'the default root cone';
-}
-
 // --- Last-post memory (for `--thread_ts=last`) --------------------------------
 // After every successful `slack post` the thread root we wrote into (an explicit
 // --thread_ts, else the fresh message's own ts) is remembered per workspace and
@@ -786,7 +664,7 @@ function describeTarget(target) {
 // tracking timestamps (issue #307). Entirely best-effort: a read or write
 // failure never affects the post.
 //
-// ONE FILE PER WORKSPACE+CHANNEL, mirroring the `.watch-<id>.json` convention.
+// ONE FILE PER WORKSPACE+CHANNEL.
 // A single shared map would need a read-modify-write, and two `slack post`
 // processes running concurrently in different channels would each rewrite the
 // whole map from their own stale read — the later write silently dropping the
@@ -794,27 +672,19 @@ function describeTarget(target) {
 // root and reply into the wrong thread. Writing only this channel's own file
 // removes the shared state entirely; concurrent posts to the SAME channel still
 // race, but there last-write-wins is exactly the intended semantics.
-// The skill's own directory, wherever it is installed (SLICC's /workspace/skills,
-// or anywhere the host jsh runs it from): __dirname is this script's folder.
-const SKILL_ROOT = __dirname.replace(/\/scripts\/?$/, '');
-const STATE_DIR = stateDir(process.env || {}, JSH, SKILL_ROOT);
+const STATE_DIR = stateDir(process.env || {});
 
-// Where per-user state (last posts, the custom emoji cache) is kept. SLICC 6:
-// the skill's own folder, as before. jsh: $SLACK_STATE_DIR, else
-// $XDG_STATE_HOME/slack, else ~/.local/state/slack. `npm install -g` of this
-// folder is a symlink to a checkout, so state kept next to the scripts would
-// land in a git working tree.
-// Create the state directory, and under jsh make it private (0700) even when it
-// already exists: mkdir's mode applies only to a directory it creates, and the
-// files in it name channels, timestamps and the cone that posted. In SLICC 6
-// STATE_DIR is the skill folder, which is left as it is.
+// Per-user state (last posts, the custom emoji cache, the watch registry):
+// $SLACK_STATE_DIR, else $XDG_STATE_HOME/slack, else ~/.local/state/slack.
+// The directory is made private (0700) even when it already exists: mkdir's
+// mode applies only to a directory it creates, and the files in it name
+// channels and timestamps.
 async function ensureStateDir() {
   await fs.promises.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
-  if (JSH) await fs.promises.chmod(STATE_DIR, 0o700);
+  await fs.promises.chmod(STATE_DIR, 0o700);
 }
 
-function stateDir(env, jsh, root) {
-  if (!jsh) return root;
+function stateDir(env) {
   if (env.SLACK_STATE_DIR) return env.SLACK_STATE_DIR;
   if (env.XDG_STATE_HOME) return `${env.XDG_STATE_HOME}/slack`;
   const home = env.HOME || require('os').homedir();
@@ -824,225 +694,36 @@ function stateDir(env, jsh, root) {
 function lastPostFile(wsId, channel) {
   // Sanitize: the channel arrives from argv, and the id is interpolated into a
   // path — anything outside [A-Za-z0-9_-] (notably `/` and `..`) is collapsed so
-  // the state file can never escape the skill directory.
+  // the state file can never escape the state directory.
   const key = `${wsId || 'active'}-${channel}`.replace(/[^A-Za-z0-9_-]/g, '_');
   return `${STATE_DIR}/.last-post-${key}.json`;
 }
 
-// Returns {ts, owner} for the remembered post, or null. `owner` is the cone that
-// wrote it — its own `SLICC_LICK_TARGET`, never a `--watch-scoop` override, so a
-// cone still recognizes its own posts after routing replies elsewhere
-// (`undefined` for files written before ownership was recorded).
-// /workspace/skills is shared by every cone, so this file is not per-cone state:
-// without the owner, `--thread_ts=last` in one cone could silently thread under a
-// message a DIFFERENT cone posted.
+// Returns the remembered thread root ts for a workspace and channel, or null.
 async function readLastPost(wsId, channel) {
   try {
     const raw = await fs.promises.readFile(lastPostFile(wsId, channel), 'utf8');
     const state = JSON.parse(raw);
     const val = state && state.ts;
     if (typeof val !== 'string' || !val) return null;
-    return { ts: val, owner: stateOwner(state) };
+    return val;
   } catch (_) {
     return null;
   }
 }
 
-async function rememberLastPostTs(wsId, channel, ts, postingCone) {
+async function rememberLastPostTs(wsId, channel, ts) {
   if (!ts) return;
   try {
     const state = {
       workspace: wsId || null,
       channel,
       ts,
-      lickTarget: postingCone || null,
       updatedAt: new Date().toISOString(),
     };
     await ensureStateDir();
     await fs.promises.writeFile(lastPostFile(wsId, channel), JSON.stringify(state), { mode: 0o600 });
   } catch (_) { /* best-effort only */ }
-}
-
-// Start (or extend) the reply auto-watch for a just-posted message.
-//
-// DELIVERY MECHANISM — EVENT-DRIVEN WebSocket observer (silent when idle).
-// -----------------------------------------------------------------------------
-// We register the runtime's declarative WebSocket observer on the live Slack tab
-//   browser.websocket.on(tab, {urlMatch:/slack.com/})
-//     .filter({parseAs:'json', where:{type:'message', channel[, thread_ts]}})
-//     .forward({sink:'webhook', webhookId})
-// exactly as the manual `slack watch` command does (subscribeWatch). The runtime
-// forwards ONLY matching Slack `message` frames to the webhook, which routes them
-// to the watch scoop (this cone's own lick target by default — see
-// resolveLickTarget()). This is silent by construction: when
-// nothing is said, no frame arrives, so the scoop is NEVER woken — satisfying the
-// "no per-minute wakes; notify only on a genuine new reply" constraint for free.
-//
-// Verified live: the observer subscription is owned by the runtime's page-side
-// router (tied to the TAB), not by the jsh process that registers it, so it
-// PERSISTS after `slack post` exits and keeps forwarding real reply frames. The
-// runtime router wraps Slack's socket on its next outbound frame (Slack pings
-// ~every 10s), so a subscription registered at post time begins matching within
-// one ping cycle.
-//
-// scope decision uses conversations.info num_members on targetChannel:
-//   > 100 members  -> watch the THREAD ONLY (selector adds thread_ts === root)
-//   otherwise/DM   -> watch the whole CHANNEL (a channel message watch also
-//                     receives thread-reply frames, which carry top-level
-//                     `channel` + `thread_ts`, so it covers both)
-//
-// The webhook `--filter` drops everything WE posted — our own user id
-// (auth.test `user_id`) plus the just-sent message's echo (ts === selfTs) — and
-// Slack's subtype/system envelopes (e.g. subtype:"message_replied" parent
-// notifications) so only genuine new replies produce a lick.
-//
-// A one-shot teardown crontask at +1h deletes the webhook (the delivery
-// kill-switch: once the webhook is gone the observer's sink no longer resolves,
-// so matched frames are silently dropped) and removes the state file. NOTE: the
-// observer subscription itself can only be closed by the process that created it
-// (browser.websocket.list() has no cross-process close), so the subscription
-// object lingers in the page router until the Slack tab reloads — but it is inert
-// once its webhook is deleted (no lick can reach anyone).
-//
-// Re-posting into an active autowatch EXTENDS expiry (reschedules the teardown)
-// instead of erroring or duplicating the webhook/observer.
-async function startAutoWatch({ targetChannel, threadTs, selfTs, wsId, watchScoop }) {
-  // 1. Member count -> scope.
-  let numMembers = null;
-  try {
-    const info = await slackApi('conversations.info', { channel: targetChannel }, wsId, { fatal: false });
-    if (info && info.ok && info.channel && info.channel.num_members != null) {
-      numMembers = info.channel.num_members;
-    }
-  } catch (_) { /* DM / lookup failed -> treat as small */ }
-  const scope = decideWatchScope(numMembers);
-
-  // 2. watchId + state file, mirroring watch()/unwatch() conventions.
-  const useThread = scope === 'thread';
-  const watchId = useThread ? `${targetChannel}-${threadTs}` : targetChannel;
-  const stateFile = `${SKILL_ROOT}/.watch-${watchId}.json`;
-  const now = Date.now();
-  const expiresAt = new Date(now + AUTOWATCH_TTL_MS).toISOString();
-
-  // 3. If already under an active autowatch, EXTEND expiry (reschedule teardown).
-  //
-  // The webhook filter is NOT touched here, and cannot be: a webhook's --filter is
-  // fixed at `webhook create` time (the CLI has create/list/delete, no update), and
-  // the WS observer subscription forwards to that one webhook id and can only be
-  // closed by the process that created it — so deleting and recreating the webhook
-  // would orphan the observer. Instead the filter created in step 5 drops messages
-  // by OUR OWN USER ID, not just the first message's ts: our own messages never
-  // notify, which is exactly what makes this TTL extension silent (previously a
-  // second post into a live watch matched the filter and woke the watch scoop).
-  let existing = null;
-  try { existing = JSON.parse(await fs.promises.readFile(stateFile, 'utf8')); } catch (_) {}
-  const lickTarget = resolveLickTarget(watchScoop);
-  if (existing && existing.autowatch) {
-    const { at } = computeTeardownCron(AUTOWATCH_TTL_MS);
-    if (existing.teardownTaskId) {
-      await exec(`crontask delete ${escapeShellArg(existing.teardownTaskId)}`).catch(() => {});
-    }
-    // The watch (and therefore where its replies land) belongs to whichever cone
-    // created it: /workspace/skills is shared, so a second cone posting into the
-    // same channel lands on the same state file. Extending someone else's watch
-    // is harmless, but silently inheriting their routing is what caused the
-    // original mis-delivery, so name the owner and print the takeover command
-    // instead of quietly re-pointing anything.
-    const owner = stateOwner(existing);
-    const scoop = owner === undefined ? (existing.scoop || WEBHOOK_FALLBACK_SCOOP) : owner;
-    const newTeardown = await scheduleTeardown({ watchId, at, useThread, threadTs, targetChannel, scoop });
-    existing.expiresAt = expiresAt;
-    existing.teardownTaskId = newTeardown || null;
-    await fs.promises.writeFile(stateFile, JSON.stringify(existing, null, 2)).catch(() => {});
-    console.log(`Extended reply watch for ${watchId} to 1h (routes to ${describeTarget(scoop)})`);
-    if (owner !== undefined && owner !== lickTarget) {
-      console.error(`Warning: ${watchId} is watched by ${describeTarget(owner)}, not ${describeTarget(lickTarget)} — replies will wake ${describeTarget(owner)}.`);
-      console.error(`  To take it over: slack watch ${targetChannel}${useThread ? ` --thread=${threadTs}` : ''}${lickTarget ? ` --scoop=${lickTarget}` : ''} --force`);
-    }
-    return;
-  }
-
-  // 4. Fresh watch. `webhook create` cannot express "let dispatch choose" yet
-  //    (slicc#2525), so an absent target falls back to WEBHOOK_FALLBACK_SCOOP
-  //    here; the teardown crontask in step 7 omits --scoop instead.
-  let scoop = lickTarget || WEBHOOK_FALLBACK_SCOOP;
-  let relayed = false;
-
-  // 5. Resolve our own Slack user id (auth.test, non-fatal) and create the webhook
-  //    routed to the watch scoop, with a filter that keeps only genuine new replies
-  //    (drops anything we posted ourselves + subtype/system frames).
-  const selfUser = await resolveSelfUserId(wsId);
-  const filter = buildAutoWatchWebhookFilter(selfTs, selfUser);
-  let whId = null;
-  let mkWebhook = await exec(`webhook create --scoop ${escapeShellArg(scoop)} --filter ${escapeShellArg(filter)}`);
-  // Fallback: if the target is rejected, create/reuse a relay scoop. Never for an
-  // explicitly requested --watch-scoop: a caller naming a scoop wants that scoop
-  // or a clear failure, not a silent redirect.
-  if (mkWebhook.exitCode !== 0 && !watchScoop) {
-    console.error(`Warning: watch scoop "${scoop}" rejected (${(mkWebhook.stderr || '').trim()}); falling back to relay scoop "${RELAY_WATCH_SCOOP}".`);
-    await ensureRelayScoop().catch(() => {});
-    scoop = RELAY_WATCH_SCOOP;
-    relayed = true;
-    mkWebhook = await exec(`webhook create --scoop ${escapeShellArg(scoop)} --filter ${escapeShellArg(filter)}`);
-  }
-  if (mkWebhook.exitCode !== 0) {
-    console.error('Warning: auto-watch webhook creation failed:', (mkWebhook.stderr || '').trim());
-    return;
-  }
-  whId = (mkWebhook.stdout.match(/^ID:\s*(\S+)/m) || [])[1];
-  const whUrl = (mkWebhook.stdout.match(/^URL:\s*(\S+)/m) || [])[1];
-  if (!whId) {
-    console.error('Warning: could not parse auto-watch webhook id.');
-    return;
-  }
-
-  // 6. Register the WS observer on the live Slack tab (subscribeWatch). Roll back
-  //    the webhook if the observer can't be registered.
-  const state = {
-    watchId,
-    channel: targetChannel,
-    thread_ts: useThread ? threadTs : null,
-    scoop,
-    // The cone that owns this watch (null = the default root). Distinct from
-    // `scoop`, which is what `webhook create` was actually given — those differ
-    // when the fallback above kicks in, and when there is no target at all.
-    lickTarget: relayed ? RELAY_WATCH_SCOOP : lickTarget,
-    workspace: wsId,
-    createdAt: new Date(now).toISOString(),
-    autowatch: true,
-    delivery: 'ws',
-    autowatchScope: scope,
-    threadRoot: threadTs,
-    selfTs,
-    selfUser,
-    webhookId: whId,
-    webhookUrl: whUrl,
-    filter,
-    expiresAt,
-    teardownTaskId: null,
-  };
-  try {
-    const tab = await findSlackTab();
-    const sub = await subscribeWatch(tab, state);
-    state.subId = sub && sub.id;
-  } catch (e) {
-    await exec(`webhook delete ${escapeShellArg(whId)}`).catch(() => {});
-    console.error('Warning: auto-watch WS observer registration failed — rolled back:', e && e.message ? e.message : e);
-    return;
-  }
-
-  // 7. Schedule the one-hour teardown crontask (deletes the webhook + state).
-  //    Unlike the webhook, crontask accepts an omitted --scoop, so an absent
-  //    target is passed through as null and dispatch picks the destination.
-  const { at } = computeTeardownCron(AUTOWATCH_TTL_MS);
-  state.teardownTaskId = await scheduleTeardown({
-    watchId, at, useThread, threadTs, targetChannel, scoop: state.lickTarget,
-  });
-
-  await fs.promises.writeFile(stateFile, JSON.stringify(state, null, 2)).catch(() => {});
-
-  const scopeMsg = scope === 'thread' ? 'thread' : 'channel+thread';
-  console.log(`Watching ${scopeMsg} for replies for 1h (routes to ${describeTarget(state.lickTarget)})`);
 }
 
 // Resolve the authenticated user's own Slack user id via auth.test. Non-fatal by
@@ -1056,85 +737,6 @@ async function resolveSelfUserId(wsId) {
     }
   } catch (_) { /* non-fatal — fall through to null */ }
   return null;
-}
-
-// Build the webhook --filter JS for an event-driven auto-watch. The webhook event
-// carries the raw matched Slack frame under `e.body` (the WS observer forwards the
-// frame; the webhook wraps it). Keep only genuine new reply messages and drop:
-//   - Slack subtype/system frames (subtype:"message_replied" parent-update
-//     envelopes, joins, edits)
-//   - the echo of the just-sent message (`selfTs`)
-//   - EVERY message from `selfUser`, our own user id (auth.test `user_id`)
-// The own-user drop is what makes "your own messages never notify" true for the
-// whole life of the watch, and therefore makes TTL extension silent: posting again
-// into a live auto-watch must extend the hour without notifying about our own new
-// message. It has to be handled here, at creation time, because a webhook's
-// --filter is immutable after `webhook create` (the CLI has no update) and the WS
-// observer subscription can only be closed by its creating process — so the filter
-// cannot be rewritten later without orphaning the observer.
-// `selfUser` may be null (auth.test failed) — then the filter keeps today's
-// timestamp-only behaviour. The returned string is self-contained: it closes over
-// nothing, every value is JSON-inlined.
-function buildAutoWatchWebhookFilter(selfTs, selfUser) {
-  const s = JSON.stringify(selfTs);
-  const u = JSON.stringify(selfUser);
-  return `(e) => { const m = (e && e.body) || e || {}; ` +
-    `if (m.type !== 'message') return false; ` +
-    `if (m.subtype) return false; ` +
-    `if (m.ts === ${s}) return false; ` +
-    (selfUser ? `if (m.user === ${u}) return false; ` : '') +
-    `return true; }`;
-}
-
-// Create the one-shot teardown crontask. Returns the crontask id (or null).
-// The task fires once (minute/hour/day/month pinned) and its --filter payload
-// tells the receiving scoop to run `slack unwatch <target>` (the delivery
-// kill-switch — deletes the webhook so the observer's sink stops resolving) and
-// then delete this teardown task, so nothing runs or delivers past the hour.
-//
-// `scoop` may be null, meaning "no explicit target — let the runtime dispatch
-// this lick". `crontask create` accepts an omitted --scoop (unlike `webhook
-// create`, slicc#2525), and omitting it is strictly more correct than naming
-// `cone`: the untargeted destination is the OLDEST root, which is not
-// necessarily whichever cone currently holds the reserved `cone` folder.
-async function scheduleTeardown({ watchId, at, useThread, threadTs, targetChannel, scoop }) {
-  const name = `slack-autowatch-teardown-${watchId}`;
-  const min = at.getMinutes();
-  const hour = at.getHours();
-  const dom = at.getDate();
-  const month = at.getMonth() + 1;
-  const cron = `${min} ${hour} ${dom} ${month} *`;
-  const unwatchCmd = useThread
-    ? `slack unwatch ${targetChannel} --thread=${threadTs}`
-    : `slack unwatch ${targetChannel}`;
-  // Self-describing payload delivered as a lick to the scoop. It names the exact
-  // shell commands to run so the receiver (cone or relay) can execute the
-  // teardown deterministically and then delete this very task.
-  const payload =
-    `() => ({ kind: 'slack-autowatch-teardown', watchId: ${JSON.stringify(watchId)}, ` +
-    `instruction: 'The 1h Slack reply auto-watch has expired. Run these commands then stop.', ` +
-    `commands: [${JSON.stringify(unwatchCmd)}, 'crontask delete ' + ${JSON.stringify(name)}] })`;
-  const scoopArg = scoop ? `--scoop ${escapeShellArg(validateScoopName(scoop))} ` : '';
-  const res = await exec(
-    `crontask create --name ${escapeShellArg(name)} ${scoopArg}` +
-    `--cron ${escapeShellArg(cron)} --filter ${escapeShellArg(payload)}`
-  );
-  if (res.exitCode !== 0) {
-    console.error('Warning: teardown crontask creation failed:', (res.stderr || '').trim());
-    return null;
-  }
-  const idMatch = res.stdout.match(/^ID:\s*(\S+)/m);
-  return idMatch ? idMatch[1] : null;
-}
-
-// Ensure the fallback relay scoop exists (best-effort). Only invoked if the
-// cone is rejected as a webhook/crontask target.
-async function ensureRelayScoop() {
-  const check = await exec(`test -d /scoops/${RELAY_WATCH_SCOOP} && echo yes`).catch(() => ({ stdout: '' }));
-  if ((check.stdout || '').includes('yes')) return;
-  // scoop_scoop / feed_scoop are the SLICC scoop-creation entry points; try the
-  // generic creation command, ignoring failure (the caller degrades gracefully).
-  await exec(`scoop_scoop create ${RELAY_WATCH_SCOOP} --purpose ${escapeShellArg('Relay Slack reply-watch events to the cone.')}`).catch(() => {});
 }
 
 // --- Argument parsing ---
@@ -1323,7 +925,7 @@ const commands = {
     }
     // Merge workspace custom emoji (cached, refreshed every hour)
     try {
-      const cacheFile = JSH ? `${STATE_DIR}/emoji-cache.json` : `${__dirname}/emoji-cache.json`;
+      const cacheFile = `${STATE_DIR}/emoji-cache.json`;
       let cache = null;
       try {
         cache = JSON.parse(await fs.promises.readFile(cacheFile, 'utf8'));
@@ -1348,7 +950,7 @@ const commands = {
             // URL entries are uploaded images — Slack renders them natively, no conversion needed
           }
           cache = { ts: now, map: customMap };
-          if (JSH) await ensureStateDir().catch(() => {});
+          await ensureStateDir().catch(() => {});
           await fs.promises.writeFile(cacheFile, JSON.stringify(cache), { mode: 0o600 }).catch(() => {});
         }
       }
@@ -1384,18 +986,10 @@ const commands = {
       console.error('Error: --thread_ts requires a timestamp (or "last").');
       process.exit(1);
     }
-    const watchScoopFlag = (typeof flags['watch-scoop'] === 'string' && flags['watch-scoop'])
-      ? flags['watch-scoop']
-      : null;
-    // WHO posted, which is not the same as WHERE its replies are routed:
-    // --watch-scoop redirects delivery without changing the identity of the
-    // calling cone. Conflating the two would make `--thread_ts=last` refuse a
-    // cone's own earlier post just because that post used an override, and would
-    // make two cones sharing one override look like a single owner.
-    // Validate the override up front all the same, so a bad value fails before
-    // the message is sent rather than after.
-    if (watchScoopFlag) validateScoopName(watchScoopFlag);
-    const postingCone = envLickTarget();
+    if (flags['watch-scoop'] !== undefined) {
+      console.error('Error: --watch-scoop is not an option of slack post; use --watch-command=<cmd> to run a command for each reply.');
+      process.exit(2);
+    }
 
     let threadTsFlag = typeof flags.thread_ts === 'string' ? flags.thread_ts.trim() : '';
     if (threadTsFlag === 'last') {
@@ -1405,15 +999,7 @@ const commands = {
         console.error('Post the root message first, or pass an explicit --thread_ts=<ts>.');
         process.exit(1);
       }
-      // The remembered post may belong to a different cone (shared state file).
-      // Threading under another cone's message is worse than refusing, so decline
-      // and hand over the timestamp for an explicit, deliberate choice.
-      if (last.owner !== undefined && last.owner !== postingCone) {
-        console.error(`Error: --thread_ts=last: the last post to ${targetChannel} was made by ${describeTarget(last.owner)}, not ${describeTarget(postingCone)}.`);
-        console.error(`Pass --thread_ts=${last.ts} to thread under it deliberately, or post a new root message.`);
-        process.exit(1);
-      }
-      threadTsFlag = last.ts;
+      threadTsFlag = last;
       console.log(`Threading onto last post: ${threadTsFlag}`);
     }
 
@@ -1446,7 +1032,7 @@ const commands = {
       console.log(`ts: ${sentTs}`);
       console.log(`reply with: slack ${wsPrefix}post ${targetChannel} "..." --thread_ts=${rootTs}`);
     }
-    await rememberLastPostTs(wsId, targetChannel, threadTsFlag || sentTs, postingCone);
+    await rememberLastPostTs(wsId, targetChannel, threadTsFlag || sentTs);
 
     // --- Feature 1: auto-sign the sent message with an emoji reaction ---
     // Default-on (Lars wants a reaction under every message). --no-sign opts
@@ -1477,15 +1063,12 @@ const commands = {
       }
     }
 
-    // --- Feature 2: auto-watch for replies for 1 hour ---
-    // Default-on. --no-watch opts out. --watch-scoop=<name> overrides the target
-    // scoop (default: this cone's own SLICC_LICK_TARGET, so replies come back to
-    // whoever posted). Thread root = the thread we replied into, else the fresh
-    // message's own ts. Entirely non-fatal.
-    if (flags['no-watch'] !== true && flags.watch !== false && JSH) {
-      // Under jsh replies go to a callback command (--watch-command, else
-      // $SLACK_WATCH_COMMAND), run by a background `slack watch`. Without one,
-      // name the command that waits for a reply.
+    // --- Feature 2: reply watch for 1 hour ---
+    // Default-on. --no-watch opts out. Replies go to a callback command
+    // (--watch-command, else $SLACK_WATCH_COMMAND), run by a background
+    // `slack watch`. Without one, name the command that waits for a reply.
+    // Thread root = the thread we replied into, else the fresh message's own ts.
+    if (flags['no-watch'] !== true && flags.watch !== false) {
       const fromFlag = typeof flags['watch-command'] === 'string' ? flags['watch-command'] : '';
       const fromEnv = process.env && typeof process.env.SLACK_WATCH_COMMAND === 'string' ? process.env.SLACK_WATCH_COMMAND : '';
       const watchCommand = (fromFlag || fromEnv).trim();
@@ -1505,23 +1088,12 @@ const commands = {
         const wsPrefix = globalFlags.workspace ? `--ws=${globalFlags.workspace} ` : '';
         console.log(`wait for a reply: slack ${wsPrefix}watch ${targetChannel}${watchThread ? ` --thread=${watchThread}` : ''} --count=1 --for=1h`);
       }
-    } else if (flags['no-watch'] !== true && flags.watch !== false) {
-      const threadTs = threadTsFlag || sentTs;
-      try {
-        await startAutoWatch({ targetChannel, threadTs, selfTs: data.ts, wsId, watchScoop: watchScoopFlag });
-      } catch (e) {
-        // A rejected scoop name (validateScoopName) exits deliberately; letting
-        // this catch swallow the NodeExitError would downgrade a routing/security
-        // refusal to a warning and exit 0.
-        if (e && e.name === 'NodeExitError') throw e;
-        console.error(`Warning: auto-watch setup failed (${e && e.message ? e.message : e})`);
-      }
     }
   },
 
   // Download a file (e.g. an image shared in a thread) to a local path. Fetches
-  // it authenticated in the Slack tab (files.slack.com needs the session cookie),
-  // returns the bytes as base64, and writes them to disk. Get the <file_id> from
+  // it with the Slack tab's session cookie (files.slack.com needs it) and
+  // writes the bytes to disk. Get the <file_id> from
   // `slack thread`/`slack history` output (shown as [F...]).
   async download(args, globalFlags) {
     const { flags, positional } = parseArgs(args);
@@ -1548,64 +1120,54 @@ const commands = {
       if (!name) name = `/tmp/${remoteName}`;
     }
     let out = name || `/tmp/slack-download-${Date.now()}`;
-    if (JSH) {
-      // Under jsh the Slack page cannot read files.slack.com: its fetch fails
-      // with "Failed to fetch" (no CSP report; measured on Enterprise Grid,
-      // 2026-11-04). So fetch from this process with the tab's session cookie
-      // `d`, which files.slack.com accepts. The cookie goes into this one request
-      // header and is never printed, and only ever to an https Slack host:
-      // --url is caller-supplied, and the cookie is the whole session.
-      let host = '';
-      try { const u = new URL(url); host = u.protocol === 'https:' ? u.hostname : ''; } catch (_) {}
-      if (!/(^|\.)slack\.com$/.test(host)) {
-        console.error(`Error: refusing to send the Slack session to ${host || url}; only https://*.slack.com file URLs can be downloaded.`);
-        process.exit(1);
-      }
-      const tab = await findSlackTab();
-      const d = await browser.cookie(tab, 'd');
-      if (!d) { console.error('Error: the Slack tab has no session cookie; log in to Slack in that tab and retry.'); process.exit(1); }
-      const r = await fetch(url, { headers: { Cookie: `d=${d}` } });
-      const type = r.headers.get('content-type') || '';
-      if (!r.ok) { console.error(`Error: fetch failed (HTTP ${r.status})`); process.exit(1); }
-      if (/^text\/html/.test(type) && !/\.html?$/i.test(url)) {
-        console.error('Error: Slack answered with a web page instead of the file; the session may have expired. Log in to Slack in the tab and retry.');
-        process.exit(1);
-      }
-      const bytes = Buffer.from(await r.arrayBuffer());
-      // A private attachment on a shared host: without --out it goes into a
-      // fresh directory only this user can read (mkdtemp, 0700), never to a
-      // predictable /tmp path another user could read or plant a symlink at.
-      // The file is 0600 either way.
-      if (!explicitOut) {
-        const os = require('os');
-        const path = require('path');
-        const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'slack-download-'));
-        out = path.join(dir, remoteName || 'download');
-        await fs.promises.writeFile(out, bytes, { mode: 0o600, flag: 'wx' });
-      } else {
-        // An existing --out keeps its own mode under writeFile, and may be a
-        // symlink: write a new 0600 file next to it and rename it into place,
-        // which replaces the name (symlink included) rather than writing through it.
-        const tmp = `${out}.slack-${process.pid}.tmp`;
-        try {
-          await fs.promises.writeFile(tmp, bytes, { mode: 0o600, flag: 'wx' });
-          await fs.promises.rename(tmp, out);
-        } catch (e) {
-          await fs.promises.rm(tmp, { force: true }).catch(() => {});
-          console.error(`Error: could not write ${out}: ${e && e.message ? e.message : e}`);
-          process.exit(1);
-        }
-      }
-      console.log(`Downloaded ${bytes.length} bytes to ${out}`);
-      return;
+    // The Slack page cannot read files.slack.com: its fetch fails
+    // with "Failed to fetch" (no CSP report; measured on Enterprise Grid,
+    // 2026-11-04). So fetch from this process with the tab's session cookie
+    // `d`, which files.slack.com accepts. The cookie goes into this one request
+    // header and is never printed, and only ever to an https Slack host:
+    // --url is caller-supplied, and the cookie is the whole session.
+    let host = '';
+    try { const u = new URL(url); host = u.protocol === 'https:' ? u.hostname : ''; } catch (_) {}
+    if (!/(^|\.)slack\.com$/.test(host)) {
+      console.error(`Error: refusing to send the Slack session to ${host || url}; only https://*.slack.com file URLs can be downloaded.`);
+      process.exit(1);
     }
-    // Route through evalInSlackTab so a double-encoded JSON eval result is parsed
-    // correctly (a single JSON.parse would leave `res` a string and misreport failure).
-    const code = `(async()=>{const r=await fetch(${JSON.stringify(url)},{credentials:'include'});if(!r.ok)return JSON.stringify({ok:false,status:r.status});const u=new Uint8Array(await r.arrayBuffer());let s='';for(let i=0;i<u.length;i+=8192){s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));}return JSON.stringify({ok:true,b64:btoa(s),len:u.length});})()`;
-    const res = await evalInSlackTab(code, { fatal: false });
-    if (!res || !res.ok) { console.error('Error: fetch failed', res && res.status ? `(HTTP ${res.status})` : ''); process.exit(1); }
-    await fs.promises.writeFile(out, Buffer.from(res.b64, 'base64'));
-    console.log(`Downloaded ${res.len} bytes to ${out}`);
+    const tab = await findSlackTab();
+    const d = await browser.cookie(tab, 'd');
+    if (!d) { console.error('Error: the Slack tab has no session cookie; log in to Slack in that tab and retry.'); process.exit(1); }
+    const r = await fetch(url, { headers: { Cookie: `d=${d}` } });
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok) { console.error(`Error: fetch failed (HTTP ${r.status})`); process.exit(1); }
+    if (/^text\/html/.test(type) && !/\.html?$/i.test(url)) {
+      console.error('Error: Slack answered with a web page instead of the file; the session may have expired. Log in to Slack in the tab and retry.');
+      process.exit(1);
+    }
+    const bytes = Buffer.from(await r.arrayBuffer());
+    // A private attachment on a shared host: without --out it goes into a
+    // fresh directory only this user can read (mkdtemp, 0700), never to a
+    // predictable /tmp path another user could read or plant a symlink at.
+    // The file is 0600 either way.
+    if (!explicitOut) {
+      const os = require('os');
+      const path = require('path');
+      const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'slack-download-'));
+      out = path.join(dir, remoteName || 'download');
+      await fs.promises.writeFile(out, bytes, { mode: 0o600, flag: 'wx' });
+    } else {
+      // An existing --out keeps its own mode under writeFile, and may be a
+      // symlink: write a new 0600 file next to it and rename it into place,
+      // which replaces the name (symlink included) rather than writing through it.
+      const tmp = `${out}.slack-${process.pid}.tmp`;
+      try {
+        await fs.promises.writeFile(tmp, bytes, { mode: 0o600, flag: 'wx' });
+        await fs.promises.rename(tmp, out);
+      } catch (e) {
+        await fs.promises.rm(tmp, { force: true }).catch(() => {});
+        console.error(`Error: could not write ${out}: ${e && e.message ? e.message : e}`);
+        process.exit(1);
+      }
+    }
+    console.log(`Downloaded ${bytes.length} bytes to ${out}`);
   },
 
   // Upload a local file to a channel/DM/thread using Slack's 3-step external
@@ -1931,303 +1493,49 @@ const commands = {
   },
 
   async watch(args, globalFlags) {
-    if (JSH) return watchForeground(args, globalFlags);
-    const { flags, positional } = parseArgs(args);
-    if (positional.length > 1) {
-      console.error('Error: a watch command runs under jsh (a host, or SLICC 7); in SLICC 6 a watch wakes a scoop: --scoop=<name>.');
-      process.exit(2);
-    }
-    const channel = positional[0];
-    const threadTs = flags.thread || null;
-    const watchFilter = (typeof flags.filter === 'string' && flags.filter) ? flags.filter : null;
-
-    // --scoop is optional when this cone has its own lick target: `slack watch
-    // <channel>` then routes to the calling cone, which is what it means. With
-    // SLICC_LICK_TARGET unset (the default root) --scoop stays REQUIRED rather
-    // than guessing: `webhook create` needs a concrete scoop (slicc#2525), and
-    // the untargeted destination is the oldest root, which is not reliably the
-    // holder of the `cone` folder — so a guess here could route silently wrong.
-    const scoop = (typeof flags.scoop === 'string' && flags.scoop) ? flags.scoop : envLickTarget();
-
-    if (!channel || !scoop) {
-      console.error('Usage: slack watch <channel_id> [--scoop=<name>] [--thread=<ts>] [--filter=<js>] [--force]');
-      if (channel && !scoop) {
-        console.error('--scoop is required here: SLICC_LICK_TARGET is not set, so there is no cone to default to.');
-      }
-      process.exit(1);
-    }
-    validateChannelId(channel);
-    validateScoopName(scoop);
-
-    const watchId = threadTs ? `${channel}-${threadTs}` : channel;
-    const stateFile = `${SKILL_ROOT}/.watch-${watchId}.json`;
-
-    // Check for existing watch.
-    //
-    // SECURITY/CORRECTNESS: process.exit() throws a NodeExitError to unwind
-    // the stack in this realm (it does not synchronously terminate inside
-    // an async function) -- and this process.exit(1) sits inside a try
-    // block whose catch(_) was written to handle ONLY "no existing state
-    // file" (a JSON.parse/fs.readFile failure). Without the guard below,
-    // that catch(_) also swallows the NodeExitError thrown by this
-    // intentional exit, so execution silently falls through to the
-    // webhook-creation code below instead of stopping -- completely
-    // defeating the "already watching, use --force" duplicate guard.
-    // Confirmed live: calling `slack watch <channel> --scoop=X` a second
-    // time WITHOUT --force printed "Already watching... Use --force" AND
-    // THEN went on to create a brand new webhook + WebSocket subscription
-    // anyway, silently orphaning the previous one (no error, exit 0). Two
-    // leaked webhooks accumulated this way during verification before the
-    // fix. NodeExitError must be re-thrown here so it actually propagates
-    // instead of being caught by this unrelated catch.
-    try {
-      const existing = JSON.parse(await fs.promises.readFile(stateFile, 'utf8'));
-      if (!flags.force) {
-        // Name the owner: the state file is keyed by workspace+channel only and
-        // /workspace/skills is shared by every cone, so "already watching" often
-        // means ANOTHER cone is watching, and replacing it re-points its replies.
-        const owner = stateOwner(existing);
-        console.error(`Already watching ${watchId} (scoop: ${existing.scoop}${owner === undefined ? '' : `, owned by ${describeTarget(owner)}`}).`);
-        if (owner !== undefined && owner !== scoop) {
-          console.error(`That watch belongs to ${describeTarget(owner)}, not ${describeTarget(scoop)} — replacing it stops their replies from arriving.`);
-        }
-        console.error('Use --force to replace.');
-        process.exit(1);
-      }
-      // Clean up the old watch exactly as `unwatch` does. The teardown task
-      // matters as much as the webhook: it fires against the DETERMINISTIC watch
-      // id, so a surviving one would later run `slack unwatch <channel>` and
-      // silently delete the replacement watch — and deliver that teardown lick to
-      // the previous owner. That makes a `--force` takeover of an auto-watch
-      // self-destruct about an hour later.
-      if (existing.teardownTaskId) {
-        await exec(`crontask delete ${escapeShellArg(existing.teardownTaskId)}`).catch(() => {});
-      }
-      if (existing.webhookId) {
-        await exec(`webhook delete ${escapeShellArg(existing.webhookId)}`).catch(() => {});
-      }
-    } catch (e) {
-      if (e && e.name === 'NodeExitError') throw e;
-      // No existing watch (or a corrupt/unreadable state file) — proceed
-    }
-
-    // Create SLICC webhook routed to target scoop.
-    //
-    // SECURITY/CORRECTNESS: this call was previously `slicc webhook create
-    // --scoop=${scoop} --format=json` -- confirmed live that this is broken
-    // three separate ways: (1) there is no `slicc` binary at all (`which
-    // slicc` exits 1, and running this literally fails with "slicc:
-    // command not found"), the real command is just `webhook`; (2) the
-    // real `webhook create` command does not accept `--scoop=<value>`
-    // (equals-sign form) at all -- confirmed live it errors with "--scoop
-    // is required" -- only the space-separated `--scoop <value>` form
-    // works; (3) there is no `--format=json` (or any `--json`) output mode
-    // -- confirmed live both are silently ignored and the command always
-    // prints human-readable text ("Created webhook \"...\"\nID:  ...\nURL:
-    // ...\nScoop: ..."), so the old JSON.parse(whResult.stdout) would have
-    // always thrown. This is a pre-existing bug (unchanged from the
-    // pre-migration file) -- the watch feature has never actually worked
-    // end-to-end -- fixed here since this PR is the designated
-    // security/correctness review pass for this file.
-    const whResult = await exec(`webhook create --scoop ${escapeShellArg(scoop)}${watchFilter ? ` --filter ${escapeShellArg(watchFilter)}` : ''}`);
-    if (whResult.exitCode !== 0) {
-      console.error('Failed to create webhook:', whResult.stderr);
-      process.exit(1);
-    }
-    const idMatch = whResult.stdout.match(/^ID:\s*(\S+)/m);
-    const urlMatch = whResult.stdout.match(/^URL:\s*(\S+)/m);
-    if (!idMatch || !urlMatch) {
-      console.error('Failed to parse webhook response:', whResult.stdout.substring(0, 200));
-      process.exit(1);
-    }
-    const webhook = { id: idMatch[1], url: urlMatch[1] };
-
-    // Build watch state (persisted after the observer is registered below)
-    const state = {
-      watchId,
-      channel,
-      thread_ts: threadTs,
-      scoop,
-      // Owner of this watch, for the cross-cone guard above. A manual watch always
-      // names a concrete scoop, so owner === scoop.
-      lickTarget: scoop,
-      filter: watchFilter,
-      webhookId: webhook.id,
-      webhookUrl: webhook.url,
-      createdAt: new Date().toISOString(),
-    };
-
-    // Register the declarative WebSocket observer (sanctioned replacement for
-    // the removed page-context WebSocket.prototype.send patch). The state file
-    // is written only after the observer is live so a failure leaves no
-    // orphaned state (mirrors the legacy rollback ordering).
-    let sub;
-    try {
-      const tab = await findSlackTab();
-      sub = await subscribeWatch(tab, state);
-    } catch (e) {
-      // Roll back: delete the webhook on subscription failure
-      await exec(`webhook delete ${escapeShellArg(webhook.id)}`).catch(() => {});
-      console.error('Failed to register WebSocket observer — watch rolled back:', e.message || e);
-      process.exit(1);
-    }
-    state.subId = sub.id;
-    await fs.promises.writeFile(stateFile, JSON.stringify(state, null, 2));
-
-    console.log(`Watching ${watchId} → scoop "${scoop}"`);
-    console.log(`  Webhook: ${webhook.id}`);
-    if (watchFilter) console.log(`  Filter: ${watchFilter}`);
-    if (threadTs) console.log(`  Thread: ${threadTs}`);
+    return watchForeground(args, globalFlags);
   },
 
   async unwatch(args, globalFlags) {
-    if (JSH) {
-      // Stop the running watches on this target: SIGTERM, which they answer by
-      // closing their subscription and removing their registry entry.
-      const { flags, positional } = parseArgs(args);
-      const channel = positional[0];
-      if (!channel) {
-        console.error('Usage: slack unwatch <channel_id> [--thread=<ts>]');
-        process.exit(2);
-      }
-      validateChannelId(channel);
-      // A bare --thread (no ts) must not fall back to the whole-channel watch.
-      if (flags.thread !== undefined && !(typeof flags.thread === 'string' && /^\d+\.\d+$/.test(flags.thread))) {
-        console.error(`Error: --thread expects a message ts like 1774539502.747989, got "${flags.thread === true ? '' : flags.thread}".`);
-        console.error('Usage: slack unwatch <channel_id> [--thread=<ts>]');
-        process.exit(2);
-      }
-      const threadTs = flags.thread === undefined ? null : flags.thread;
-      const target = { workspace: globalFlags.workspace || null, channel, threadTs };  // null: any workspace
-      const hits = (await liveWatches()).filter((e) => sameWatchTarget(e, target));
-      if (!hits.length) {
-        console.error(`No running watch for ${threadTs ? `${channel} thread ${threadTs}` : channel}${target.workspace ? ` in ${target.workspace}` : ''}. See: slack watches`);
-        process.exit(1);
-      }
-      for (const e of hits) {
-        try { process.kill(e.pid, 'SIGTERM'); } catch (_) {}
-        console.log(`Stopped ${describeWatch(e)}`);
-      }
-      return;
-    }
+    // Stop the running watches on this target: SIGTERM, which they answer by
+    // closing their subscription and removing their registry entry.
     const { flags, positional } = parseArgs(args);
     const channel = positional[0];
-    const threadTs = flags.thread || null;
-
     if (!channel) {
       console.error('Usage: slack unwatch <channel_id> [--thread=<ts>]');
-      process.exit(1);
+      process.exit(2);
     }
     validateChannelId(channel);
-
-    const watchId = threadTs ? `${channel}-${threadTs}` : channel;
-    const stateFile = `${SKILL_ROOT}/.watch-${watchId}.json`;
-
-    let state;
-    try {
-      state = JSON.parse(await fs.promises.readFile(stateFile, 'utf8'));
-    } catch (_) {
-      console.error(`No active watch for ${watchId}.`);
+    // A bare --thread (no ts) must not fall back to the whole-channel watch.
+    if (flags.thread !== undefined && !(typeof flags.thread === 'string' && /^\d+\.\d+$/.test(flags.thread))) {
+      console.error(`Error: --thread expects a message ts like 1774539502.747989, got "${flags.thread === true ? '' : flags.thread}".`);
+      console.error('Usage: slack unwatch <channel_id> [--thread=<ts>]');
+      process.exit(2);
+    }
+    const threadTs = flags.thread === undefined ? null : flags.thread;
+    const target = { workspace: globalFlags.workspace || null, channel, threadTs };  // null: any workspace
+    const hits = (await liveWatches()).filter((e) => sameWatchTarget(e, target));
+    if (!hits.length) {
+      console.error(`No running watch for ${threadTs ? `${channel} thread ${threadTs}` : channel}${target.workspace ? ` in ${target.workspace}` : ''}. See: slack watches`);
       process.exit(1);
     }
-
-    // Kill-switch: delete the webhook (the delivery sink). Once the webhook is
-    // gone the observer's `forward({sink:'webhook'})` no longer resolves, so the
-    // runtime silently drops matched frames and nothing reaches the scoop. Also
-    // delete the +1h teardown crontask if present. NOTE: the WS observer
-    // subscription itself can only be closed by the process that created it
-    // (browser.websocket.list() has no cross-process close), so it lingers in the
-    // page router until the Slack tab reloads — but it is inert once its webhook
-    // is deleted.
-    if (state.teardownTaskId) {
-      await exec(`crontask delete ${escapeShellArg(state.teardownTaskId)}`).catch(() => {});
+    for (const e of hits) {
+      try { process.kill(e.pid, 'SIGTERM'); } catch (_) {}
+      console.log(`Stopped ${describeWatch(e)}`);
     }
-    if (state.webhookId) {
-      await exec(`webhook delete ${escapeShellArg(state.webhookId)}`).catch(() => {});
-    }
-
-    // Remove state file
-    await fs.promises.rm(stateFile).catch(() => {});
-
-    console.log(`Stopped watching ${watchId} (was → scoop "${state.scoop}").`);
   },
 
   async watches(args, globalFlags) {
-    if (JSH) {
-      const live = await liveWatches();
-      if (!live.length) { console.log('No running watches.'); return; }
-      console.log(`Running watches (${live.length}):\n`);
-      for (const e of live) console.log(`  ${describeWatch(e)}`);
-      return;
-    }
-    const globResult = await exec('ls ' + escapeShellArg(SKILL_ROOT) + '/.watch-*.json 2>/dev/null');
-    if (globResult.exitCode !== 0 || !globResult.stdout.trim()) {
-      console.log('No active watches.');
-      return;
-    }
-
-    // The shell's `ls` separates matches with blank lines, so a naive split yields
-    // empty entries — which inflated the count and printed a bogus "corrupt state
-    // file" line. Drop the empties (and stray whitespace) here.
-    const files = globResult.stdout.split('\n').map((f) => f.trim()).filter(Boolean);
-    console.log(`Active watches (${files.length}):\n`);
-    for (const file of files) {
-      try {
-        const state = JSON.parse(await fs.promises.readFile(file.trim(), 'utf8'));
-        const thread = state.thread_ts ? ` thread=${state.thread_ts}` : '';
-        const via = state.webhookId ? `webhook: ${state.webhookId}` : 'unknown delivery';
-        // Watches from every cone share this directory, so name the owning cone
-        // when it is recorded and is not simply the webhook's scoop.
-        const owner = stateOwner(state);
-        const ownedBy = (owner === undefined || owner === state.scoop) ? '' : ` [owner: ${describeTarget(owner)}]`;
-        console.log(`  ${state.watchId}${thread} → scoop "${state.scoop}"${ownedBy} (${via})`);
-        console.log(`    Created: ${state.createdAt}${state.expiresAt ? `  Expires: ${state.expiresAt}` : ''}`);
-      } catch (_) {
-        console.log(`  (corrupt state file: ${file})`);
-      }
-    }
+    const live = await liveWatches();
+    if (!live.length) { console.log('No running watches.'); return; }
+    console.log(`Running watches (${live.length}):\n`);
+    for (const e of live) console.log(`  ${describeWatch(e)}`);
   },
 
   async reinject(args, globalFlags) {
-    if (JSH) {
-      // A jsh watch holds its own CDP subscription, which outlives a reload of
-      // the Slack tab; there is nothing to re-register.
-      console.log('Nothing to reinject under jsh: each running watch keeps its own subscription.');
-      return;
-    }
-    const globResult = await exec('ls ' + escapeShellArg(SKILL_ROOT) + '/.watch-*.json 2>/dev/null');
-    if (globResult.exitCode !== 0 || !globResult.stdout.trim()) {
-      console.log('No active watches to reinject.');
-      return;
-    }
-
-    // The shell's `ls` separates matches with blank lines, so a naive split yields
-    // empty entries — which inflated the count and printed a bogus "corrupt state
-    // file" line. Drop the empties (and stray whitespace) here.
-    const files = globResult.stdout.split('\n').map((f) => f.trim()).filter(Boolean);
-    const states = [];
-    for (const file of files) {
-      try {
-        states.push({ file: file.trim(), state: JSON.parse(await fs.promises.readFile(file.trim(), 'utf8')) });
-      } catch (_) {}
-    }
-
-    if (states.length === 0) {
-      console.log('No valid watch states found.');
-      return;
-    }
-
-    // Re-register a declarative WebSocket observer for each watch. This is the
-    // recovery path after a page reload: the runtime re-installs its page-side
-    // router on navigation, but per-subscription selectors are re-pushed only
-    // by a fresh observe call.
-    const tab = await findSlackTab();
-    for (const { file, state } of states) {
-      const sub = await subscribeWatch(tab, state);
-      state.subId = sub.id;
-      await fs.promises.writeFile(file, JSON.stringify(state, null, 2)).catch(() => {});
-    }
-    console.log(`Re-injected interceptor with ${states.length} watch(es).`);
+    // A watch holds its own CDP subscription, which outlives a reload of the
+    // Slack tab; there is nothing to re-register.
+    console.log('Nothing to reinject: each running watch keeps its own subscription.');
   },
 
   async activity(args, globalFlags) {
@@ -2977,27 +2285,6 @@ async function executeAttachmentAction(wsId, channel, messageTs, actionName) {
 }
 
 // --- WebSocket watch subscriptions ---
-//
-// The legacy implementation monkey-patched WebSocket.prototype.send inside the
-// Slack page to intercept inbound frames and posted a reshaped envelope to a
-// webhook URL. That page-context prototype patch is the P0 security finding.
-// It is replaced by the runtime's sanctioned, declarative observer:
-// browser.websocket.on(tab).filter(selector).forward(sink). The runtime owns
-// the (audited, single-source) page-side router; skill code supplies only a
-// JSON selector plus a closed-enum sink (here: an existing SLICC webhook id),
-// and can neither author page-context code nor see the inbound frame firehose.
-//
-// Behavior change (documented): the sink now receives the raw Slack `message`
-// frame the router matched, not the legacy `{ type: 'slack-watch', ... }`
-// envelope. The per-channel/thread subscription makes the watch context
-// implicit, and the full frame is a superset of the old envelope's `event`.
-//
-// Known gap (documented): discovery still requires an outbound send() on the
-// socket -- the runtime router wraps a WebSocket instance the first time the
-// page calls send() on it, so a receive-only socket established before the
-// subscription is captured only on its next outbound frame. Slack sends ping
-// keepalives every ~10s, so an existing connection is picked up within one
-// ping cycle. This matches the discovery semantics of the removed patch.
 
 // Constrain observation to Slack's own event sockets so no cross-origin socket
 // is ever matched (defense against cross-origin capture bleed).
@@ -3012,31 +2299,21 @@ function buildWatchSelector(state) {
   return { parseAs: 'json', where };
 }
 
-async function subscribeWatch(tab, state) {
-  // forward -> the SLICC webhook created for this watch (closed-enum sink).
-  // The webhook routes to the target scoop exactly as before.
-  return browser.websocket
-    .on(tab, { urlMatch: SLACK_WS_URL_MATCH })
-    .filter(buildWatchSelector(state))
-    .forward({ sink: 'webhook', webhookId: state.webhookId });
-}
-
-// --- Watch under jsh: a subscription with a callback command ---
+// --- Watch: a subscription with a callback command ---
 //
-// Under jsh there is no webhook to hand frames to (see JSH at the top), so
-// `slack watch` works like `ntfy sub <topic> '<command>'` (ai-ecoverse/homescoop
-// wasi-ntfy, and SLICC 7's licks): it stays running, and for each new message
-// runs `sh -c '<command>'` with the message in SLACK_* environment variables.
-// Without a command it prints the messages. The callback decides where a
-// message goes: `bb thread tell "$BB_THREAD_ID" "$SLACK_TEXT"` for a bb agent,
-// `agent send cone --lick=webhook --source slack "$SLACK_RAW"` in SLICC 7.
+// `slack watch` works like `ntfy sub <topic> '<command>'`: it stays running,
+// and for each new message runs `sh -c '<command>'` with the message in SLACK_*
+// environment variables. Without a command it prints the messages. The callback
+// decides where a message goes: `bb thread tell "$BB_THREAD_ID" "$SLACK_TEXT"`
+// for a bb agent, `agent send cone --lick=webhook --source slack "$SLACK_RAW"`
+// in SLICC 7.
 //
-// It observes the Slack tab's WebSocket over CDP with the same selector as
-// SLICC's watch, has sliccy-browser append each matched frame to a temporary
-// file (its `vfs` sink), and reads new frames from that file. The subscription
-// belongs to the process and ends with it. A running watch registers itself in
-// STATE_DIR/watch-<pid>.json, so `slack watches` lists it and `slack unwatch`
-// stops it (SIGTERM); `slack post --watch-command` starts one in the background.
+// It observes the Slack tab's WebSocket over CDP, has sliccy-browser append each
+// matched frame to a temporary file (its `vfs` sink), and reads new frames from
+// that file. The subscription belongs to the process and ends with it. A running
+// watch registers itself in STATE_DIR/watch-<pid>.json, so `slack watches` lists
+// it and `slack unwatch` stops it (SIGTERM); `slack post --watch-command` starts
+// one in the background.
 
 const WATCH_USAGE =
   'Usage: slack watch <channel_id> [--thread=<ts>] [--for=<duration>] [--count=N] [--json] [--include-own] [<command>]';
@@ -3047,7 +2324,7 @@ const WATCH_BOOL_FLAGS = ['json', 'include-own'];
 // Message subtypes a watch reports. Slack sends people's messages without a
 // subtype; these carry a message too. Everything else (message_changed,
 // message_deleted, message_replied parent updates, channel_join, …) is a change
-// to something already said, and is dropped as SLICC's auto-watch filter does.
+// to something already said, and is dropped.
 const WATCH_SUBTYPES = new Set(['bot_message', 'thread_broadcast', 'file_share', 'me_message']);
 
 // `30s`, `10m`, `1h`, `2d` (or a bare number of seconds) → milliseconds, or
@@ -3274,7 +2551,7 @@ async function watchForeground(args, globalFlags) {
   }
   for (const name of ['scoop', 'filter', 'force']) {
     if (flags[name] !== undefined) {
-      console.error(`Error: --${name} routes a watch to a SLICC 6 lick; under jsh, give the watch a command instead.`);
+      console.error(`Error: --${name} is not an option of slack watch; give the watch a command instead.`);
       console.error(WATCH_USAGE);
       process.exit(2);
     }
@@ -3453,8 +2730,8 @@ async function watchForeground(args, globalFlags) {
   process.exit(code);
 }
 
-// `slack post --watch-command` under jsh: watch for replies for an hour in the
-// background, running the command for each, like SLICC 6's auto-watch. Scope
+// `slack post --watch-command`: watch for replies for an hour in the
+// background, running the command for each. Scope
 // as there (decideWatchScope): the thread in a channel of more than 100 members,
 // else the whole conversation, because in a DM people answer without a thread.
 // A post into a watched target starts a fresh hour and then stops the old watch,
@@ -3583,14 +2860,13 @@ if (!cmd || cmd === 'help' || filteredArgs.some((a) => a === '--help' || a === '
   console.log('  approve <message_ts> [--channel=<id>]    Approve an interactive action (e.g. invite request)');
   console.log('  deny <message_ts> [--channel=<id>]       Deny an interactive action (e.g. invite request)');
   console.log('  history <channel_id> [--limit=N] [--json] Read channel messages (--json = raw API messages)');
-  console.log('  post <id> <message> [--thread_ts=TS|last] [--sign[=emoji]|--no-sign] [--no-watch] [--watch-scoop=<name>]');
+  console.log('  post <id> <message> [--thread_ts=TS|last] [--sign[=emoji]|--no-sign] [--no-watch]');
   console.log('                                           Post a message; prints the new message ts and a');
   console.log('                                           --thread_ts hint; auto-signs with :icecream: and');
-  console.log('                                           auto-watches for replies for 1h (replies return to');
-  console.log('                                           the cone that posted; --watch-scoop=<name> overrides)');
+  console.log('                                           prints the command that waits for a reply');
   console.log('                                           --thread_ts=last threads onto the last message');
   console.log('                                           this CLI posted in that channel');
-  console.log('                                           jsh: --watch-command=<cmd> (or $SLACK_WATCH_COMMAND)');
+  console.log('                                           --watch-command=<cmd> (or $SLACK_WATCH_COMMAND)');
   console.log('                                           runs <cmd> for each reply for 1h, in the background');
   console.log('  upload <channel_id> <file> [--thread_ts=TS] [--comment="..."] [--title="..."]');
   console.log('                                           Upload a file to a channel/DM/thread');
@@ -3610,10 +2886,8 @@ if (!cmd || cmd === 'help' || filteredArgs.some((a) => a === '--help' || a === '
   console.log('  user <user_id>                            Look up user info');
   console.log('  info <channel_id>                         Get channel info');
   console.log('  slackbot                                  Find Slackbot DM channel');
-  console.log('  watch <channel_id> [--scoop=<name>]       Watch channel for new messages (defaults to the');
-  console.log('                                           calling cone; required if it has no lick target)');
   console.log('  watch <channel_id> [--thread=<ts>] [--for=<duration>] [--count=N] [--json] [--include-own] [<command>]');
-  console.log('                                           jsh (host, SLICC 7): run <command> (sh -c) for each new');
+  console.log('                                           Run <command> (sh -c) for each new');
   console.log('                                           message, with $SLACK_TEXT, $SLACK_RAW, $SLACK_TS, ...;');
   console.log('                                           without one, print them (--json: one frame per line).');
   console.log('                                           --for ends it (exit 124 if --count was not reached)');

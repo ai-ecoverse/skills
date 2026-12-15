@@ -13,7 +13,7 @@
 // (src/discover.js resolveCdpEndpoint, src/connect.js discoveryFailure).
 //
 // Both scripts run unmodified from disk as an AsyncFunction body under jsh
-// (process.versions.jsh set), with stub modules. Offline and deterministic.
+// with stub modules. Offline and deterministic.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -81,7 +81,6 @@ async function run(script, argv, { env = {}, fail, modules = {} } = {}) {
   const proc = {
     argv: ['node', script, ...argv],
     env: procEnv,
-    versions: { node: '24.0.0', jsh: '0.64.0' },
     pid: 4242,
     exit: (code = 0) => {
       throw new NodeExitError(code);

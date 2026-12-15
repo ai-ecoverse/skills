@@ -269,7 +269,7 @@ Get channel metadata.
 }
 ```
 
-**`num_members` usage:** `slack post`'s auto-watch reads `channel.num_members`
+**`num_members` usage:** `slack post`'s reply watch reads `channel.num_members`
 to decide watch scope — **> 100 members** → watch the thread only (observer
 selector adds `thread_ts`); **≤ 100 / DM / missing** → watch the whole channel.
 DMs and some conversation types omit `num_members`; a missing value is treated
@@ -278,10 +278,9 @@ as "small" (whole-channel watch).
 
 ### POST /api/auth.test
 
-Identify the authenticated user behind the current token. Used by `slack post`'s
-auto-watch to learn **our own** user id, so the reply-watch webhook filter can
-drop every message we post ourselves (not just the one that created the watch)
-and your own posts never produce a notification.
+Identify the authenticated user behind the current token. Used by `slack watch`
+to learn **our own** user id, so it can drop every message we post ourselves
+and your own posts never run the callback.
 
 **Parameters:**
 | Param | Required | Description |
@@ -300,10 +299,9 @@ and your own posts never produce a notification.
 }
 ```
 
-**`user_id` usage:** the auto-watch reads `user_id` once, at watch-creation time,
-and inlines it into the webhook filter (`m.user === "<user_id>"` → drop). The call
-is non-fatal: if it fails or returns no `user_id`, the filter falls back to
-dropping only the originating message's `ts`, and posting still succeeds.
+**`user_id` usage:** `slack watch` reads `user_id` once, when it starts, and drops
+messages whose `user` is that id. If the call fails it retries, then refuses to
+start unless `--include-own` is given.
 
 ### POST /api/users.info
 

@@ -1,9 +1,9 @@
-# slack on a host: jsh over Chrome DevTools
+# slack under jsh: Chrome DevTools
 
-`slack` and `slack-ext` also run outside SLICC, on macOS or Linux, under
-[jsh](https://github.com/ai-ecoverse/slicc-jsh). They drive a logged-in Slack
+`slack` and `slack-ext` run under [jsh](https://github.com/ai-ecoverse/slicc-jsh),
+in SLICC or on macOS or Linux. They drive a logged-in Slack
 tab in a Chrome that is already running with a DevTools port; they don't launch
-Chrome. There, `sliccy:browser` is
+Chrome. `sliccy:browser` is
 [`@ai-ecoverse/sliccy-browser`](https://www.npmjs.com/package/@ai-ecoverse/sliccy-browser),
 a dependency in this folder's `package.json` that needs Node 24 or later. It
 connects to `SLICC_CDP_URL`, or finds Chrome when that is unset (see
@@ -57,25 +57,20 @@ its `bin`. A linked install (`npm install -g <folder>`) breaks when the checkout
 moves or is deleted. Some Homebrew installs already have a `slack` command,
 the Slack CLI (cask `slack-cli`). Whichever comes first on `PATH` wins.
 
-## What differs from SLICC 6
-
-The scripts check `process.versions.jsh`, which both jsh runtimes set: the host
-one and SLICC 7's kernel. SLICC 6's realm reports only `process.versions.node`,
-and keeps its webhook and lick behaviour.
+## Commands and state
 
 - **`slack watch` takes a command**, as `ntfy sub <topic> '<command>'` does,
   and runs it for each new message. Without a command it prints the messages.
   See [Watch with a command](#watch-with-a-command).
 - **`slack post --watch-command='<cmd>'`**, or `$SLACK_WATCH_COMMAND`, watches
   for replies for an hour in the background, running `<cmd>` for each reply.
-  That is SLICC 6's auto-watch with a callback in place of a lick. Without a
-  callback, `post` prints the `slack watch … --count=1` command that waits for a
+  Without a callback, `post` prints the `slack watch … --count=1` command that waits for a
   reply. `--no-watch` turns both off.
 - **`slack watches`** lists the running watches. **`slack unwatch <channel>
   [--thread=<ts>]`** stops them with SIGTERM. `reinject` has nothing to do: each
   watch keeps its own subscription across a reload of the Slack tab.
 - **`slack download`** fetches from this process, not from the page, because
-  the page's own fetch of `files.slack.com` fails here. It sends the tab's `d`
+  the page's own fetch of `files.slack.com` fails. It sends the tab's `d`
   session cookie, only to `https://*.slack.com` URLs, and never prints it.
   Without `--out` the file goes into a fresh private directory
   (`$TMPDIR/slack-download-XXXXXX/<name>`, 0700, the file 0600), not to a
@@ -83,7 +78,7 @@ and keeps its webhook and lick behaviour.
   the path and renamed over it, so an existing file (or a symlink there) is
   replaced, not written through.
 - **State** lives in `$SLACK_STATE_DIR`, else `$XDG_STATE_HOME/slack`, else
-  `~/.local/state/slack` (mode 0700), not in the skill folder. That covers
+  `~/.local/state/slack` (mode 0700). That covers
   `--thread_ts=last`, the custom emoji cache, `watch-<pid>.json` for each running
   watch, and the logs of background watches. `slack-ext` keeps its config in
   `scripts/.config`, as `skill.config()` does under jsh.
@@ -115,7 +110,7 @@ the watch's stdin, stdout, stderr and environment, plus:
 slack watch C087NCG774J --thread=1774539502.747989 --for=1h \
   'bb thread tell "$BB_THREAD_ID" "Slack reply from $SLACK_USER_NAME: $SLACK_TEXT"'
 
-# SLICC 7: each message as a webhook lick for the cone
+# SLICC 7: each message as a lick for the cone
 slack watch C087NCG774J 'agent send cone --lick=webhook --source slack "$SLACK_RAW"'
 
 # post, and have every reply in the next hour reach this thread
@@ -142,9 +137,8 @@ privileges and environment.
   messages arrive exits **124**, as `timeout(1)` does.
 - `--json`: print each frame as a line of JSON. Not with a command, which reads
   `$SLACK_RAW`.
-- `--include-own`: report your own messages too. By default they are dropped,
-  as in SLICC's auto-watch.
-- `--scoop`, `--filter` and `--force` are SLICC 6 options, and are refused.
+- `--include-own`: report your own messages too. By default they are dropped.
+- `--scoop`, `--filter` and `--force` are refused with a usage error.
 
 It reports messages from people, plus `bot_message`, `thread_broadcast`,
 `file_share` and `me_message`. It drops edits, deletions, joins and
@@ -163,11 +157,27 @@ Matched frames are private messages. They pass through a file in a directory
 of the watch's own under the temporary directory (0700, the file 0600), which
 is removed when the watch ends, however it ends.
 
+### How it observes
+
+```js
+browser.websocket
+  .on(tab, { urlMatch: /slack\.com/ })
+  .filter({ parseAs: 'json', where: { type: 'message', channel: '<channel>' /*, thread_ts */ } })
+  .forward({ sink: 'vfs', path: '<frames file>' });
+```
+
+The selector is a deep-equality subset match; `thread_ts` is added only for a thread
+watch. `urlMatch` keeps cross-origin sockets out. The runtime wraps a socket the
+first time the page sends on it, and Slack pings about every 10 seconds, so a
+message in the first few seconds after the watch starts can be missed. A channel
+watch also receives thread replies, which carry a top-level `channel` and
+`thread_ts`.
+
 ### Background watches from `post`
 
 `post --watch-command` starts `slack watch <channel> [--thread=<root>] --for=1h
 <cmd>` detached, with its output in `STATE_DIR/watch-<channel>[-<ts>].log`.
-The scope is as in SLICC 6: in a channel of more than 100 members the thread
+The scope: in a channel of more than 100 members the thread
 only, otherwise the whole conversation, because in a DM people answer without a
 thread. A post into a conversation already watched with the same command starts
 a fresh hour. It stops the old watch only once the new one has registered,

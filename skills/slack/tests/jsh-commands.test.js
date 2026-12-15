@@ -1,9 +1,8 @@
-// jsh-commands.test.js — the jsh-only paths of `slack watch`, `slack download`,
+// jsh-commands.test.js — the paths of `slack watch`, `slack download`,
 // `slack watches` / `unwatch` and `slack post --watch-command`, run through the
 // shipped slack.jsh exactly as a user types them (argv in, exit status out).
 //
-// The script is compiled from disk as an AsyncFunction body with
-// process.versions.jsh set, so JSH is true. Its I/O is injected: an in-memory fs
+// The script is compiled from disk as an AsyncFunction body. Its I/O is injected: an in-memory fs
 // with Node's semantics (node-fs.js, wrapped to record write options), a
 // sliccy:browser stub whose websocket `vfs` sink is a path the test appends
 // Slack frames to, a child_process stub that records each spawn, and a fetch
@@ -252,7 +251,6 @@ async function slack(argv, o = {}) {
   const proc = {
     argv: ['node', SCRIPT, ...argv],
     env: { HOME, SLICC_CDP_URL: 'http://127.0.0.1:9222', ...(o.env || {}) },
-    versions: { node: '24.0.0', jsh: '0.64.0' },
     pid: 4242,
     exit: (code = 0) => {
       throw new NodeExitError(code);
@@ -999,4 +997,23 @@ test('download treats a login page as an expired session', async () => {
   is(r.exitCode, 1);
   ok(r.err.includes('session may have expired'));
   is(Object.keys(r.vfs.files), []);
+});
+
+test('watch refuses --scoop, --filter and --force with a usage error', async () => {
+  for (const flag of ['--scoop=cone', '--filter=x', '--force']) {
+    const r = await slack(['--ws', WS, 'watch', CH, flag]);
+    is(r.exitCode, 2, flag);
+    ok(r.err.includes(`--${flag.slice(2).split('=')[0]} is not an option of slack watch`), flag);
+    ok(r.err.includes('Usage: slack watch <channel_id>'), flag);
+    ok(!r.calls.some((c) => c.method === 'websocket'), `${flag}: no subscription`);
+  }
+});
+
+test('post refuses --watch-scoop before sending anything', async () => {
+  const r = await slack(['--ws', WS, 'post', CH, 'hi', '--no-sign', '--watch-scoop=cone'], {
+    api: posted,
+  });
+  is(r.exitCode, 2);
+  ok(r.err.includes('--watch-scoop is not an option of slack post'));
+  ok(!r.calls.some((c) => c.method === 'chat.postMessage'), 'nothing was posted');
 });

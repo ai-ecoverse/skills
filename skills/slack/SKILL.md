@@ -9,8 +9,8 @@ description: Slack Web API client — read and post Slack messages, add or remov
   manifest reads and diffs. Use when the user wants to check, post, react to or search Slack
   messages, watch a channel or thread, or file or follow up a Slack support ticket. Triggers
   on Slack, channels, DMs, threads, @mentions, reactions, Slackbot, notifications, Slack
-  support, help request, support case, Salesforce Help, Fin, Intercom. Runs in SLICC, and on
-  macOS or Linux under jsh over Chrome DevTools (CDP).
+  support, help request, support case, Salesforce Help, Fin, Intercom. Runs under jsh, in
+  SLICC or on macOS or Linux, over Chrome DevTools (CDP).
 allowed-tools: bash
 ---
 
@@ -44,7 +44,7 @@ slack --workspace=T06DUTYDQ channels --search=helix
 slack --ws=T06DUTYDQ history C06ABC123
 
 # Post — prints the new message's ts, auto-signs with :icecream:,
-# auto-watches replies for 1h → back to the cone that posted
+# and prints the command that waits for a reply
 slack post C087NCG774J "Hello from SLICC!"
 slack post C087NCG774J "and part 2" --thread_ts=1787334522.567869   # reply in thread
 slack post C087NCG774J "quiet post" --no-sign --no-watch
@@ -73,9 +73,8 @@ slack find "Dragos Dascalita"
 slack user W5BPKRLUA
 
 # Watch a channel or a single thread in real time; list watches; stop watching
-slack watch C087NCG774J                 # → this cone (needs SLICC_LICK_TARGET)
-slack watch C087NCG774J --scoop=my-monitor
-slack watch C087NCG774J --scoop=my-monitor --thread=1774539502.747989
+slack watch C087NCG774J                 # prints each new message
+slack watch C087NCG774J --thread=1774539502.747989 --for=1h 'notify "$SLACK_TEXT"'
 slack watches
 slack unwatch C087NCG774J
 ```
@@ -93,10 +92,10 @@ Workspace resolution order:
 1. `--workspace=<ID>` or `--ws=<ID>` flag if provided
 2. Auto-detected from the active Slack tab URL (`/client/<ID>/...`)
 
-## On a host: jsh over Chrome DevTools
+## jsh over Chrome DevTools
 
-`slack` and `slack-ext` also run on macOS or Linux under
-[jsh](https://github.com/ai-ecoverse/slicc-jsh). They drive a logged-in Slack tab in a Chrome
+`slack` and `slack-ext` run under
+[jsh](https://github.com/ai-ecoverse/slicc-jsh), in SLICC or on macOS or Linux. They drive a logged-in Slack tab in a Chrome
 that runs with a DevTools port. They find it themselves (SLICC's Chrome, or `127.0.0.1:9222`),
 or take `SLICC_CDP_URL`; see [references/jsh-host.md](references/jsh-host.md#finding-chrome).
 `npm install -g ./skills/slack` puts both on PATH. There, `slack watch <channel> '<command>'`
@@ -109,8 +108,7 @@ slack watch C087NCG774J --thread=1774539502.747989 --for=1h \
 slack post C087NCG774J "Deploy is out" --watch-command='bb thread tell "$BB_THREAD_ID" "$SLACK_TEXT"'
 ```
 
-Install, the callback environment, exit codes and every other difference from SLICC 6:
-`references/jsh-host.md`.
+Install, the callback environment, exit codes and state files: `references/jsh-host.md`.
 
 ## Global flags
 
@@ -261,12 +259,10 @@ slack post C087NCG774J "part 3" --thread_ts=last   # same thread, no bookkeeping
 
 - `--thread_ts=<ts>` — post as a threaded reply to the message with that timestamp.
 - `--thread_ts=last` — reply into the thread of the last message this CLI posted in that
-  channel. Errors if there is none, or if another cone posted it (the error prints its ts).
-  State file and ownership: `references/watch-architecture.md`, "Shared state across cones".
+  channel. Errors if there is none.
 - `--sign[=<emoji>]` / `--no-sign` — control the auto-sign reaction (see below).
 - `--no-watch` — skip the auto reply-watch (see below).
-- `--watch-scoop=<name>` — override the scoop the reply-watch routes to (default:
-  the cone that posted, from `SLICC_LICK_TARGET`).
+- `--watch-command=<cmd>` — run `<cmd>` for each reply for an hour (see below).
 
 Emoji shortcodes in the message are converted to Unicode before sending; a
 shortcode that resolves to nothing is refused, so the message never posts with a
@@ -291,14 +287,13 @@ slack post C087NCG774J "Bot did it" --sign :robot_face:
 slack post C087NCG774J "no sticker please" --no-sign
 ```
 
-#### Auto-watch for replies, 1 hour (default-on)
+#### Reply watch, 1 hour (default-on)
 
-After a successful post, replies are watched for **one hour** and routed back to the cone that
-posted (`--watch-scoop=<name>` routes elsewhere, `--no-watch` opts out); your own messages never
-notify. Scope, sharing and routing rules: `references/watch-architecture.md`, "Auto-watch for replies".
-Under jsh (a host), `--watch-command='<cmd>'` (or `$SLACK_WATCH_COMMAND`) runs `<cmd>` for each
-reply for an hour, from a background `slack watch`. Without one, `post` prints the `slack watch`
-command that waits for a reply.
+With `--watch-command='<cmd>'` (or `$SLACK_WATCH_COMMAND`), a successful post starts a background
+`slack watch` that runs `<cmd>` for each reply for **one hour**; your own messages never notify.
+Scope: the thread in a channel of more than 100 members, otherwise the whole conversation.
+Without a command, `post` prints the `slack watch … --count=1` command that waits for a reply.
+`--no-watch` turns both off. Details: `references/jsh-host.md`, "Background watches from `post`".
 
 ### slack react \<channel_id\> \<message_ts\> \<emoji\>
 
@@ -392,10 +387,9 @@ line per attachment with name, type, dimensions and file id, plus a ready-to-run
 Download a file (e.g. a screenshot shared in a thread) to a local path so you can
 view it. Get the `<file_id>` from `slack thread` / `slack history` output (shown as
 `[F...]`), or pass `--url=<url_private>` directly. Resolves via `files.info`, then
-fetches the bytes authenticated inside the Slack tab (`files.slack.com` needs the
-session cookie). Without `--out` the file lands in `/tmp/<original-name>`. Under
-jsh the bytes are fetched from this process with the tab's session cookie; see
-`references/jsh-host.md`.
+fetches the bytes from this process with the tab's session cookie (`files.slack.com`
+needs it); see `references/jsh-host.md`. Without `--out` the file lands in a fresh private
+directory.
 
 ### slack upload \<channel_id\> \<file\> [--thread_ts=TS] [--comment="..."] [--title="..."]
 
@@ -456,69 +450,25 @@ Get channel metadata (name, purpose, topic, member count).
 
 Opens/finds the Slackbot DM channel and prints its ID.
 
-### slack watch \<channel_id\> [--scoop=\<name\>] [--thread=\<ts\>] [--filter=\<js\>] [--force]
+### slack watch \<channel_id\> [--thread=\<ts\>] [--for=\<duration\>] [--count=N] [--json] [--include-own] [\<command\>]
 
-Watch a channel or thread for new messages **in real time**. Each new message is
-delivered as a lick event to the target scoop within seconds.
-
-**Options:**
-- `--scoop=<name>` — the scoop that receives lick events. Defaults to the calling cone
-  (`SLICC_LICK_TARGET`); **required** when that is unset. Why: `references/watch-architecture.md`, "Routing".
-- `--thread=<thread_ts>` — watch a specific thread instead of the whole channel
-- `--filter=<js>` — drop messages before they wake the scoop; `event.body` is the Slack
-  frame: `--filter='(e)=>/deploy failed/i.test(JSON.stringify(e.body))'`
-- `--force` — replace an existing watch on the same target (its webhook and `+1h` teardown task too)
-
-**Lick payload:** the raw Slack `message` frame that matched the filter, e.g.:
-```json
-{
-  "type": "message",
-  "channel": "C087NCG774J",
-  "thread_ts": null,
-  "ts": "1776097845.451319",
-  "user": "W5BPKRLUA",
-  "text": "Hello world!",
-  "subtype": null
-}
-```
-The watched channel/thread is implicit, and the complete Slack frame is delivered
-(any additional Slack fields are preserved).
-
-**Duplicate prevention:** the watch ID is deterministic from channel + thread, so
-you cannot create two watches on the same target without `--force`. Watch state is
-shared by every cone in the workspace, so the refusal names the owning cone and
-warns when replacing the watch would cut off *another* cone's replies.
-
-Each watch keeps one SLICC webhook plus a state file at
-`/workspace/skills/slack/.watch-<id>.json`. Delivery depends on the Slack tab: if
-the page reloads, run `slack reinject`. Internals:
-`references/watch-architecture.md`.
-
-### slack watch under jsh
-
-`slack watch <channel_id> [--thread=<ts>] [--for=<duration>] [--count=N] [--json] [--include-own] [<command>]`
-
-On a host (and in SLICC 7), `watch` runs `sh -c '<command>'` for each new message, with the
-message in `SLACK_*` variables, or prints the messages when there is no command. It ends at
-`--for`, at `--count` (exit 124 if `--for` comes first), on Ctrl-C, or on `slack unwatch`.
-Treat `SLACK_*` as untrusted and use it quoted. Details: `references/jsh-host.md`,
+Watch a channel or thread for new messages in real time. `watch` runs `sh -c '<command>'` for
+each new message, with the message in `SLACK_*` variables, or prints the messages when there is no
+command. It ends at `--for`, at `--count` (exit 124 if `--for` comes first), on Ctrl-C, or on
+`slack unwatch`. Treat `SLACK_*` as untrusted and use it quoted. Details: `references/jsh-host.md`,
 "Watch with a command".
 
 ### slack unwatch \<channel_id\> [--thread=\<thread_ts\>]
 
-Stop watching a channel or thread. Deletes the webhook (which is what stops
-delivery), the `+1h` teardown task if present, and the watch state.
+Stop the running watches on a channel or thread (SIGTERM).
 
 ### slack watches
 
-List all active Slack watches with their targets, scoops, webhook, and expiry —
-across every cone in the workspace, with `[owner: <cone>]` when the owning cone
-differs from the webhook's scoop.
+List the running Slack watches with their targets, commands and expiry.
 
 ### slack reinject
 
-Re-register the WebSocket observers on the Slack tab for all active watches. Use
-after a page reload, or if watches stop firing.
+Nothing to do: each running watch keeps its own subscription across a reload of the Slack tab.
 
 ### slack monday [--limit=N] [--depth=N] [--date=Nd]
 
@@ -712,10 +662,8 @@ Updates have no merge semantics (omitted fields are deleted), so writes export-m
 - `references/enterprise-grid.md` — the Enterprise Grid admin commands (`eg-*`, `channel-*`,
   `approvals`, `admin-app`): authentication, per-command APIs and parameters, wire facts, and
   what remains unverified.
-- `references/watch-architecture.md` — internals of `slack watch` and of
-  `slack post`'s reply auto-watch (observer, filter, TTL teardown, state files).
-- `references/jsh-host.md` — running on a host under jsh: install, `slack watch` with a
-  callback command, `post --watch-command`, and what differs from SLICC 6.
+- `references/jsh-host.md` — running under jsh: install, `slack watch` with a callback
+  command, `post --watch-command`, and state files.
 - `references/support-portal.md` — `slack-support` and `intercom`: the Salesforce Help
   Aura methods, the Intercom messenger calls, the Fin create flow, and what is verified live.
 
