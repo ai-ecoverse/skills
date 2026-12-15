@@ -109,6 +109,10 @@ test('remote previews try the live frame before the snapshot, and leaving the pr
   const liveAt = open.indexOf('await openLiveFrame(url, epoch)');
   ok(liveAt > 0 && liveAt < open.indexOf('captureSnapshot(url, epoch)'));
   ok(open.indexOf('closeLiveFrame();') < open.indexOf('state.docItem = {...item};'));
+  ok(
+    open.includes('closeLiveFrame();\n  syncAnnotate();'),
+    'the toolbar leaves live mode before the next preview loads'
+  );
   ok(extract("getElementById('back-btn')", '// ═══').includes('closeLiveFrame();'));
   ok(
     open.includes('if (!snapshot && await openLiveFrame(url, epoch))'),

@@ -1583,6 +1583,7 @@ async function openPreview(item, focusTitle = true, snapshot = false) {
   hidePopup();
   previewFrame = null;
   closeLiveFrame();
+  syncAnnotate();
   const legacyPath = state.docPath;
   state.docItem = {...item};
   // A newly-viewed card invalidates any tab opened via "Open source" for the PREVIOUS card:
