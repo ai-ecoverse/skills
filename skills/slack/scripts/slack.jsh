@@ -80,18 +80,44 @@ async function findSlackTab() {
 // bridge can transiently drop/hang the FIRST localStorage read after a tab or
 // context switch, so a single failed read must never be mistaken for "not
 // logged in" (this caused spurious `token_not_found` on otherwise-valid calls).
+let _configFault = null;
+
 async function readLocalConfig(tab, attempts = 4) {
+  _configFault = null;
   for (let i = 0; i < attempts; i++) {
     try {
       const raw = await browser.localStorage(tab, 'localConfig_v2');
       if (raw) {
         const cfg = JSON.parse(raw);
         if (cfg && cfg.teams) return cfg;
+        _configFault = 'localConfig_v2 has no teams';
+      } else {
+        _configFault = 'localConfig_v2 is empty';
       }
-    } catch (e) { /* transient — retry */ }
+    } catch (e) {
+      _configFault = String((e && e.message) || e).split('\n')[0].slice(0, 160);
+    }
     if (i < attempts - 1) await new Promise((r) => setTimeout(r, 300));
   }
   return null;
+}
+
+const TOKEN_RECHECKS = 3;
+const TOKEN_RECHECK_MS = 1000;
+
+function describeMissingToken(workspaceId, cfg, fault, scopedTab) {
+  const head = `No token for workspace ${workspaceId}`;
+  if (!cfg) return `${head}: could not read localConfig_v2 from the Slack tab (${fault || 'unknown error'})`;
+  const ids = Object.keys(cfg.teams || {});
+  const pending = Array.isArray(cfg.pendingAuthTeams) ? cfg.pendingAuthTeams : Object.keys(cfg.pendingAuthTeams || {});
+  if (pending.includes(workspaceId)) {
+    return `${head}: Slack is waiting for you to sign in to it again (pendingAuthTeams). Finish the sign-in at https://app.slack.com/client/${workspaceId}, then retry`;
+  }
+  if (cfg.teams && cfg.teams[workspaceId]) {
+    return `${head}: localConfig_v2 lists it without a token. Reload https://app.slack.com/client/${workspaceId} to refresh the session, then retry`;
+  }
+  const tabNote = scopedTab ? 'a tab on it is open' : 'no tab on it is open';
+  return `${head}: localConfig_v2 lists ${ids.length} signed-in workspaces (${ids.slice(0, 6).join(', ')}${ids.length > 6 ? ', …' : ''}) and not this one; ${tabNote}. Open or reload https://app.slack.com/client/${workspaceId} so Slack signs it in, then retry`;
 }
 
 // Resolve a workspace's token from a logged-in Slack tab. Tries the cached/
@@ -99,22 +125,30 @@ async function readLocalConfig(tab, attempts = 4) {
 // multiple workspaces/tabs coexist — re-discovers a tab whose /client/<id>/ URL
 // is scoped to THIS workspace and reads again. Returns { tab, token }.
 async function resolveWorkspaceToken(workspaceId) {
+  const scopedMatch = { domain: SLACK_DOMAIN, urlMatch: new RegExp('/client/' + workspaceId + '(?![A-Z0-9])') };
   let tab = await findSlackTab();
-  let cfg = await readLocalConfig(tab);
-  let team = cfg && cfg.teams && cfg.teams[workspaceId];
-  if (team && team.token) return { tab, token: team.token };
+  let cfg = null;
+  let fault = null;
+  let scopedTab = null;
+  for (let round = 0; round < TOKEN_RECHECKS; round++) {
+    if (round > 0) await new Promise((r) => setTimeout(r, TOKEN_RECHECK_MS));
+    cfg = await readLocalConfig(tab);
+    fault = _configFault;
+    let team = cfg && cfg.teams && cfg.teams[workspaceId];
+    if (team && team.token) return { tab, token: team.token };
 
-  // Fallback: a tab explicitly scoped to this workspace (its origin's
-  // localConfig_v2 is guaranteed to carry that workspace's token).
-  const wsTab = await browser.findTab({ domain: SLACK_DOMAIN, urlMatch: new RegExp('/client/' + workspaceId + '(?![A-Z0-9])') });
-  if (wsTab) {
-    _tab = wsTab; _tabUrl = wsTab.url;
-    cfg = await readLocalConfig(wsTab);
-    team = cfg && cfg.teams && cfg.teams[workspaceId];
-    if (team && team.token) return { tab: wsTab, token: team.token };
-    tab = wsTab;
+    scopedTab = await browser.findTab(scopedMatch);
+    if (scopedTab) {
+      _tab = scopedTab; _tabUrl = scopedTab.url;
+      tab = scopedTab;
+      const scopedCfg = await readLocalConfig(scopedTab);
+      if (scopedCfg) { cfg = scopedCfg; fault = null; } else fault = _configFault;
+      team = scopedCfg && scopedCfg.teams && scopedCfg.teams[workspaceId];
+      if (team && team.token) return { tab: scopedTab, token: team.token };
+    }
+    if (!cfg) break;
   }
-  return { tab, token: null };
+  return { tab, token: null, detail: describeMissingToken(workspaceId, cfg, fault, scopedTab) };
 }
 
 // --- Workspace resolution ---
@@ -227,11 +261,11 @@ async function slackApi(method, params, workspaceId, { fatal = true } = {}) {
   // then issue the API call with browser.fetch. browser.fetch runs in the tab
   // origin, so the Slack session cookie travels automatically (no manual
   // cookie forwarding, no page-context XHR).
-  const { tab, token } = await resolveWorkspaceToken(workspaceId);
+  const { tab, token, detail } = await resolveWorkspaceToken(workspaceId);
 
   let data;
   if (!token) {
-    data = { ok: false, error: 'token_not_found', detail: `No token for workspace ${workspaceId}` };
+    data = { ok: false, error: 'token_not_found', detail };
   } else {
     const body = new URLSearchParams();
     body.append('token', token);
@@ -276,10 +310,10 @@ async function slackApi(method, params, workspaceId, { fatal = true } = {}) {
 // the request, so the xoxc token authenticates just like an /api/* call.
 
 async function edgeUsersSearch(query, workspaceId, count = 10) {
-  const { tab, token } = await resolveWorkspaceToken(workspaceId);
+  const { tab, token, detail } = await resolveWorkspaceToken(workspaceId);
 
   if (!token) {
-    return { ok: false, error: 'token_not_found', detail: `No token for workspace ${workspaceId}` };
+    return { ok: false, error: 'token_not_found', detail };
   }
 
   try {
@@ -297,9 +331,9 @@ async function edgeUsersSearch(query, workspaceId, count = 10) {
 // Batch user lookup via the same edge cache (Slack client's users/info). One
 // request for many IDs, so a 50-message thread does not N+1 on users.info.
 async function edgeUsersInfo(ids, workspaceId) {
-  const { tab, token } = await resolveWorkspaceToken(workspaceId);
+  const { tab, token, detail } = await resolveWorkspaceToken(workspaceId);
   if (!token) {
-    return { ok: false, error: 'token_not_found', detail: `No token for workspace ${workspaceId}` };
+    return { ok: false, error: 'token_not_found', detail };
   }
   if (!ids.length) return { ok: true, results: [] };
 
