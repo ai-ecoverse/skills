@@ -46,7 +46,11 @@ function fakeElement(tag = 'div') {
   return el;
 }
 
-function panel({ frame, snapshot = '<html><body><h1>Snapshot</h1></body></html>' } = {}) {
+function panel({
+  frame,
+  snapshot = '<html><body><h1>Snapshot</h1></body></html>',
+  frames = (fn) => fn(),
+} = {}) {
   const elements = {};
   const document = {
     getElementById: (id) => {
@@ -95,7 +99,7 @@ function panel({ frame, snapshot = '<html><body><h1>Snapshot</h1></body></html>'
     document,
     state,
     ResizeObserver,
-    (fn) => fn(),
+    frames,
     () => {},
     async () => {
       calls.snapshot++;
@@ -163,6 +167,13 @@ test('a URL-only card opens the live page at the preview area, not a snapshot', 
   is(p.elements['annotate-btn'].hidden, true);
   is(p.elements['snapshot-btn'].hidden, false);
   ok(p.elements['preview-help'].textContent.startsWith('Live page.'));
+});
+
+test('the live page opens in a hidden tab, where animation frames never run', async () => {
+  const frames = fakeFrames();
+  const p = panel({ frame: frames, frames: () => {} });
+  await p.openPreview(card);
+  is([frames.log.length, p.live()?.id], [1, 'frame-1']);
 });
 
 test('annotation batches from the live frame become draft comments, once each', async () => {
