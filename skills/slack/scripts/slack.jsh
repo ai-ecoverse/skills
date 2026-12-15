@@ -1313,7 +1313,7 @@ const commands = {
 
     // Convert non-Slack emoji shortcodes to Unicode before sending.
     // Layer 1: static map (emoji-map.json) — 2,100+ entries from iamcal/emoji-data + Gemoji aliases.
-    // Layer 2: workspace custom emoji from emoji.list API (cached for 1 hour in emoji-cache.json).
+    // Layer 2: workspace custom emoji from emoji.list API (cached for 1 hour in .emoji-cache.json).
     // Unknown shortcodes that aren't in either map pass through unchanged.
     let emojiMap = {};
     try {
@@ -1323,7 +1323,7 @@ const commands = {
     }
     // Merge workspace custom emoji (cached, refreshed every hour)
     try {
-      const cacheFile = JSH ? `${STATE_DIR}/emoji-cache.json` : `${__dirname}/emoji-cache.json`;
+      const cacheFile = `${STATE_DIR}/.emoji-cache.json`;
       let cache = null;
       try {
         cache = JSON.parse(await fs.promises.readFile(cacheFile, 'utf8'));

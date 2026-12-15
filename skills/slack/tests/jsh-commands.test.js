@@ -252,7 +252,7 @@ async function slack(argv, o = {}) {
   const proc = {
     argv: ['node', SCRIPT, ...argv],
     env: { HOME, SLICC_CDP_URL: 'http://127.0.0.1:9222', ...(o.env || {}) },
-    versions: { node: '24.0.0', jsh: '0.64.0' },
+    versions: o.versions || { node: '24.0.0', jsh: '0.64.0' },
     pid: 4242,
     exit: (code = 0) => {
       throw new NodeExitError(code);
@@ -806,7 +806,7 @@ test('post keeps its state private: the directory forced to 0700, its files 0600
     'chmod 0700 even if it existed'
   );
   const last = r.writes.find((w) => w.file.startsWith(`${STATE}/.last-post-`));
-  const cache = r.writes.find((w) => w.file === `${STATE}/emoji-cache.json`);
+  const cache = r.writes.find((w) => w.file === `${STATE}/.emoji-cache.json`);
   is(last.opts, { mode: 0o600 });
   is(cache.opts, { mode: 0o600 });
 });
@@ -999,4 +999,15 @@ test('download treats a login page as an expired session', async () => {
   is(r.exitCode, 1);
   ok(r.err.includes('session may have expired'));
   is(Object.keys(r.vfs.files), []);
+});
+
+test('post in SLICC 6 keeps the emoji cache as a dotfile in the skill folder, not in scripts/', async () => {
+  const r = await slack(['--ws', WS, 'post', CH, 'hi', '--no-sign', '--no-watch'], {
+    api: { ...posted, 'emoji.list': { ok: true, emoji: { party: 'alias:tada' } } },
+    versions: { node: '24.0.0' },
+  });
+  is(r.exitCode, 0);
+  const root = path.dirname(path.dirname(SCRIPT));
+  const cache = r.writes.find((w) => w.file.endsWith('emoji-cache.json'));
+  is(cache.file, `${root}/.emoji-cache.json`);
 });
