@@ -1479,9 +1479,8 @@ async function previewCommand(payload) {
 let previewEpoch = 0;
 let previewFrame = null;
 let annotateActive = true;
-// A live page frame (slicc.frame): the page renders beside this sprinkle, keeps its own origin,
-// and only annotation batches come back. null while the preview is a local file or a snapshot.
 let liveFrame = null;
+let snapshotMode = false;
 function liveFrames() {
   const api = typeof slicc === 'object' && slicc ? slicc.frame : null;
   return api && typeof api.open === 'function' ? api : null;
@@ -1504,7 +1503,6 @@ function moveLiveFrame() {
   if (rect.width < 120 || rect.height < 80) return;
   liveFrames()?.move(live.id, rect).catch(() => {});
 }
-// Map one page annotation (mcpcat's Browser Annotation shape) onto a panel comment.
 function liveComment(a) {
   const target = a.target && typeof a.target === 'object' ? a.target : {};
   const text = String(a.text || target.text || target.name || a.title || a.url || '').replace(/\s+/g, ' ').trim().slice(0, 500);
@@ -1547,22 +1545,24 @@ async function openLiveFrame(url, epoch) {
   liveFrame = { id, url, stage, observer };
   return true;
 }
-const liveApi = liveFrames();
-if (liveApi) {
-  liveApi.on('annotations', ({ frame, annotations: batch }) => {
+function bindLiveFrames(api) {
+  api.on('annotations', ({ frame, annotations: batch }) => {
     if (!liveFrame || frame !== liveFrame.id) return;
     if (!addLiveAnnotations(batch)) return;
     saveState(); renderAnnotationsList(); updateSubmitBtn(); toggleAnnotationsPanel(true);
   });
-  liveApi.on('closed', ({ frame }) => {
+  api.on('closed', ({ frame }) => {
     if (!liveFrame || frame !== liveFrame.id) return;
     liveFrame.observer?.disconnect();
     liveFrame = null;
+    syncAnnotate();
     const content = document.getElementById('doc-content');
     content.innerHTML = '<div class="preview-error"><strong>The live page closed</strong><p>Choose Reload to open it again.</p></div>';
   });
   addEventListener('resize', moveLiveFrame);
 }
+const liveApi = liveFrames();
+if (liveApi) bindLiveFrames(liveApi);
 let pendingSelection = null;
 let previewReturnFocus = null;
 const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,figcaption,img,button,a,section,article,div';
@@ -1580,6 +1580,7 @@ function openDocument(path, title, id) {
 }
 async function openPreview(item, focusTitle = true, snapshot = false) {
   const epoch = ++previewEpoch;
+  snapshotMode = snapshot;
   hidePopup();
   previewFrame = null;
   closeLiveFrame();
@@ -1915,7 +1916,7 @@ document.getElementById('reload-preview-btn').addEventListener('click', () => {
   // Bust the snapshot cache for the current card's URL so re-capture runs fresh.
   const reloadUrl = state.docItem && (state.docItem.previewUrl || state.docItem.liveUrl || '');
   if (reloadUrl) snapshotCache.delete(reloadUrl);
-  openPreview(state.docItem);
+  openPreview(state.docItem, true, snapshotMode);
 });
 
 // ── "Open source ↗" — foreground tab + Pin Review overlay ──────────────────
