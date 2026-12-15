@@ -94,9 +94,11 @@ explicit editing path; it is separate from the preview's draft comments.
 
 Each queue card has one **Preview** button. It opens an iframe for local HTML,
 Markdown, or Fountain. If a local file cannot be read and the card supplies a
-preview/live URL, Review fetches that page through SLICC and displays a static
-snapshot in the same iframe. Remote pages have an **Open source** link. Asset
-scripts, forms, and navigation are inactive while reviewing.
+preview/live URL, Review shows the **live page** in the panel when the sprinkle
+bridge has `slicc.frame` (see [Live pages](#live-pages)); otherwise, or when the
+live frame is refused, it fetches that page through SLICC and displays a static
+snapshot in the same iframe. Remote pages have an **Open source** link. In local
+files and snapshots, asset scripts, forms, and navigation are inactive while reviewing.
 
 1. Click **Preview**. HTML retains its styling; Markdown uses readable document
    typography. Fountain uses the Save the Cat renderer (install `save-the-cat`
@@ -109,6 +111,30 @@ scripts, forms, and navigation are inactive while reviewing.
    If that passage changed, Review preserves the quote and reports the mismatch.
 4. Choose **Send to agent** to dispatch draft comments. Previously sent comments
    are not sent again. The panel shows that the batch is awaiting the agent.
+
+### Live pages
+
+On a SLICC 7 seven whose sprinkle bridge has `slicc.frame` (slicc-spectrum 2.31.0 and
+later, with slicc-extension or a linked slicc CLI that lifts the page's framing headers),
+a URL-only card opens the real page in a `<slicc-framebuster>` beside the panel, in the
+preview's place. The page runs its own scripts with its own origin and cookies, so EDS
+previews decorate and logged-in pages stay logged in. It can't reach the panel, the
+agent or SLICC; only annotation batches come back.
+
+1. The panel's own Annotate button is hidden: annotate with the **Annotate** bar that
+   the annotation editor puts on the page (mcpcat's Browser Annotation editor, which
+   slicc-extension injects into the frame). Pick an element or select text, comment,
+   **Save**, then the page's **Send to agent**.
+2. That batch arrives in the panel as draft comments (`page:<annotation id>`), anchored by
+   the page URL, CSS selector, element text and rectangle (`anchor.source: "page"`).
+3. Review them and choose the panel's **Send to agent**. That sends one
+   `submit-revisions` lick with `format: "live"`, as for any other preview.
+
+**Snapshot** switches the card to the static snapshot, where the panel's own Annotate
+works as before; use it where the page has no annotation editor (with a linked slicc CLI,
+nothing injects one into the frame yet). **Reload** reopens the live page, **Back** closes
+it, and the frame also closes when the panel reloads. If the frame can't open (no `slicc.frame`, a refused or too small frame), the
+panel says why and falls back to the snapshot.
 
 Read [INLINE-REVIEW.md](references/INLINE-REVIEW.md) when implementing a renderer,
 handling review batches, or troubleshooting anchors and delivery.
@@ -185,7 +211,8 @@ The sprinkle fires these licks back to its owner cone:
 | `publish` | `{ id, path, url }` | User clicks the primary action (Approve by default, Publish for AEM). Passes Layer-B `target` set to the card's filing `cone` when present. |
 | `comment` | `{ id, path, url, comment }` | User submits a comment. Passes `target` from the card's `cone` when present. |
 | `defer` | `{ id, path, url }` | User clicks Defer. Passes `target` from the card's `cone` when present. |
-| `submit-revisions` | `{ id, path, url, format, batchId, revisions: [{ id, text, note, anchor }] }` | User explicitly sends saved comments to the agent. Passes `target` from the card's `cone` when present. |
+| `submit-revisions` | `{ id, path, url, format, batchId, revisions: [{ id, text, note, anchor }] }` | User explicitly sends saved comments to the agent. Passes `target` from the card's `cone` when present. `format` is `live` for a live page, whose anchors carry `source: "page"`, `url` and `selector`. |
+| `annotations` | `{ frame, url, documents, annotations }` | Sent by seven itself (not the panel) with slicc-extension, once per batch the page's editor sends. Record-only: the same comments reach the panel as drafts, and the user's `submit-revisions` is the request to act. |
 | `toggle-review-mode` | `{ active:bool }` | User toggles the **Pin Review** button |
 | `toggle-speck` | `{ active:bool }` | User toggles the **Speck Fix** button |
 | `comment-done` | `{ num, done, itemId, cid }` | User clicks the ✓/✗ "done" button on a comment line (only fired for pin comments, which carry `num`) |
