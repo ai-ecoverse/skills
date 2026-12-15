@@ -95,7 +95,7 @@ async function load(opts = {}) {
 
   const mockProcess = {
     argv: ['node', SCRIPT, ...(opts.argv || [])],
-    env: {},
+    env: { HOME: '/home/tester' },
     exit: (code) => {
       throw new NodeExitError('exit', code === undefined ? 0 : code);
     },

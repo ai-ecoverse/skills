@@ -3,9 +3,9 @@ import path from 'node:path';
 import test, { is } from 'tst';
 import { load } from './extract.js';
 
-// Under jsh (a host, or SLICC 7) `slack watch` runs in the foreground and
-// prints messages itself (watchForeground). These run the shipped helpers that
-// decide what it reports and how long it runs.
+// `slack watch` runs in the foreground and prints messages itself
+// (watchForeground). These run the shipped helpers that decide what it reports
+// and how long it runs.
 const SOURCE = fs.readFileSync(path.join(process.cwd(), 'scripts/slack.jsh'), 'utf8');
 const WATCH_MAX_MS = 2 ** 31 - 1;
 const WATCH_SUBTYPES = new Set(['bot_message', 'thread_broadcast', 'file_share', 'me_message']);

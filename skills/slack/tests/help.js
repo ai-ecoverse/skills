@@ -93,7 +93,7 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
     `${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}\n`;
   const proc = {
     argv,
-    env: {},
+    env: { HOME: '/home/tester' },
     cwd: () => path.dirname(file),
     exit,
     stdin: { isTTY: true },

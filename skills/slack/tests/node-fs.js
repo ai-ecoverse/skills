@@ -1,9 +1,9 @@
 // node-fs.js — an in-memory fs with Node's semantics, for tests of scripts that
-// must run on slicc-jsh (SLICC 7) as well as SLICC 6 (ai-ecoverse/skills#487).
+// must run on slicc-jsh (SLICC 7) (ai-ecoverse/skills#487).
 // Like Node: the callback forms throw without a callback ("cb" must be a
 // function), there is no readFileBinary / writeFileBinary / exists / readDir /
 // fetchToFile, promises.readFile without an encoding gives bytes, and stat()
-// answers isFile()/isDirectory() as methods. A script still on SLICC 6's promise
+// answers isFile()/isDirectory() as methods. A script using another promise
 // dialect fails against it exactly as it fails on slicc-jsh.
 
 function cbError() {
@@ -104,6 +104,7 @@ export function nodeFs(files = {}) {
         vfs[p] = both;
       },
       mkdir: async () => {},
+      chmod: async () => {},
       stat: async (p) => stat(p),
       readdir: async (d) => readdir(d),
       rm: async (p, o) => rm(p, o),

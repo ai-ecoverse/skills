@@ -257,8 +257,7 @@ async function load(opts) {
     }
   );
 
-  // Node's fs (slicc-jsh, SLICC 7; SLICC 6 serves it too): fs.promises only;
-  // the SLICC 6 promise dialect is absent (ai-ecoverse/skills#487).
+  // Node's fs (slicc-jsh): fs.promises only (ai-ecoverse/skills#487).
   const fsStub = {
     promises: {
       async readFile(p, encoding) {

@@ -68,7 +68,6 @@ async function slack(argv, o) {
   const proc = {
     argv: ['node', SCRIPT, ...argv],
     env: { HOME: '/home/tester', SLICC_CDP_URL: 'http://127.0.0.1:9222' },
-    versions: { node: '24.0.0', jsh: '0.64.0' },
     pid: 1,
     exit: (code = 0) => {
       throw new NodeExitError(code);
