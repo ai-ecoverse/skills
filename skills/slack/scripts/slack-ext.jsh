@@ -652,7 +652,7 @@ async function slackApi(method, params, workspaceId, opts) {
   if (!data.ok) {
     const { error } = data;
     if (error === 'invalid_auth' || error === 'token_not_found') {
-      if (!fatal) return data;
+      if (!fatal && error === 'invalid_auth') return data;
       cli.die(
         'Auth failed. Log into Slack at app.slack.com in your browser and try again.' +
           (data.detail ? '\n  Detail: ' + data.detail : ''),
