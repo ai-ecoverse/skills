@@ -251,7 +251,7 @@ test('the template uses only the SLICC 7 frame bridge', () => {
     ok(!tpl.includes(gone), `template still has ${gone}`);
   }
   const used = new Set([...tpl.matchAll(/\bslicc\.([A-Za-z]+)/g)].map((m) => m[1]));
-  for (const name of used) ok(['lick', 'getState', 'setState', 'readFile', 'name'].includes(name), `slicc.${name}`);
+  for (const name of used) ok(['lick', 'getState', 'setState', 'readFile', 'name', 'frame'].includes(name), `slicc.${name}`);
   const targets = new Set([
     ...[...tpl.matchAll(/cgi-bin\/([a-z]+)/g)].map((m) => m[1]),
     ...[...tpl.matchAll(/\bjob\('([a-z]+)'/g)].map((m) => m[1]),

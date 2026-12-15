@@ -474,6 +474,7 @@
     #doc-scroll { flex:1; min-height:120px; position:relative; display:flex; }
     #doc-content { flex:1; min-width:0; display:flex; }
     #asset-frame { width:100%; height:100%; border:0; background:var(--s2-bg-base); }
+    #live-stage { flex:1; min-width:0; display:flex; align-items:center; justify-content:center; color:var(--s2-fg-subtle, var(--fg)); font-size:13px; }
     .preview-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
     .preview-tools .sprinkle-btn { font-size:12px; }
     #preview-help { flex-basis:100%; color:var(--fg-muted); font-size:12px; }
@@ -756,6 +757,7 @@
     <div class="preview-tools">
       <button class="sprinkle-btn sprinkle-btn--secondary" id="annotate-btn" aria-pressed="true">Annotate</button>
       <button class="sprinkle-btn sprinkle-btn--ghost" id="reload-preview-btn">Reload</button>
+      <button class="sprinkle-btn sprinkle-btn--ghost" id="snapshot-btn" hidden title="Comment on a snapshot in the panel instead">Snapshot</button>
       <a class="item-link" id="preview-source-link" target="_blank" rel="noopener noreferrer" hidden>Open source ↗</a>
       <p id="preview-help">Click an element or select text to leave a comment.</p>
     </div>
@@ -1477,6 +1479,90 @@ async function previewCommand(payload) {
 let previewEpoch = 0;
 let previewFrame = null;
 let annotateActive = true;
+// A live page frame (slicc.frame): the page renders beside this sprinkle, keeps its own origin,
+// and only annotation batches come back. null while the preview is a local file or a snapshot.
+let liveFrame = null;
+function liveFrames() {
+  const api = typeof slicc === 'object' && slicc ? slicc.frame : null;
+  return api && typeof api.open === 'function' ? api : null;
+}
+function liveRect(el) {
+  const r = el.getBoundingClientRect();
+  return { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.max(0, r.width), height: Math.max(0, r.height) };
+}
+function closeLiveFrame() {
+  const live = liveFrame;
+  liveFrame = null;
+  if (!live) return;
+  live.observer?.disconnect();
+  liveFrames()?.close(live.id).catch(() => {});
+}
+function moveLiveFrame() {
+  const live = liveFrame;
+  if (!live || !live.stage.isConnected) return;
+  const rect = liveRect(live.stage);
+  if (rect.width < 120 || rect.height < 80) return;
+  liveFrames()?.move(live.id, rect).catch(() => {});
+}
+// Map one page annotation (mcpcat's Browser Annotation shape) onto a panel comment.
+function liveComment(a) {
+  const target = a.target && typeof a.target === 'object' ? a.target : {};
+  const text = String(a.text || target.text || target.name || a.title || a.url || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  const note = String(a.comment || '').trim() || (Array.isArray(a.controls) && a.controls.length ? a.controls.map(c => (c.label || c.reference || 'control') + ': ' + (c.previous ?? '') + ' → ' + (c.value ?? '')).join('; ') : '');
+  return { id: 'page:' + a.id, text: text || '(page)', note: note || '(no comment)',
+    anchor: { kind: a.kind, selector: String(target.selector || ''), quote: text, elementText: String(target.text || ''), tag: String(target.tag || ''), url: String(a.url || ''), rect: target.rect || null, source: 'page' } };
+}
+function addLiveAnnotations(list) {
+  const notes = annotations();
+  const seen = new Set(notes.map(n => n.id));
+  let added = 0;
+  for (const a of Array.isArray(list) ? list : []) {
+    if (!a || typeof a.id !== 'string' || !a.id) continue;
+    const comment = liveComment(a);
+    if (seen.has(comment.id)) continue;
+    seen.add(comment.id); notes.push(comment); added++;
+  }
+  return added;
+}
+async function openLiveFrame(url, epoch) {
+  const api = liveFrames();
+  if (!api) return false;
+  const content = document.getElementById('doc-content');
+  const stage = document.createElement('div');
+  stage.id = 'live-stage';
+  stage.textContent = 'Opening the live page…';
+  content.replaceChildren(stage);
+  await new Promise(requestAnimationFrame);
+  let id;
+  try {
+    id = await api.open({ url, rect: liveRect(stage) });
+  } catch (error) {
+    if (epoch === previewEpoch) document.getElementById('preview-status').textContent = 'Live page unavailable (' + (error.message || error) + '). Showing a snapshot.';
+    return false;
+  }
+  if (epoch !== previewEpoch) { api.close(id).catch(() => {}); return true; }
+  stage.textContent = '';
+  const observer = new ResizeObserver(moveLiveFrame);
+  observer.observe(stage);
+  liveFrame = { id, url, stage, observer };
+  return true;
+}
+const liveApi = liveFrames();
+if (liveApi) {
+  liveApi.on('annotations', ({ frame, annotations: batch }) => {
+    if (!liveFrame || frame !== liveFrame.id) return;
+    if (!addLiveAnnotations(batch)) return;
+    saveState(); renderAnnotationsList(); updateSubmitBtn(); toggleAnnotationsPanel(true);
+  });
+  liveApi.on('closed', ({ frame }) => {
+    if (!liveFrame || frame !== liveFrame.id) return;
+    liveFrame.observer?.disconnect();
+    liveFrame = null;
+    const content = document.getElementById('doc-content');
+    content.innerHTML = '<div class="preview-error"><strong>The live page closed</strong><p>Choose Reload to open it again.</p></div>';
+  });
+  addEventListener('resize', moveLiveFrame);
+}
 let pendingSelection = null;
 let previewReturnFocus = null;
 const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,figcaption,img,button,a,section,article,div';
@@ -1492,10 +1578,11 @@ function openDocument(path, title, id) {
   const item = state.items.find(i => id ? i.id === id : i.path === path);
   return openPreview({...item, id:id ?? item?.id, path, title:title ?? item?.title});
 }
-async function openPreview(item, focusTitle = true) {
+async function openPreview(item, focusTitle = true, snapshot = false) {
   const epoch = ++previewEpoch;
   hidePopup();
   previewFrame = null;
+  closeLiveFrame();
   const legacyPath = state.docPath;
   state.docItem = {...item};
   // A newly-viewed card invalidates any tab opened via "Open source" for the PREVIOUS card:
@@ -1537,6 +1624,13 @@ async function openPreview(item, focusTitle = true) {
       }
       if (raw === undefined) {
         if (!/^https?:\/\//i.test(url)) throw Error('No readable file or preview URL.');
+        if (!snapshot && await openLiveFrame(url, epoch)) {
+          if (epoch !== previewEpoch) return;
+          doc.format = 'live';
+          syncAnnotate(); saveState();
+          return;
+        }
+        if (epoch !== previewEpoch) return;
         // Plan-B: render in a real playwright tab so EDS JS decorates the page.
         // Falls back to plain curl if the snapshot pipeline fails or times out.
         const snapped = await captureSnapshot(url, epoch);
@@ -1724,9 +1818,12 @@ function bindPreview(doc) {
   });
 }
 function syncAnnotate() {
+  const live = !!liveFrame;
+  document.getElementById('annotate-btn').hidden = live;
+  document.getElementById('snapshot-btn').hidden = !live;
   document.getElementById('annotate-btn').setAttribute('aria-pressed',String(annotateActive));
   previewFrame?.contentDocument?.documentElement.setAttribute('data-rv-annotate',String(annotateActive));
-  document.getElementById('preview-help').textContent = annotateActive ? 'Click an element or select text. Tab + Enter works too.' : 'Reading mode. Turn on Annotate to leave comments.';
+  document.getElementById('preview-help').textContent = live ? 'Live page. Use Annotate on the page; what you send from it shows up here as comments. Snapshot comments in the panel instead.' : annotateActive ? 'Click an element or select text. Tab + Enter works too.' : 'Reading mode. Turn on Annotate to leave comments.';
 }
 function findAnchor(ann) {
   const doc = previewFrame?.contentDocument;
@@ -1777,7 +1874,7 @@ function renderAnnotationsList() {
     const row=document.createElement('div');row.className='annotation-item';
     const body=document.createElement('div');body.className='annotation-body';
     const jump=document.createElement('button');jump.className='annotation-selected annotation-jump';jump.textContent=(index+1)+'. '+ann.text;jump.title='Show commented section';
-    jump.addEventListener('click',()=>{const el=findAnchor(ann);if(el){el.scrollIntoView({block:'center'});el.focus();el.setAttribute('data-rv-selected','');}else document.getElementById('preview-status').textContent='This passage has changed. The original quote is preserved in the comment.';});
+    jump.addEventListener('click',()=>{if(ann.anchor?.source==='page'){document.getElementById('preview-status').textContent='This comment is on the live page'+(ann.anchor.selector?' ('+ann.anchor.selector+')':'')+'.';return;}const el=findAnchor(ann);if(el){el.scrollIntoView({block:'center'});el.focus();el.setAttribute('data-rv-selected','');}else document.getElementById('preview-status').textContent='This passage has changed. The original quote is preserved in the comment.';});
     const note=document.createElement('p');note.className='annotation-note-text';note.textContent=ann.note;
     const status=document.createElement('p');status.className='annotation-state';status.textContent=ann.applied?'Applied':ann.batchId?'Sent · awaiting agent':ann.deliveryError||'Draft';
     const remove=document.createElement('button');remove.className='annotation-remove';remove.textContent='×';remove.setAttribute('aria-label','Remove comment '+(index+1));remove.disabled=!!ann.batchId;
@@ -1812,6 +1909,7 @@ function toggleAnnotationsPanel(forceOpen) {
   document.getElementById('annotations-toggle').setAttribute('aria-expanded',String(state.annotationsOpen));
 }
 document.getElementById('annotate-btn').addEventListener('click',()=>{annotateActive=!annotateActive;hidePopup();syncAnnotate();});
+document.getElementById('snapshot-btn').addEventListener('click', () => openPreview(state.docItem, false, true));
 document.getElementById('reload-preview-btn').addEventListener('click', () => {
   // Bust the snapshot cache for the current card's URL so re-capture runs fresh.
   const reloadUrl = state.docItem && (state.docItem.previewUrl || state.docItem.liveUrl || '');
@@ -1919,6 +2017,7 @@ document.getElementById('speck-btn').addEventListener('click', () => {
 document.getElementById('back-btn').addEventListener('click', () => {
   previewEpoch++;
   hidePopup();
+  closeLiveFrame();
   renderQueue();
   showView('queue');
   cardElements.get(state.docItem?.id)?.card.querySelector('.item-link')?.focus();
