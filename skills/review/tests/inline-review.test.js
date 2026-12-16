@@ -1,7 +1,8 @@
-import test, { is, ok } from 'tst';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, ok } from 'tst';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const template = fs.readFileSync(path.join(__dirname, '../templates/review.shtml'), 'utf8');

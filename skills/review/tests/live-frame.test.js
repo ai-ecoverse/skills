@@ -1,7 +1,8 @@
-import test, { is, ok } from 'tst';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, ok } from 'tst';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const template = fs.readFileSync(path.join(__dirname, '../templates/review.shtml'), 'utf8');
@@ -60,7 +61,15 @@ function panel({
     },
     createElement: (tag) => fakeElement(tag),
   };
-  const calls = { snapshot: 0, saved: 0, panelOpened: 0, observed: [], disconnected: 0, editor: 'EDITOR', listeners: {} };
+  const calls = {
+    snapshot: 0,
+    saved: 0,
+    panelOpened: 0,
+    observed: [],
+    disconnected: 0,
+    editor: 'EDITOR',
+    listeners: {},
+  };
   class ResizeObserver {
     constructor(fn) {
       this.fn = fn;
@@ -330,7 +339,9 @@ test('a snapshot preview runs only the injected editor, in a sandbox without sam
 });
 
 test('without the installed editor the preview still shows, and says how to get comments back', async () => {
-  const p = snapshotPanel(new Error('The annotation editor is missing. Run review install, then Reload.'));
+  const p = snapshotPanel(
+    new Error('The annotation editor is missing. Run review install, then Reload.')
+  );
   await p.openPreview(card);
   is(p.elements['doc-content'].children[0].srcdoc, '<html><body><h1>Snapshot</h1></body></html>|');
   is(
@@ -345,14 +356,20 @@ test('preview annotations become draft comments with their anchor when the page 
   const w = frameWindow(p);
   const channel = p.channel();
   const editor = (payload) => w.deliver({ channel, type: 'editor', payload });
-  editor({ type: 'annotation', annotation: pin('t1', { kind: 'text', text: 'second line', review }) });
+  editor({
+    type: 'annotation',
+    annotation: pin('t1', { kind: 'text', text: 'second line', review }),
+  });
   editor({ type: 'annotation', annotation: pin('t2') });
   editor({ type: 'annotation', annotation: pin('t3') });
   editor({ type: 'annotation', annotation: pin('t4') });
   is(p.annotations(), [], 'saved on the page is not yet sent');
   editor({ type: 'discard', ids: ['t3'] });
   w.deliver({ channel: 'review-other', type: 'editor', payload: { type: 'submit', ids: ['t1'] } });
-  w.deliver({ channel, type: 'editor', payload: { type: 'submit', ids: ['t1'] } }, { postMessage() {} });
+  w.deliver(
+    { channel, type: 'editor', payload: { type: 'submit', ids: ['t1'] } },
+    { postMessage() {} }
+  );
   is(p.annotations(), [], 'another channel or window changes nothing');
   editor({ type: 'submit', ids: ['t1', 't2', 't3'] });
   is(
