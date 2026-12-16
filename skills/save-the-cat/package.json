@@ -4,7 +4,7 @@
   "private": true,
   "description": "The fountain CLI for jsh: renders a .fountain screenplay as static HTML with stable review anchors (bundled fountain-js parser), and queues its source in the review panel with `review send -`. The review panel's Fountain preview runs `fountain render`. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `fountain` on PATH.",
   "bin": {
-    "fountain": "scripts/fountain.jsh"
+    "fountain": "scripts/fountain"
   },
   "files": [
     "scripts",

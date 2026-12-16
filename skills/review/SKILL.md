@@ -105,8 +105,11 @@ editor, on the page itself. On a live page slicc-extension injects the editor; i
 local file or a snapshot the panel injects it, as the only script that runs there.
 
 1. Click **Preview**. HTML retains its styling; Markdown uses readable document
-   typography. Fountain uses the Save the Cat renderer (install `save-the-cat`
-   if Review reports that renderer is unavailable).
+   typography. Fountain uses the `fountain` command of the `save-the-cat`
+   package, which the panel's `render` job runs with the owner's `PATH`; if
+   Review reports the renderer unavailable, install that package (see its
+   SKILL.md) and preview again. `fountain review <file>` queues a screenplay
+   and opens it in the preview in one step.
 2. Choose **Annotate** at the bottom of the preview, then click a block or select
    text. Keyboard reviewers can Tab to a block and press Enter. Type feedback and
    choose **Save** (or Cmd/Ctrl+Enter); Escape cancels, and **Exit** (or Escape again)

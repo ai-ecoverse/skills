@@ -1541,7 +1541,7 @@ async function openPreview(item, focusTitle = true, snapshot = false) {
     let raw, format, base = item.path;
     if (/\.fountain$/i.test(item.path || '')) {
       const r = await previewCommand({ op: 'fountain', path: item.path });
-      if (r.exitCode !== 0) throw Error('Fountain renderer unavailable. Install the save-the-cat skill and retry. ' + (r.stderr || ''));
+      if (r.exitCode !== 0) throw Error('Fountain renderer unavailable: install the fountain command from the save-the-cat skill (cd /opt/user && pnpm add <save-the-cat folder>) and retry. ' + (r.stderr || ''));
       const result = JSON.parse(r.stdout);
       if (typeof result.html !== 'string') throw Error('Fountain renderer returned no document.');
       raw = result.html; format = 'fountain';

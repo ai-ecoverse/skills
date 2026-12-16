@@ -16,7 +16,10 @@ file remains the review target. The renderer does not write it or dispatch
 feedback. If `review send` exits nonzero (no `review` command, or no panel
 folder), `fountain review` stops before `open-file`, exits nonzero, and points
 at `review install && panel open sprinkle:review`. On success it prints
-`Sent to Review: <path>`, or `{id, path, title}` with `--json`.
+`Sent to Review: <path>`, or `{id, path, title, panelOpen}` with `--json`.
+`panelOpen` comes from `panel list --json`: `false` adds a stderr hint to open
+the panel (queued messages apply when it loads), and `null` means the panel
+state could not be read.
 
 The preview adapts its paper, text, borders, and focus indicators to Review's
 light/dark theme. Dialogue stays indented on narrow rails; dual dialogue stacks
