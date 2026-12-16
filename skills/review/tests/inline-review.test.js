@@ -57,7 +57,7 @@ test('text anchors use the selected occurrence, including normalized boundary wh
   const anchorFor = new Function(
     'textOf',
     'selectorFor',
-    extract('function anchorFor(', 'function selectForComment(') + '\nreturn anchorFor;'
+    extract('function anchorFor(', 'function findAnchor(') + '\nreturn anchorFor;'
   )(
     (el) => el.textContent.replace(/\s+/g, ' ').trim(),
     () => '#paragraph'
@@ -212,16 +212,14 @@ test('anchor recovery verifies content and rejects an ambiguous relocated quote'
   const old = { textContent: 'A changed paragraph' },
     match = { textContent: 'Original paragraph' };
   let candidates = [match];
-  const previewFrame = {
-    contentDocument: { querySelector: () => old, querySelectorAll: () => candidates },
-  };
+  const document = { querySelector: () => old, querySelectorAll: () => candidates };
   const find = new Function(
-    'previewFrame',
+    'document',
     'textOf',
     'BLOCKS',
-    extract('function findAnchor(', 'function paintAnnotations(') + '\nreturn findAnchor;'
-  )(previewFrame, (e) => e.textContent, 'p');
-  const ann = { anchor: { selector: '#same-id', elementText: 'Original paragraph' } };
+    extract('function findAnchor(', 'const post = ') + '\nreturn findAnchor;'
+  )(document, (e) => e.textContent, 'p');
+  const ann = { selector: '#same-id', elementText: 'Original paragraph' };
   is(find(ann), match);
   candidates = [match, { ...match }];
   is(find(ann), null);
@@ -261,17 +259,12 @@ test('standalone hydration reads durable state and waits if the host store is in
 
 test('Fountain anchors never follow matching dialogue into a different scene', () => {
   const wrong = { textContent: 'Yes.', closest: () => ({ dataset: { scene: 'INT. OTHER ROOM' } }) };
-  const frame = {
-    contentDocument: { querySelector: () => wrong, querySelectorAll: () => [wrong] },
-  };
+  const document = { querySelector: () => wrong, querySelectorAll: () => [wrong] };
   const find = new Function(
-    'previewFrame',
+    'document',
     'textOf',
     'BLOCKS',
-    extract('function findAnchor(', 'function paintAnnotations(') + '\nreturn findAnchor;'
-  )(frame, (e) => e.textContent, 'p');
-  is(
-    find({ anchor: { selector: '#fountain-4', elementText: 'Yes.', scene: 'INT. KITCHEN' } }),
-    null
-  );
+    extract('function findAnchor(', 'const post = ') + '\nreturn findAnchor;'
+  )(document, (e) => e.textContent, 'p');
+  is(find({ selector: '#fountain-4', elementText: 'Yes.', scene: 'INT. KITCHEN' }), null);
 });

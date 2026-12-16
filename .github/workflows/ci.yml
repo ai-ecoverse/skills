@@ -171,6 +171,35 @@ jobs:
             exit 1
           fi
 
+  review-annotations-build:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: skills/review/build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+
+      - run: npm install --no-audit --no-fund
+
+      - run: npm run build
+
+      - name: Drift check
+        run: |
+          if ! git diff --exit-code -- ../overlay/annotations.js; then
+            echo "::error::skills/review/overlay/annotations.js is stale. Run 'npm install && npm run build' in skills/review/build and commit."
+            exit 1
+          fi
+
   xlsx-build:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

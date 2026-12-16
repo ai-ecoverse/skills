@@ -100,17 +100,29 @@ live frame is refused, it fetches that page through SLICC and displays a static
 snapshot in the same iframe. Remote pages have an **Open source** link. In local
 files and snapshots, asset scripts, forms, and navigation are inactive while reviewing.
 
+Every preview annotates the same way: with the **Annotate** bar of mcpcat's annotation
+editor, on the page itself. On a live page slicc-extension injects the editor; into a
+local file or a snapshot the panel injects it, as the only script that runs there.
+
 1. Click **Preview**. HTML retains its styling; Markdown uses readable document
    typography. Fountain uses the Save the Cat renderer (install `save-the-cat`
    if Review reports that renderer is unavailable).
-2. With **Annotate** on, click an element or select text. Keyboard reviewers can
-   Tab to a block and press Enter. Type feedback and choose **Save comment**;
-   Escape cancels. Toggle Annotate off to read without opening the composer.
-3. Comments stay with the asset when switching cards, reloading, or reopening
+2. Choose **Annotate** at the bottom of the preview, then click a block or select
+   text. Keyboard reviewers can Tab to a block and press Enter. Type feedback and
+   choose **Save** (or Cmd/Ctrl+Enter); Escape cancels, and **Exit** (or Escape again)
+   goes back to reading.
+3. Choose the page's **Send to agent**: the comments saved on the page become the
+   panel's draft comments (`page:<annotation id>`). Comments still on the page are
+   lost when the preview reloads or the card changes.
+4. Drafts stay with the asset when switching cards, reloading, or reopening
    the panel. Clicking a comment's quote returns to the corresponding passage.
    If that passage changed, Review preserves the quote and reports the mismatch.
-4. Choose **Send to agent** to dispatch draft comments. Previously sent comments
-   are not sent again. The panel shows that the batch is awaiting the agent.
+5. Choose the panel's **Send to agent** to dispatch draft comments. Previously sent
+   comments are not sent again. The panel shows that the batch is awaiting the agent.
+
+The editor comes from `overlay/annotations.js`, which `review install` puts in the
+panel folder and the panel's `cgi-bin/annotations` serves. If it is missing, the preview
+still shows but the panel asks you to run `review install` and Reload.
 
 ### Live pages
 
@@ -121,18 +133,17 @@ preview's place. The page runs its own scripts with its own origin and cookies, 
 previews decorate and logged-in pages stay logged in. It can't reach the panel, the
 agent or SLICC; only annotation batches come back.
 
-1. The panel's own Annotate button is hidden: annotate with the **Annotate** bar that
-   the annotation editor puts on the page (mcpcat's Browser Annotation editor, which
-   slicc-extension injects into the frame). Pick an element or select text, comment,
-   **Save**, then the page's **Send to agent**.
+1. Annotate with the **Annotate** bar that the annotation editor puts on the page
+   (slicc-extension injects it into the frame). Pick an element, comment, **Save**,
+   then the page's **Send to agent**.
 2. That batch arrives in the panel as draft comments (`page:<annotation id>`), anchored by
    the page URL, CSS selector, element text and rectangle (`anchor.source: "page"`).
 3. Review them and choose the panel's **Send to agent**. That sends one
    `submit-revisions` lick with `format: "live"`, as for any other preview.
 
-**Snapshot** switches the card to the static snapshot, where the panel's own Annotate
-works as before; use it where the page has no annotation editor (with a linked slicc CLI,
-nothing injects one into the frame yet). **Reload** reopens the live page, **Back** closes
+**Snapshot** switches the card to the static snapshot, which the panel annotates with the
+same editor; use it where the page has no annotation editor (with a linked slicc CLI,
+nothing injects one into the frame yet) or to select text. **Reload** reopens the live page, **Back** closes
 it, and the frame also closes when the panel reloads. If the frame can't open (no `slicc.frame`, a refused or too small frame), the
 panel says why and falls back to the snapshot.
 
