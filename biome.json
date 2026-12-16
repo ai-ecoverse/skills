@@ -9,7 +9,8 @@
       "**/*.json",
       "**/*.jsonc",
       "!**/node_modules/**",
-      "!**/pandoc-core.cjs"
+      "!**/pandoc-core.cjs",
+      "!skills/review/overlay/annotations.js"
     ]
   },
   "formatter": {
