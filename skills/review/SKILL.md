@@ -101,8 +101,11 @@ snapshot in the same iframe. Remote pages have an **Open source** link. In local
 files and snapshots, asset scripts, forms, and navigation are inactive while reviewing.
 
 1. Click **Preview**. HTML retains its styling; Markdown uses readable document
-   typography. Fountain uses the Save the Cat renderer (install `save-the-cat`
-   if Review reports that renderer is unavailable).
+   typography. Fountain uses the `fountain` command of the `save-the-cat`
+   package, which the panel's `render` job runs with the owner's `PATH`; if
+   Review reports the renderer unavailable, install that package (see its
+   SKILL.md) and preview again. `fountain review <file>` queues and opens a
+   screenplay in one step.
 2. With **Annotate** on, click an element or select text. Keyboard reviewers can
    Tab to a block and press Enter. Type feedback and choose **Save comment**;
    Escape cancels. Toggle Annotate off to read without opening the composer.

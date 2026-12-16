@@ -89,12 +89,13 @@ test('empty, CRLF, Unicode, forced headings and dialogue are handled', () => {
 const deliveryError =
   'review send: /home/writer/sprinkles/review does not exist. Run: review install';
 
-async function run(args, delivery = 0, env = {}) {
+async function run(args, delivery = 0, env = {}, panels = null) {
   const messages = [],
     spawned = [],
     output = [],
+    stderr = [],
     written = [];
-  const argv = ['node', '/custom/save-the-cat/scripts/fountain.jsh', ...args];
+  const argv = ['node', '/custom/save-the-cat/scripts/fountain', ...args];
   argv.parseFlags = () => {
     const positional = [],
       flags = {};
@@ -148,6 +149,8 @@ async function run(args, delivery = 0, env = {}) {
       return {
         spawn: async (a) => {
           spawned.push(a);
+          if (panels && a.join(' ') === 'panel list --json')
+            return { exitCode: 0, stdout: JSON.stringify(panels), stderr: '' };
           return { exitCode: 0, stdout: '', stderr: '' };
         },
         start: (argv, opts = {}) => {
@@ -194,21 +197,21 @@ async function run(args, delivery = 0, env = {}) {
     throw Error('Unexpected dependency: ' + id);
   };
   const program = fs
-    .readFileSync(path.join(ROOT, 'scripts/fountain.jsh'), 'utf8')
+    .readFileSync(path.join(ROOT, 'scripts/fountain'), 'utf8')
     .replace(/^#![^\n]*/, '');
   try {
     await new (Object.getPrototypeOf(async function () {}).constructor)(
       'require',
       'process',
       program
-    )(req, { argv, cwd: () => '/home/writer', env });
+    )(req, { argv, cwd: () => '/home/writer', env, stderr: { write: (v) => stderr.push(String(v)) } });
   } catch (err) {
     if (err?.name === 'NodeExitError' && err.code === 0)
-      return { messages, spawned, output, written };
+      return { messages, spawned, output, stderr, written };
     err.calls = messages;
     throw err;
   }
-  return { messages, spawned, output, written };
+  return { messages, spawned, output, stderr, written };
 }
 
 test('render --json returns a complete preview, without queue side effects', async () => {
@@ -221,7 +224,7 @@ test('render --json returns a complete preview, without queue side effects', asy
 test('review queues the source through review send -, with the JSON on stdin only', async () => {
   const name = "a '$(echo test)'.fountain";
   const r = await run(['review', name]);
-  is(r.spawned.length, 0);
+  is(r.spawned, [['panel', 'list', '--json']]);
   is(r.messages.length, 2);
   for (const call of r.messages) is(call.argv, ['review', 'send', '-']);
   const [item, open] = r.messages.map((call) => JSON.parse(call.stdin));
@@ -280,4 +283,23 @@ test('render refuses to overwrite its Fountain source', async () => {
     () => run(['render', 'draft.fountain', '--out', 'draft.fountain']),
     /different output path/
   );
+});
+
+const reviewPanel = (open) => [
+  { id: 'files', kind: 'surface', open: true },
+  { id: 'sprinkle:cone/review', kind: 'sprinkle', open },
+];
+
+test('review says when the Review panel is closed, and stays quiet when it is open', async () => {
+  const closed = await run(['review', 'draft.fountain'], 0, {}, reviewPanel(false));
+  is(closed.output, ['Sent to Review: /home/writer/draft.fountain']);
+  is(closed.stderr.length, 1);
+  ok(closed.stderr[0].includes('panel open sprinkle:review'), closed.stderr[0]);
+  const open = await run(['review', 'draft.fountain'], 0, {}, reviewPanel(true));
+  is(open.stderr, []);
+  const json = await run(['review', 'draft.fountain', '--json'], 0, {}, reviewPanel(false));
+  is(json.output[0].panelOpen, false);
+  is(json.stderr, []);
+  const unknown = await run(['review', 'draft.fountain', '--json']);
+  is(unknown.output[0].panelOpen, null);
 });

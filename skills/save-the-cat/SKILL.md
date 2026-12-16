@@ -2,8 +2,6 @@
 name: save-the-cat
 description: Screenwriting assistant using Blake Snyder's Save the Cat! methodology. Helps with high-concept ideas, loglines, hero design, the 15-beat Beat Sheet (BS2), the Board, story genres, and diagnostics. Use when writing screenplays, developing movie structure, creating beat sheets, crafting loglines, building a board, or analyzing script structure, previewing .fountain files, or leaving scene and dialogue feedback on a screenplay.
 allowed-tools: bash
-command: fountain
-script: scripts/fountain.jsh
 ---
 
 > **Attribution**: This skill provides original reference guides inspired by Blake Snyder's *Save the Cat!* methodology. It is not affiliated with or endorsed by Blake Snyder Enterprises. For the complete methodology, please refer to the original *Save the Cat!* books. All content in these files is an independent summary intended for educational use.
@@ -14,16 +12,27 @@ Develop and diagnose screenplays using Blake Snyder's Save the Cat! framework.
 Use the reference guides for story decisions and the Fountain preview for
 feedback on the actual script.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `fountain` to the
+extensionless `#!/usr/bin/env jsh` script `scripts/fountain`. It bundles the
+MIT-licensed [fountain-js 1.2.4 parser](assets/vendor/fountain-js/README.md), so
+no network or package download is needed at runtime.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>   # or: pnpm add -g <this skill's folder>
+which fountain
+```
+
+Review's Fountain preview runs `fountain render` from the panel's `cgi-bin/`,
+with the panel owner's `PATH`, so install `fountain` as the user who owns the
+Review panel. Install the `review` package the same way (see the review skill).
+
 ## Preview and review a Fountain screenplay
 
-Keep the screenplay in a `.fountain` source file. The bundled `fountain` command
-renders title pages, scene headings, action, dialogue, parentheticals, dual
-dialogue, transitions, emphasis, and page breaks. It includes the MIT-licensed
-[fountain-js 1.2.4 parser](assets/vendor/fountain-js/README.md); no network or
-package installation is needed at runtime. On SLICC 7, `cd /opt/user && pnpm add
-<this skill's folder>` puts `fountain` on PATH; `package.json` maps it to
-`scripts/fountain.jsh`. Review's Fountain preview runs `fountain render`, so
-install it before reviewing a screenplay.
+Keep the screenplay in a `.fountain` source file. `fountain` renders title
+pages, scene headings, action, dialogue, parentheticals, dual dialogue,
+transitions, emphasis, and page breaks.
 
 ```sh
 fountain render /home/drafts/draft.fountain --out /home/drafts/draft.html
@@ -58,7 +67,9 @@ the queue and opens its rendered screenplay in its iframe. A message sent before
 the panel is open is applied when it loads. Review reads files only under
 `/home`, so keep the source there. If `review send` fails (for example, the
 panel is not installed), `fountain review` exits nonzero with its error; run
-the command above and retry.
+the command above and retry. If the panel is installed but closed, the source
+is queued and `fountain review` says so on stderr; `panel open sprinkle:review`
+shows it.
 
 In the preview, click a scene, action paragraph, or dialogue block, or select a
 passage. Type a comment and choose **Save comment**. Comments remain drafts when
