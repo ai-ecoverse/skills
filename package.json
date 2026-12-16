@@ -12,7 +12,7 @@
     "check:jsh-parse": "node tools/check-jsh-parse.mjs",
     "prepare": "slicc-install-hooks",
     "test:unit": "mcr -c node_modules/@ai-ecoverse/slicc-shared-web/mcr.config.mjs node --test \"test/unit/**/*.test.mjs\"",
-    "lint": "npm run check:jsh-parse && npm run lint:jsh && git ls-files | bash tools/expect-verdict.sh check-tessl-layout node tools/check-tessl-layout.mjs && git ls-files -s | bash tools/expect-verdict.sh check-skill-packages node tools/check-skill-packages.mjs && git ls-files | bash tools/expect-verdict.sh check-skill-frontmatter node tools/check-skill-frontmatter.mjs && bash tools/biome.sh ci test .releaserc.json renovate.json",
+    "lint": "npm run check:jsh-parse && npm run lint:jsh && git ls-files | bash tools/expect-verdict.sh check-tessl-layout node tools/check-tessl-layout.mjs && git ls-files -s | bash tools/expect-verdict.sh check-skill-packages node tools/check-skill-packages.mjs && git ls-files | bash tools/expect-verdict.sh check-skill-frontmatter node tools/check-skill-frontmatter.mjs && bash tools/biome.sh ci test .releaserc.json renovate.json && bash tools/expect-verdict.sh biome-changed node tools/biome-changed.mjs",
     "release": "semantic-release"
   },
   "devDependencies": {
