@@ -71,10 +71,12 @@ the command above and retry. If the panel is installed but closed, the source
 is queued and `fountain review` says so on stderr; `panel open sprinkle:review`
 shows it.
 
-In the preview, click a scene, action paragraph, or dialogue block, or select a
-passage. Type a comment and choose **Save comment**. Comments remain drafts when
-the user switches assets or reloads. **Send to agent** explicitly dispatches the
-collected feedback with the source path, quote, scene, and token anchor.
+In the preview, choose **Annotate**, then click a scene, action paragraph, or
+dialogue block, or select a passage. Type a comment and choose **Save**. The
+page's **Send to agent** moves the saved comments into the panel as drafts,
+which remain when the user switches assets or reloads. The panel's **Send to
+agent** explicitly dispatches the drafts with the source path, quote, scene,
+and token anchor.
 
 When handling a `submit-revisions` event, edit the `.fountain` source, matching
 the quoted text and scene against the current file before changing it. Treat

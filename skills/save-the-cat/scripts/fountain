@@ -7,7 +7,6 @@ const { renderFountain } = require('../assets/render-fountain.js');
 const { positional, flags } = process.argv.parseFlags();
 const command = positional[0];
 
-// true or false from `panel list --json`, or null when the panel state is unknown.
 async function reviewPanelOpen() {
   try {
     const r = await exec.spawn(['panel', 'list', '--json']);
@@ -56,8 +55,6 @@ try {
         cli.die('Install and open the Review panel (review install && panel open sprinkle:review), then retry. ' + detail);
       }
     }
-    // The panel applies queued messages when it next loads, so a closed panel
-    // loses nothing; say so instead of claiming the script is on screen.
     const shown = await reviewPanelOpen();
     if (flags.json) cli.out({ id, path: file, title: result.title, panelOpen: shown });
     else {

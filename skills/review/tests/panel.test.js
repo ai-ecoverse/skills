@@ -218,6 +218,21 @@ test('render job runs fixed argv: fountain on a /home path, curl on an http(s) U
   is(t.spawned.length, 2, 'refused requests ran nothing');
 });
 
+test('annotations job serves the installed mcpcat editor, and says how to install it when missing', async () => {
+  const t = setup();
+  ok(fs.existsSync(path.join(t.dir, 'cgi-bin/annotations')), 'install writes the job');
+  const r = await t.call('annotations', 'GET');
+  is(r.status, 200);
+  is(r.text, fs.readFileSync(path.join(root, 'overlay/annotations.js'), 'utf8'));
+  ok(/^\/\/ GENERATED[^\n]*@ai-ecoverse\/mcpcat@\d+\.\d+\.\d+[^\n]*\nfunction annotationEditor\(channel, send\) \{/.test(r.text));
+  ok(!/<\/script/i.test(r.text), 'the editor embeds in a srcdoc script');
+  is((await t.call('annotations', 'POST', {})).status, 405);
+  fs.rmSync(path.join(t.dir, 'overlay/annotations.js'));
+  const gone = await t.call('annotations', 'GET');
+  is(gone.status, 404);
+  ok(JSON.parse(gone.text).error.includes('review install'));
+});
+
 test('file job serves images and fonts under /home, nothing else', async () => {
   const t = setup();
   const home = tmp();

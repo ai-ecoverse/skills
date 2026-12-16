@@ -204,7 +204,12 @@ async function run(args, delivery = 0, env = {}, panels = null) {
       'require',
       'process',
       program
-    )(req, { argv, cwd: () => '/home/writer', env, stderr: { write: (v) => stderr.push(String(v)) } });
+    )(req, {
+      argv,
+      cwd: () => '/home/writer',
+      env,
+      stderr: { write: (v) => stderr.push(String(v)) },
+    });
   } catch (err) {
     if (err?.name === 'NodeExitError' && err.code === 0)
       return { messages, spawned, output, stderr, written };

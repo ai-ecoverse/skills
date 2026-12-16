@@ -483,75 +483,10 @@
     #annotations-list.open { max-height:min(230px,30vh); }
     .annotation-jump { color:var(--link); text-align:left; font:inherit; border:0; width:100%; cursor:pointer; }
     .annotation-state { font-size:11px; color:var(--fg-muted); }
-    #annotation-popup { max-width:calc(100vw - 24px); max-height:calc(100vh - 24px); overflow:auto; }
-    #annotation-popup:focus-within { border-color:var(--s2-accent); }
-    #annotation-note { min-height:72px; }
     #panel-error { position:fixed; left:8px; right:8px; bottom:8px; z-index:50; padding:8px 12px; border:1px solid var(--s2-negative); border-radius:6px; background:var(--s2-bg-layer-2); color:var(--s2-content-default); overflow-wrap:anywhere; }
     #panel-error[hidden] { display:none; }
     .preview-error { align-self:center; padding:24px; overflow-wrap:anywhere; }
     #doc-filename:focus-visible { outline:2px solid var(--link); outline-offset:4px; }
-
-    /* ── Annotation popup ── */
-    #annotation-popup {
-      position: fixed;
-      z-index: 1000;
-      background: var(--s2-bg-elevated);
-      border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
-      border-radius: var(--s2-radius-l, 10px);
-      box-shadow: var(--s2-shadow-elevated);
-      padding: 10px;
-      width: 260px;
-      display: none;
-      flex-direction: column;
-      gap: 7px;
-      transition: opacity 0.15s;
-    }
-    #annotation-popup.visible {
-      display: flex;
-    }
-    #annotation-popup-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--fg-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    #annotation-selected-text {
-      font-size: 11px;
-      color: var(--fg);
-      background: color-mix(in srgb, var(--s2-accent) 8%, transparent);
-      border-radius: 5px;
-      padding: 5px 7px;
-      max-height: 48px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      display: -webkit-box;
-      -webkit-line-clamp: 3;
-      -webkit-box-orient: vertical;
-    }
-    #annotation-note {
-      background: var(--s2-bg-base);
-      border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
-      border-radius: var(--s2-radius-default, 8px);
-      color: var(--fg);
-      font-family: inherit;
-      font-size: 12px;
-      padding: 6px 8px;
-      resize: none;
-      height: 56px;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-    #annotation-note:focus {
-      border-color: var(--s2-accent);
-    }
-    #annotation-note::placeholder {
-      color: color-mix(in srgb, var(--fg) 35%, transparent);
-    }
-    .popup-actions {
-      display: flex;
-      gap: 6px;
-    }
 
     /* ── Annotations list ── */
     #annotations-section {
@@ -755,11 +690,10 @@
     </div>
 
     <div class="preview-tools">
-      <button class="sprinkle-btn sprinkle-btn--secondary" id="annotate-btn" aria-pressed="true">Annotate</button>
       <button class="sprinkle-btn sprinkle-btn--ghost" id="reload-preview-btn">Reload</button>
-      <button class="sprinkle-btn sprinkle-btn--ghost" id="snapshot-btn" hidden title="Comment on a snapshot in the panel instead">Snapshot</button>
+      <button class="sprinkle-btn sprinkle-btn--ghost" id="snapshot-btn" hidden title="Show a static snapshot instead of the live page">Snapshot</button>
       <a class="item-link" id="preview-source-link" target="_blank" rel="noopener noreferrer" hidden>Open source ↗</a>
-      <p id="preview-help">Click an element or select text to leave a comment.</p>
+      <p id="preview-help">Choose Annotate at the bottom of the preview, then click a block or select text.</p>
     </div>
     <div id="doc-scroll">
       <div id="doc-content"></div>
@@ -783,21 +717,6 @@
         Send to agent
       </button>
     </div>
-  </div>
-</div>
-
-<!-- ── Annotation popup ── -->
-<div id="annotation-popup" role="dialog" aria-modal="false" aria-labelledby="annotation-popup-label">
-  <div id="annotation-popup-label">Comment on selection</div>
-  <div id="annotation-selected-text"></div>
-  <textarea id="annotation-note" aria-label="Comment on selection" placeholder="What should change here?"></textarea>
-  <div class="popup-actions">
-    <button class="sprinkle-btn sprinkle-btn--primary" id="popup-save-btn" style="flex:1">
-      <i data-lucide="check" class="sprinkle-icon"></i> Save comment
-    </button>
-    <button class="sprinkle-btn sprinkle-btn--secondary" id="popup-cancel-btn">
-      Cancel
-    </button>
   </div>
 </div>
 
@@ -1478,7 +1397,8 @@ async function previewCommand(payload) {
 }
 let previewEpoch = 0;
 let previewFrame = null;
-let annotateActive = true;
+let previewChannel = null;
+const previewDrafts = new Map();
 let liveFrame = null;
 let snapshotMode = false;
 function liveFrames() {
@@ -1503,10 +1423,19 @@ function moveLiveFrame() {
   if (rect.width < 120 || rect.height < 80) return;
   liveFrames()?.move(live.id, rect).catch(() => {});
 }
+function previewAnchor(r) {
+  if (!r || typeof r !== 'object' || typeof r.selector !== 'string' || !r.selector) return null;
+  const out = {};
+  for (const key of ['selector', 'quote', 'elementText', 'tag', 'prefix', 'suffix', 'kind', 'scene', 'token']) out[key] = String(r[key] ?? '').slice(0, 20000);
+  if (out.kind !== 'text') out.kind = 'element';
+  return out;
+}
 function liveComment(a) {
   const target = a.target && typeof a.target === 'object' ? a.target : {};
   const text = String(a.text || target.text || target.name || a.title || a.url || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const note = String(a.comment || '').trim() || (Array.isArray(a.controls) && a.controls.length ? a.controls.map(c => (c.label || c.reference || 'control') + ': ' + (c.previous ?? '') + ' → ' + (c.value ?? '')).join('; ') : '');
+  const review = previewAnchor(a.review);
+  if (review) return { id: 'page:' + a.id, text: review.quote || text || '(page)', note: note || '(no comment)', anchor: review };
   return { id: 'page:' + a.id, text: text || '(page)', note: note || '(no comment)',
     anchor: { kind: a.kind, selector: String(target.selector || ''), quote: text, elementText: String(target.text || ''), tag: String(target.tag || ''), url: String(a.url || ''), rect: target.rect || null, source: 'page' } };
 }
@@ -1554,7 +1483,7 @@ function bindLiveFrames(api) {
     if (!liveFrame || frame !== liveFrame.id) return;
     liveFrame.observer?.disconnect();
     liveFrame = null;
-    syncAnnotate();
+    syncPreviewTools();
     const content = document.getElementById('doc-content');
     content.innerHTML = '<div class="preview-error"><strong>The live page closed</strong><p>Choose Reload to open it again.</p></div>';
   });
@@ -1562,10 +1491,6 @@ function bindLiveFrames(api) {
 }
 const liveApi = liveFrames();
 if (liveApi) bindLiveFrames(liveApi);
-let pendingSelection = null;
-let previewReturnFocus = null;
-const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,figcaption,img,button,a,section,article,div';
-const textOf = el => (el?.textContent || el?.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
 function documentKey(item) { return item.path ? 'path:' + item.path : 'url:' + (item.previewUrl || item.liveUrl || ''); }
 function currentDocument() {
   const key = documentKey(state.docItem || {path:state.docPath});
@@ -1580,10 +1505,11 @@ function openDocument(path, title, id) {
 async function openPreview(item, focusTitle = true, snapshot = false) {
   const epoch = ++previewEpoch;
   snapshotMode = snapshot;
-  hidePopup();
   previewFrame = null;
+  previewChannel = null;
+  previewDrafts.clear();
   closeLiveFrame();
-  syncAnnotate();
+  syncPreviewTools();
   const legacyPath = state.docPath;
   state.docItem = {...item};
   // A newly-viewed card invalidates any tab opened via "Open source" for the PREVIOUS card:
@@ -1628,7 +1554,7 @@ async function openPreview(item, focusTitle = true, snapshot = false) {
         if (!snapshot && await openLiveFrame(url, epoch)) {
           if (epoch !== previewEpoch) return;
           doc.format = 'live';
-          syncAnnotate(); saveState();
+          syncPreviewTools(); saveState();
           return;
         }
         if (epoch !== previewEpoch) return;
@@ -1648,21 +1574,19 @@ async function openPreview(item, focusTitle = true, snapshot = false) {
       format = /\.(md|markdown)([?#]|$)/i.test(base || '') ? 'markdown' : 'html';
       if (format === 'markdown') raw = '<!doctype html><html><body><main class="review-markdown">' + mdToHtml(raw) + '</main></body></html>';
     }
-    const html = await preparePreview(raw, base, format);
+    const channel = 'review-' + crypto.randomUUID();
+    let script = '';
+    try { script = previewScript(channel, await annotationEditorSource()); }
+    catch (error) { if (epoch === previewEpoch) document.getElementById('preview-status').textContent = error.message; }
+    const html = await preparePreview(raw, base, format, script);
     if (epoch !== previewEpoch) return;
     doc.format = format;
     const iframe = document.createElement('iframe');
     iframe.id = 'asset-frame'; iframe.title = 'Review asset: ' + state.docTitle;
-    // Parent-side listeners annotate this inert document. Asset code never runs.
-    iframe.setAttribute('sandbox', 'allow-same-origin');
+    iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.referrerPolicy = 'no-referrer';
-    iframe.addEventListener('load', () => {
-      if (epoch !== previewEpoch || !iframe.contentDocument?.body) return;
-      previewFrame = iframe;
-      bindPreview(iframe.contentDocument);
-      paintAnnotations(); syncAnnotate();
-    });
     iframe.srcdoc = html;
+    previewFrame = iframe; previewChannel = channel;
     content.replaceChildren(iframe);
     saveState();
   } catch (error) {
@@ -1671,7 +1595,7 @@ async function openPreview(item, focusTitle = true, snapshot = false) {
     content.querySelector('p').textContent = error.message || String(error);
   }
 }
-async function preparePreview(raw, base, format) {
+async function preparePreview(raw, base, format, script = '') {
   const doc = new DOMParser().parseFromString(raw, 'text/html');
   doc.querySelectorAll('script,iframe,object,embed,base,meta,form input[type=submit]').forEach(n => n.remove());
   for (const el of doc.querySelectorAll('*')) {
@@ -1717,11 +1641,13 @@ async function preparePreview(raw, base, format) {
   for (const style of doc.querySelectorAll('style')) style.textContent = await cssUrls(style.textContent, base);
   for (const el of doc.querySelectorAll('[style]')) el.setAttribute('style', await cssUrls(el.getAttribute('style'), base));
   if (remote) { const b = doc.createElement('base'); b.href = base; doc.head.prepend(b); }
+  const nonce = crypto.randomUUID().replace(/-/g, '');
   const csp = doc.createElement('meta'); csp.httpEquiv = 'Content-Security-Policy';
-  csp.content = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https: http:; img-src data: blob: https: http:; font-src data: https: http:; base-uri https: http:; form-action 'none'";
+  csp.content = "default-src 'none'; script-src " + (script ? "'nonce-" + nonce + "'" : "'none'") + "; style-src 'unsafe-inline' https: http:; img-src data: blob: https: http:; font-src data: https: http:; base-uri https: http:; form-action 'none'";
   doc.head.prepend(csp);
   const style = doc.createElement('style');
   style.id = 'review-theme';
+  style.textContent = themeCss();
   doc.head.append(style);
   doc.documentElement.dataset.reviewFormat = format;
   // AEM Edge Delivery hides <body> until scripts.js adds `.appear` (FOUC guard).
@@ -1729,11 +1655,15 @@ async function preparePreview(raw, base, format) {
   doc.body.classList.add('appear');
   // Avoid a foreign page's tabindex taking the reviewer out of the preview.
   doc.body.setAttribute('tabindex','0');
+  if (script) {
+    const tag = doc.createElement('script');
+    tag.setAttribute('nonce', nonce);
+    tag.textContent = script;
+    doc.body.append(tag);
+  }
   return '<!doctype html>' + doc.documentElement.outerHTML;
 }
-function themePreview() {
-  const doc = previewFrame?.contentDocument;
-  if (!doc) return;
+function themeCss() {
   const css = getComputedStyle(document.documentElement);
   const fg = css.getPropertyValue('--fg').trim() || '#242424';
   const bg = css.getPropertyValue('--s2-bg-base').trim() || '#fff';
@@ -1741,133 +1671,179 @@ function themePreview() {
   const line = css.getPropertyValue('--line').trim() || '#777';
   const accent = css.getPropertyValue('--link').trim() || '#2563eb';
   const mode = document.documentElement.classList.contains('theme-light') ? 'light' : 'dark';
-  doc.getElementById('review-theme').textContent = `:root{color-scheme:${mode};--review-fg:${fg};--review-bg:${bg};--review-paper:${paper};--review-line:${line}}body{margin:0;color:var(--review-fg);background:var(--review-bg)}.review-markdown{font:15px/1.65 system-ui,sans-serif;max-width:760px;padding:clamp(18px,5vw,36px);margin:auto;overflow-wrap:anywhere}.review-markdown h1{font-size:1.65em;line-height:1.2}.review-markdown h2{font-size:1.3em}.review-markdown pre{overflow:auto;padding:12px;background:var(--review-paper)}.review-markdown a{color:${accent}}.review-markdown blockquote{margin-left:0;padding-left:16px;border-left:3px solid ${accent}}img{max-width:100%}html [data-rv-hover],html [data-rv-selected]{outline:2px solid ${accent}!important;outline-offset:3px!important}html [data-rv-notes]{box-shadow:inset 3px 0 0 ${accent}!important}html [data-rv-selected]{background-color:color-mix(in srgb,${accent} 12%,transparent)!important}html[data-rv-annotate=true] body{cursor:crosshair}::selection{background:color-mix(in srgb,${accent} 30%,transparent)}:focus-visible{outline:2px solid ${accent};outline-offset:3px}`;
+  return `:root{color-scheme:${mode};--review-fg:${fg};--review-bg:${bg};--review-paper:${paper};--review-line:${line}}body{margin:0;color:var(--review-fg);background:var(--review-bg)}.review-markdown{font:15px/1.65 system-ui,sans-serif;max-width:760px;padding:clamp(18px,5vw,36px);margin:auto;overflow-wrap:anywhere}.review-markdown h1{font-size:1.65em;line-height:1.2}.review-markdown h2{font-size:1.3em}.review-markdown pre{overflow:auto;padding:12px;background:var(--review-paper)}.review-markdown a{color:${accent}}.review-markdown blockquote{margin-left:0;padding-left:16px;border-left:3px solid ${accent}}img{max-width:100%}html [data-rv-hover],html [data-rv-selected]{outline:2px solid ${accent}!important;outline-offset:3px!important}html [data-rv-notes]{box-shadow:inset 3px 0 0 ${accent}!important}html [data-rv-selected]{background-color:color-mix(in srgb,${accent} 12%,transparent)!important}html[data-rv-annotate=true] body{cursor:crosshair}::selection{background:color-mix(in srgb,${accent} 30%,transparent)}:focus-visible{outline:2px solid ${accent};outline-offset:3px}`;
 }
+function previewPost(type, data = {}) {
+  if (!previewFrame || !previewChannel) return;
+  try { previewFrame.contentWindow?.postMessage({ ...data, channel: previewChannel, type }, '*'); } catch (_) {}
+}
+function themePreview() { previewPost('theme', { css: themeCss() }); }
 new MutationObserver(themePreview).observe(document.documentElement,{attributes:true,attributeFilter:['class','style']});
-function selectorFor(el) {
-  if (el.id && el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
-  const parts = [];
-  while (el && el.tagName !== 'BODY') {
-    const siblings = [...el.parentElement.children].filter(n => n.tagName === el.tagName);
-    parts.unshift(el.localName + ':nth-of-type(' + (siblings.indexOf(el) + 1) + ')');
-    el = el.parentElement;
+function previewAnnotator(channel, annotationEditor) {
+  const BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,figcaption,img,button,a,section,article,div';
+  const textOf = el => (el?.textContent || el?.getAttribute?.('alt') || '').replace(/\s+/g, ' ').trim();
+  function selectorFor(el) {
+    if (el.id && el.ownerDocument.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+    const parts = [];
+    while (el && el.tagName !== 'BODY') {
+      const siblings = [...el.parentElement.children].filter(n => n.tagName === el.tagName);
+      parts.unshift(el.localName + ':nth-of-type(' + (siblings.indexOf(el) + 1) + ')');
+      el = el.parentElement;
+    }
+    return parts.length ? 'body > ' + parts.join(' > ') : 'body';
   }
-  return parts.length ? 'body > ' + parts.join(' > ') : 'body';
-}
-function anchorFor(el, text, range) {
-  const scope = textOf(el);
-  let start = scope.indexOf(text);
-  if (range) {
-    const before = range.cloneRange();
-    before.selectNodeContents(el);
-    before.setEnd(range.startContainer, range.startOffset);
-    // Include leading selected whitespace before normalizing the prefix so a
-    // range that starts inside a whitespace run still points to the exact quote.
-    const leading = range.toString().match(/^\s*/)[0];
-    start = (before.toString() + leading).replace(/\s+/g, ' ').trimStart().length;
+  function anchorFor(el, text, range) {
+    const scope = textOf(el);
+    let start = scope.indexOf(text);
+    if (range) {
+      const before = range.cloneRange();
+      before.selectNodeContents(el);
+      before.setEnd(range.startContainer, range.startOffset);
+      const leading = range.toString().match(/^\s*/)[0];
+      start = (before.toString() + leading).replace(/\s+/g, ' ').trimStart().length;
+    }
+    return {selector:selectorFor(el), quote:text, elementText:scope, tag:el.localName,
+      prefix:start > 0 ? scope.slice(Math.max(0,start-40),start) : '', suffix:start >= 0 ? scope.slice(start+text.length,start+text.length+40) : '',
+      kind:range ? 'text' : 'element', scene:el.closest('[data-scene]')?.dataset.scene || '',
+      token:el.closest('[data-fountain-token]')?.dataset.fountainToken || ''};
   }
-  return {selector:selectorFor(el), quote:text, elementText:scope, tag:el.localName,
-    prefix:start > 0 ? scope.slice(Math.max(0,start-40),start) : '', suffix:start >= 0 ? scope.slice(start+text.length,start+text.length+40) : '',
-    kind:range ? 'text' : 'element', scene:el.closest('[data-scene]')?.dataset.scene || '',
-    token:el.closest('[data-fountain-token]')?.dataset.fountainToken || ''};
-}
-function selectForComment(el, text, range = null) {
-  if (!el || !text) return;
-  pendingSelection = {text, anchor:anchorFor(el,text,range)};
-  previewReturnFocus = el;
-  const doc = previewFrame.contentDocument;
-  doc.querySelectorAll('[data-rv-hover]').forEach(n=>n.removeAttribute('data-rv-hover'));
-  doc.querySelectorAll('[data-rv-selected]').forEach(n=>n.removeAttribute('data-rv-selected'));
-  el.setAttribute('data-rv-selected','');
-  showPopup(text);
-}
-function bindPreview(doc) {
-  themePreview();
-  const target = el => el?.closest(BLOCKS);
-  doc.addEventListener('mouseover', e => {
-    doc.querySelectorAll('[data-rv-hover]').forEach(n=>n.removeAttribute('data-rv-hover'));
-    if (annotateActive && !pendingSelection) target(e.target)?.setAttribute('data-rv-hover','');
-  });
-  doc.addEventListener('mouseout', e=>target(e.target)?.removeAttribute('data-rv-hover'));
-  doc.addEventListener('mouseup', () => {
-    if (!annotateActive || pendingSelection) return;
-    const selection = doc.getSelection();
-    if (!selection || selection.isCollapsed || !selection.toString().trim()) return;
+  function findAnchor(anchor) {
+    if (!anchor) return null;
+    let el; try { el = document.querySelector(anchor.selector); } catch (_) {}
+    const matchesAnchor = node => node && textOf(node) === anchor.elementText &&
+      (!anchor.scene || node.closest('[data-scene]')?.dataset.scene === anchor.scene);
+    if (matchesAnchor(el)) return el;
+    const matches = [...document.querySelectorAll(BLOCKS)].filter(matchesAnchor);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  const post = (type, data = {}) => parent.postMessage({ ...data, channel, type }, '*');
+  const fromEditor = e => e.composedPath().some(n => n.localName === 'mcpcat-annotations');
+  const blockOf = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest(BLOCKS) || null;
+  const clear = name => document.querySelectorAll('[' + name + ']').forEach(n => n.removeAttribute(name));
+  let active = false;
+  let pick = null;
+  function request(el, enter) {
+    pick = { kind: 'element', anchor: anchorFor(el, textOf(el), null) };
+    el.dispatchEvent(new CustomEvent(channel + ':request', { detail: JSON.stringify({ kind: 'element', enter }) }));
+  }
+  function send(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.type === 'mode') {
+      active = payload.active === true;
+      document.documentElement.setAttribute('data-rv-annotate', String(active));
+      if (!active) clear('data-rv-hover');
+    }
+    if (payload.type === 'annotation' && payload.annotation && typeof payload.annotation === 'object') {
+      const a = payload.annotation;
+      if (pick && pick.kind === a.kind) a.review = pick.anchor;
+      else {
+        let el = null; try { el = document.querySelector(a.target?.selector || ''); } catch (_) {}
+        if (el) a.review = { ...anchorFor(el, a.kind === 'text' ? String(a.text || '').replace(/\s+/g, ' ').trim() : textOf(el), null), kind: a.kind };
+      }
+      pick = null;
+    }
+    post('editor', { payload });
+  }
+  document.body.setAttribute('oai-annotation-container-text', '');
+  addEventListener('mouseup', e => {
+    if (!active || fromEditor(e)) return;
+    const selection = getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount || !selection.toString().trim()) return;
     const range = selection.getRangeAt(0);
-    const container = range.commonAncestorContainer;
-    const element = container.nodeType === 1 ? container : container.parentElement;
-    selectForComment(element, range.toString().replace(/\s+/g, ' ').trim(), range);
-  });
-  doc.addEventListener('click', e => {
-    // Preview links and controls select content; they never navigate away from saved comments.
+    const node = range.commonAncestorContainer;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (el) pick = { kind: 'text', anchor: anchorFor(el, range.toString().replace(/\s+/g, ' ').trim(), range) };
+  }, true);
+  addEventListener('click', e => {
+    if (fromEditor(e)) return;
     e.preventDefault();
-    if (!annotateActive || pendingSelection) return;
-    const sel = doc.getSelection();
-    if (sel && !sel.isCollapsed && sel.toString().trim()) {
-      const range = sel.getRangeAt(0);
-      const el = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
-      selectForComment(el,range.toString().replace(/\s+/g,' ').trim(),range);
-    } else { const el = target(e.target); selectForComment(el,textOf(el)); }
-  },true);
-  doc.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { hidePopup(); return; }
-    if (e.key === 'Enter' && annotateActive && target(e.target)) { e.preventDefault(); selectForComment(target(e.target),textOf(target(e.target))); }
+    if (!active) return;
+    const selection = getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+    const el = blockOf(e.target);
+    if (el && textOf(el)) request(el, false);
+  }, true);
+  addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || fromEditor(e)) return;
+    const el = e.target?.closest?.('[data-rv-block]');
+    if (!el) return;
+    e.preventDefault();
+    request(el, true);
+  }, true);
+  addEventListener('pointermove', e => {
+    clear('data-rv-hover');
+    if (active && !fromEditor(e)) blockOf(e.target)?.setAttribute('data-rv-hover', '');
+  }, true);
+  addEventListener('message', e => {
+    const m = e.data;
+    if (e.source !== parent || !m || m.channel !== channel) return;
+    if (m.type === 'theme' && typeof m.css === 'string') {
+      const style = document.getElementById('review-theme');
+      if (style) style.textContent = m.css;
+    } else if (m.type === 'paint' && Array.isArray(m.anchors)) {
+      clear('data-rv-notes');
+      for (const anchor of m.anchors) findAnchor(anchor)?.setAttribute('data-rv-notes', '');
+    } else if (m.type === 'jump') {
+      clear('data-rv-selected');
+      const el = findAnchor(m.anchor);
+      if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); el.setAttribute('data-rv-selected', ''); }
+      post('jumped', { found: !!el });
+    }
   });
-  // Native keyboard navigation exposes blocks without a separate annotation mode.
-  doc.querySelectorAll('h1,h2,h3,h4,p,li,blockquote,pre,td,th,img').forEach(el => {
-    if (textOf(el)) { el.tabIndex = 0; el.setAttribute('aria-keyshortcuts', 'Enter'); el.title = 'Press Enter to comment'; }
+  document.querySelectorAll('h1,h2,h3,h4,p,li,blockquote,pre,td,th,img').forEach(el => {
+    if (textOf(el)) { el.tabIndex = 0; el.setAttribute('data-rv-block', ''); el.setAttribute('aria-keyshortcuts', 'Enter'); el.title = 'Press Enter to comment'; }
   });
+  annotationEditor(channel, send);
+  post('ready');
 }
-function syncAnnotate() {
+function previewScript(channel, editor) {
+  const source = '(' + previewAnnotator.toString() + ')(' + JSON.stringify(channel) + ', ' + String(editor).replace(/^\s*\/\/[^\n]*\n/, '') + ');';
+  return source.replace(/<(\/script|!--)/gi, '<\\$1');
+}
+let editorSource = null;
+async function annotationEditorSource() {
+  if (editorSource) return editorSource;
+  const res = await fetch('cgi-bin/annotations', { cache: 'no-store' });
+  const text = res.ok ? await res.text() : '';
+  if (!/function annotationEditor\(/.test(text)) throw Error('The annotation editor is missing. Run review install, then Reload.');
+  editorSource = text;
+  return text;
+}
+function previewEditor(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const ids = Array.isArray(payload.ids) ? payload.ids.filter(id => typeof id === 'string') : [];
+  if (payload.type === 'annotation') {
+    const a = payload.annotation;
+    if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id || a.id.length > 64) return;
+    previewDrafts.delete(a.id);
+    previewDrafts.set(a.id, a);
+    if (previewDrafts.size > 200) previewDrafts.delete(previewDrafts.keys().next().value);
+  } else if (payload.type === 'discard') {
+    ids.forEach(id => previewDrafts.delete(id));
+  } else if (payload.type === 'submit') {
+    const batch = ids.map(id => previewDrafts.get(id)).filter(Boolean);
+    ids.forEach(id => previewDrafts.delete(id));
+    if (!addLiveAnnotations(batch)) return;
+    saveState(); paintAnnotations(); renderAnnotationsList(); updateSubmitBtn(); toggleAnnotationsPanel(true);
+  }
+}
+addEventListener('message', e => {
+  const m = e.data;
+  if (!previewFrame || e.source !== previewFrame.contentWindow || !m || typeof m !== 'object' || m.channel !== previewChannel) return;
+  if (m.type === 'ready') { themePreview(); paintAnnotations(); }
+  else if (m.type === 'editor') previewEditor(m.payload);
+  else if (m.type === 'jumped' && !m.found) document.getElementById('preview-status').textContent = 'This passage has changed. The original quote is preserved in the comment.';
+});
+function syncPreviewTools() {
   const live = !!liveFrame;
-  document.getElementById('annotate-btn').hidden = live;
   document.getElementById('snapshot-btn').hidden = !live;
-  document.getElementById('annotate-btn').setAttribute('aria-pressed',String(annotateActive));
-  previewFrame?.contentDocument?.documentElement.setAttribute('data-rv-annotate',String(annotateActive));
-  document.getElementById('preview-help').textContent = live ? 'Live page. Use Annotate on the page; what you send from it shows up here as comments. Snapshot comments in the panel instead.' : annotateActive ? 'Click an element or select text. Tab + Enter works too.' : 'Reading mode. Turn on Annotate to leave comments.';
-}
-function findAnchor(ann) {
-  const doc = previewFrame?.contentDocument;
-  if (!doc || !ann.anchor) return null;
-  let el; try { el = doc.querySelector(ann.anchor.selector); } catch (_) {}
-  const matchesAnchor = node => node && textOf(node) === ann.anchor.elementText &&
-    (!ann.anchor.scene || node.closest('[data-scene]')?.dataset.scene === ann.anchor.scene);
-  if (matchesAnchor(el)) return el;
-  const matches = [...doc.querySelectorAll(BLOCKS)].filter(matchesAnchor);
-  // Don't silently attach feedback to a different repeated passage after an edit.
-  return matches.length === 1 ? matches[0] : null;
+  document.getElementById('preview-help').textContent = live
+    ? 'Live page. Choose Annotate on the page, comment, then send from the page: your comments show up here. Snapshot shows a static copy.'
+    : 'Choose Annotate at the bottom of the preview, then click a block or select text. What you send from the preview shows up here as comments.';
 }
 function paintAnnotations() {
-  const doc = previewFrame?.contentDocument;
-  if (!doc) return;
-  doc.querySelectorAll('[data-rv-notes]').forEach(n=>n.removeAttribute('data-rv-notes'));
-  annotations().forEach(ann=>{const el=findAnchor(ann);if(el&&!ann.applied)el.setAttribute('data-rv-notes','');});
+  previewPost('paint', { anchors: annotations().filter(a => !a.applied && a.anchor && a.anchor.source !== 'page').map(a => a.anchor) });
 }
-function showPopup(text) {
-  const popup = document.getElementById('annotation-popup');
-  document.getElementById('annotation-selected-text').textContent = text;
-  document.getElementById('annotation-note').value = '';
-  popup.classList.add('visible');
-  popup.style.left = '12px'; popup.style.right = '12px'; popup.style.bottom = '12px'; popup.style.top = 'auto'; popup.style.width = 'auto';
-  document.getElementById('annotation-note').focus();
-}
-function hidePopup() {
-  document.getElementById('annotation-popup').classList.remove('visible');
-  pendingSelection = null;
-  previewFrame?.contentDocument?.querySelectorAll('[data-rv-selected]').forEach(n=>n.removeAttribute('data-rv-selected'));
-}
-function cancelComment() { const target=previewReturnFocus;hidePopup();target?.focus(); }
-document.getElementById('popup-cancel-btn').addEventListener('click',cancelComment);
-document.getElementById('annotation-popup').addEventListener('keydown',e=>{
-  if(e.key==='Escape'){e.preventDefault();cancelComment();}
-  if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();document.getElementById('popup-save-btn').click();}
-});
-document.getElementById('popup-save-btn').addEventListener('click',()=>{
-  const note=document.getElementById('annotation-note').value.trim();
-  if(!note||!pendingSelection)return;
-  annotations().push({id:crypto.randomUUID(),text:pendingSelection.text,note,anchor:pendingSelection.anchor});
-  saveState();cancelComment();paintAnnotations();renderAnnotationsList();updateSubmitBtn();toggleAnnotationsPanel(true);
-});
 function renderAnnotationsList() {
   const list=document.getElementById('annotations-list'),badge=document.getElementById('ann-count-badge');
   const notes=annotations(); badge.textContent=notes.length;badge.className='badge'+(notes.length?'':' zero');list.replaceChildren();
@@ -1875,7 +1851,7 @@ function renderAnnotationsList() {
     const row=document.createElement('div');row.className='annotation-item';
     const body=document.createElement('div');body.className='annotation-body';
     const jump=document.createElement('button');jump.className='annotation-selected annotation-jump';jump.textContent=(index+1)+'. '+ann.text;jump.title='Show commented section';
-    jump.addEventListener('click',()=>{if(ann.anchor?.source==='page'){document.getElementById('preview-status').textContent='This comment is on the live page'+(ann.anchor.selector?' ('+ann.anchor.selector+')':'')+'.';return;}const el=findAnchor(ann);if(el){el.scrollIntoView({block:'center'});el.focus();el.setAttribute('data-rv-selected','');}else document.getElementById('preview-status').textContent='This passage has changed. The original quote is preserved in the comment.';});
+    jump.addEventListener('click',()=>{if(ann.anchor?.source==='page'){document.getElementById('preview-status').textContent='This comment is on the live page'+(ann.anchor.selector?' ('+ann.anchor.selector+')':'')+'.';return;}if(!previewFrame){document.getElementById('preview-status').textContent='Open the preview to see this passage.';return;}previewPost('jump',{anchor:ann.anchor});});
     const note=document.createElement('p');note.className='annotation-note-text';note.textContent=ann.note;
     const status=document.createElement('p');status.className='annotation-state';status.textContent=ann.applied?'Applied':ann.batchId?'Sent · awaiting agent':ann.deliveryError||'Draft';
     const remove=document.createElement('button');remove.className='annotation-remove';remove.textContent='×';remove.setAttribute('aria-label','Remove comment '+(index+1));remove.disabled=!!ann.batchId;
@@ -1909,7 +1885,6 @@ function toggleAnnotationsPanel(forceOpen) {
   document.getElementById('ann-chevron').classList.toggle('open',state.annotationsOpen);
   document.getElementById('annotations-toggle').setAttribute('aria-expanded',String(state.annotationsOpen));
 }
-document.getElementById('annotate-btn').addEventListener('click',()=>{annotateActive=!annotateActive;hidePopup();syncAnnotate();});
 document.getElementById('snapshot-btn').addEventListener('click', () => openPreview(state.docItem, false, true));
 document.getElementById('reload-preview-btn').addEventListener('click', () => {
   // Bust the snapshot cache for the current card's URL so re-capture runs fresh.
@@ -2017,7 +1992,6 @@ document.getElementById('speck-btn').addEventListener('click', () => {
 // ── Back button ──
 document.getElementById('back-btn').addEventListener('click', () => {
   previewEpoch++;
-  hidePopup();
   closeLiveFrame();
   renderQueue();
   showView('queue');

@@ -1,0 +1,12 @@
+{
+  "name": "@ai-ecoverse/review-skill-build",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build tooling for the review skill. Copies mcpcat's annotation editor into the shipped overlay/annotations.js. Not published; not required at install time.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@ai-ecoverse/mcpcat": "0.40.0"
+  }
+}

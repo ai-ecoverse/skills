@@ -8,7 +8,7 @@ const ACTIONS = [
   'request-pins', 'remove-pin', 'revisions-result', 'set-review-mode', 'set-speck',
   'clear-pins',
 ];
-const JOBS = ['tab', 'snapshot', 'overlay', 'render', 'file', 'ack'];
+const JOBS = ['tab', 'snapshot', 'overlay', 'render', 'file', 'ack', 'annotations'];
 const ACK = 'inbox.ack';
 const INBOX = 'inbox.jsonl';
 const MAX_MESSAGE = 48 * 1024;
@@ -280,6 +280,15 @@ const jobs = {
     if (!Number.isInteger(n) || n < 0) throw new Refused('seq: expected a non-negative integer');
     if (n > readAck(ctx.fs, ctx.dir)) ctx.fs.writeFileSync(path.join(ctx.dir, ACK), String(n) + '\n', { mode: 0o644 });
     return jsonAnswer({ ack: n });
+  },
+
+  async annotations(ctx, req) {
+    if (req.method !== 'GET') throw new Refused('GET only', 405);
+    let body;
+    try { body = ctx.fs.readFileSync(path.join(ctx.dir, 'overlay', 'annotations.js')); } catch (_) {
+      throw new Refused('the annotation editor is not installed. Run: review install', 404);
+    }
+    return { status: 200, headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' }, body };
   },
 
   async file(ctx, req) {
