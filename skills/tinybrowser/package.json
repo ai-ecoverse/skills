@@ -6,10 +6,16 @@
   "bin": {
     "tinybrowser": "scripts/tinybrowser.jsh"
   },
-  "files": ["scripts", "references", "SKILL.md"],
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
   "dependencies": {
     "@tinybrowser/wasm": "0.0.20"
   },
   "license": "Apache-2.0",
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }
