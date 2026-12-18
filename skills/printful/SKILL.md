@@ -10,8 +10,6 @@ description: >
   a print file", "Bella Canvas 3001", "draft a Printful order". Not Printify,
   not Gelato, not Spreadshirt — those are different vendors.
 allowed-tools: bash
-command: printful
-script: scripts/printful.jsh
 ---
 
 # Printful
@@ -20,6 +18,17 @@ Talk to [Printful's REST API](https://developers.printful.com/docs/) from the
 shell. Skip the Design Maker UI — its file-library drop zone does not accept
 automated uploads (measured 2026-08-25). Auth is a **private token**; API calls
 go from the sandbox, never from a `printful.com` tab (CORS).
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `printful` to the
+`#!/usr/bin/env jsh` script `scripts/printful.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for minting a token from the dashboard tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which printful
+```
 
 ## Quick start
 

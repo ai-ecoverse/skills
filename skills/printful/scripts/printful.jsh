@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // printful.jsh — Printful REST API CLI (api.printful.com).
 //
 // Auth: a store-level private token (Developer Portal, or minted via
@@ -11,8 +12,6 @@ const browser = require('sliccy:browser');
 const exec = require('sliccy:exec');
 const fs = require('fs');
 const c = require('sliccy:color');
-// SLICC 6's fs.fetchToFile, on Node's fs: throws on a non-2xx answer, writes
-// the bytes, returns how many (ai-ecoverse/skills#487).
 async function fetchToFile(url, path) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`fetch ${res.status} ${res.statusText}`);
@@ -466,10 +465,6 @@ async function cmdAuthStatus(flags) {
     console.log(c.dim(`  printful auth login --token <tok>   (create one at ${TOKEN_UI})`));
     return;
   }
-  // Validate non-fatally: api() calls cli.die() on 401/403, which throws
-  // NodeExitError. Rethrowing that here would abort `auth status` — the one
-  // command whose entire job is to REPORT a rejected token. So probe with a
-  // raw fetch and translate the status into `valid` instead.
   let stores = [];
   let valid = true;
   let httpStatus = null;
@@ -495,8 +490,7 @@ async function cmdAuthStatus(flags) {
       const list = unwrap(parsed);
       stores = Array.isArray(list) ? list : [];
     }
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err; // no token stored at all
+  } catch {
     valid = false;
   }
   const expired = cfg.token_expires_at ? new Date(cfg.token_expires_at) < new Date() : false;
@@ -774,7 +768,7 @@ async function cmdMockup(positional, flags) {
       { prefix: 'printful' },
     );
   }
-  const outDir = str(flags.out) || '/workspace/printful-mockups';
+  const outDir = str(flags.out) || `${process.env.HOME || process.cwd()}/printful-mockups`;
   const timeout = num(flags.timeout, 60);
   const previews = await collectPreviews(id, flags, timeout);
   if (!previews.length) {
@@ -1304,7 +1298,6 @@ async function main() {
 
     cli.die(`unknown command: ${s}\nRun 'printful --help' for usage.`, { prefix: 'printful' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: 'printful' });
   }
 }

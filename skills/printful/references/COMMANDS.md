@@ -46,7 +46,7 @@ never leaves `waiting`.
 
 | Command | Flags |
 |---|---|
-| `printful mockup <sync-product-id>` | `--out <dir>` (default `/workspace/printful-mockups`), `--serve`, `--timeout <seconds>` (default 60) |
+| `printful mockup <sync-product-id>` | `--out <dir>` (default `$HOME/printful-mockups`), `--serve`, `--timeout <seconds>` (default 60) |
 
 Printful renders mockups asynchronously **after** a sync product is created and
 attaches them to each variant as files of `type: "preview"`. There is no

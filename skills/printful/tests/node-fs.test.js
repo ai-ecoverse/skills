@@ -4,9 +4,6 @@ import test, { is } from 'tst';
 import { exitStub, load } from './extract.js';
 import { nodeFs } from './node-fs.js';
 
-// printful mockup downloads the rendered previews with Node's fs (mkdir,
-// writeFile, stat via a fetchToFile helper), which slicc-jsh (SLICC 7) and
-// SLICC 6 both serve; SLICC 6's fs.fetchToFile does not exist on 7 (#487).
 const SOURCE = fs.readFileSync(path.join(process.cwd(), 'scripts/printful.jsh'), 'utf8');
 
 test('mockup saves every preview and reports its size', async () => {
@@ -40,17 +37,17 @@ test('mockup saves every preview and reports its size', async () => {
     cli: { die: exit.die, out: (v) => out.push(v), warn: () => {} },
     exec: {},
   });
-  await cmdMockup(['P1'], { out: '/shared/mockups', json: true });
+  await cmdMockup(['P1'], { out: '/home/tester/mockups', json: true });
   is(exit.dies, []);
   const saved = out[0];
   is(
     saved.map((s) => [s.path, s.bytes]),
     [
-      ['/shared/mockups/black-m-11.png', 6],
-      ['/shared/mockups/white-l-12.png', 6],
+      ['/home/tester/mockups/black-m-11.png', 6],
+      ['/home/tester/mockups/white-l-12.png', 6],
     ]
   );
-  is(Array.from(vfs.files['/shared/mockups/black-m-11.png']), Array.from(png));
+  is(Array.from(vfs.files['/home/tester/mockups/black-m-11.png']), Array.from(png));
 });
 
 test('a failed preview download is an error, not an empty file', async () => {
@@ -61,10 +58,10 @@ test('a failed preview download is an error, not an empty file', async () => {
   });
   let err = null;
   try {
-    await fetchToFile('https://files.cdn.printful.com/x.png', '/shared/x.png');
+    await fetchToFile('https://files.cdn.printful.com/x.png', '/home/tester/x.png');
   } catch (e) {
     err = e;
   }
   is(err?.message, 'fetch 404 Not Found');
-  is(vfs.files['/shared/x.png'], undefined);
+  is(vfs.files['/home/tester/x.png'], undefined);
 });
