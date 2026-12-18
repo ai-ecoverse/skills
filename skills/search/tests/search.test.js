@@ -1,7 +1,8 @@
-import test, { is, ok } from 'tst';
-import * as _mod_0 from './jsh-runtime.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, ok } from 'tst';
+import * as _mod_0 from './jsh-runtime.js';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Behaviour tests for scripts/search.jsh, run against the .jsh runtime stub in
@@ -110,14 +111,30 @@ const KAGI_NEWS_BODY = {
 test('--help prints usage and exits 0', async () => {
   const r = await run(['--help']);
   is(r.exitCode, 0);
-  ok((/USAGE/).test(r.stdout));
-  ok((/--provider/).test(r.stdout));
+  ok(/USAGE/.test(r.stdout));
+  ok(/--provider/.test(r.stdout));
+});
+
+test('--help reports nothing on stderr: cli.help ends the program before any catch', async () => {
+  const r = await run(['--help']);
+  is(r.exitCode, 0);
+  is(r.stderr, '');
+});
+
+test('a die is reported once with its own message, not again by the top-level catch', async () => {
+  const r = await run(['q', '--provider', 'exa'], { BRAVE_API_KEY: 'k' });
+  is(r.exitCode, 1);
+  is(
+    r.stderr,
+    'search: --provider exa needs EXA_API_KEY.\n  export EXA_API_KEY=…  (or drop --provider to use auto)'
+  );
+  is(r.stdout, '');
 });
 
 test('a missing query is an actionable error with an empty stdout', async () => {
   const r = await run(['--json'], { BRAVE_API_KEY: 'k' });
   is(r.exitCode, 1);
-  ok((/missing query/).test(r.stderr));
+  ok(/missing query/.test(r.stderr));
   is(r.stdout, '');
 });
 
@@ -147,31 +164,35 @@ test('bare positionals join into one query and -- ends flag parsing', async () =
 test('a value-taking flag left without a value fails loudly', async () => {
   const r = await run(['q', '--provider', '--json'], { BRAVE_API_KEY: 'k' });
   is(r.exitCode, 1);
-  ok((/--provider expects a value/).test(r.stderr));
+  ok(/--provider expects a value/.test(r.stderr));
 
   const f = route({ 'api.search.brave.com': BRAVE_WEB });
-  const okRun = await run(['q', '--exclude-domains=-weird.com', '--json'], { BRAVE_API_KEY: 'k' }, f);
+  const okRun = await run(
+    ['q', '--exclude-domains=-weird.com', '--json'],
+    { BRAVE_API_KEY: 'k' },
+    f
+  );
   is(okRun.exitCode, 0, 'the --flag=value form still accepts a leading dash');
 });
 
 test('unknown --provider and --type are rejected', async () => {
   const p = await run(['q', '--provider', 'google'], { BRAVE_API_KEY: 'k' });
   is(p.exitCode, 1);
-  ok((/unknown --provider/).test(p.stderr));
+  ok(/unknown --provider/.test(p.stderr));
 
   const t = await run(['q', '--type', 'video', '--json'], { BRAVE_API_KEY: 'k' });
   is(t.exitCode, 1);
-  ok((/unknown --type/).test(t.stderr));
+  ok(/unknown --type/.test(t.stderr));
 });
 
 test('-n is clamped to 1..20 and rejects non-numbers', async () => {
   const hi = route({ 'api.search.brave.com': BRAVE_WEB });
   await run(['q', '-n', '999', '--json'], { BRAVE_API_KEY: 'k' }, hi);
-  ok((/count=20/).test(hi.calls[0].url));
+  ok(/count=20/.test(hi.calls[0].url));
 
   const lo = route({ 'api.search.brave.com': BRAVE_WEB });
   await run(['q', '--num=0', '--json'], { BRAVE_API_KEY: 'k' }, lo);
-  ok((/count=1/).test(lo.calls[0].url));
+  ok(/count=1/.test(lo.calls[0].url));
 
   const one = route({ 'api.search.brave.com': BRAVE_WEB });
   const r = await run(['q', '-n', '1', '--json'], { BRAVE_API_KEY: 'k' }, one);
@@ -179,7 +200,7 @@ test('-n is clamped to 1..20 and rejects non-numbers', async () => {
 
   const bad = await run(['q', '-n', 'many'], { BRAVE_API_KEY: 'k' });
   is(bad.exitCode, 1);
-  ok((/expects a number/).test(bad.stderr));
+  ok(/expects a number/.test(bad.stderr));
 });
 
 // ── auth ─────────────────────────────────────────────────────────────────────
@@ -188,21 +209,21 @@ test('auto with no keys lists every expected env var', async () => {
   const r = await run(['test query', '--json'], {});
   is(r.exitCode, 1);
   for (const v of ['BRAVE_API_KEY', 'EXA_API_KEY', 'TAVILY_API_KEY', 'KAGI_API_KEY']) {
-    ok((new RegExp(v)).test(r.stderr));
+    ok(new RegExp(v).test(r.stderr));
   }
 });
 
 test('an explicit provider without its key names that key', async () => {
   const r = await run(['q', '--provider', 'exa'], { BRAVE_API_KEY: 'k' });
   is(r.exitCode, 1);
-  ok((/EXA_API_KEY/).test(r.stderr));
+  ok(/EXA_API_KEY/.test(r.stderr));
 });
 
 test('a 401 adds a key-specific hint and never echoes the key', async () => {
   const f = mockFetch(() => ({ status: 401, body: { message: 'invalid key' } }));
   const r = await run(['q', '--provider', 'tavily'], { TAVILY_API_KEY: 'sekrit' }, f);
   is(r.exitCode, 1);
-  ok((/TAVILY_API_KEY was rejected/).test(r.stderr));
+  ok(/TAVILY_API_KEY was rejected/.test(r.stderr));
   ok(!r.stderr.includes('sekrit'));
 });
 
@@ -215,7 +236,7 @@ test('brave: request shape and normalized results', async () => {
 
   ok(f.calls[0].url.startsWith('https://api.search.brave.com/res/v1/web/search'));
   is(f.calls[0].init.headers['X-Subscription-Token'], 'bk');
-  ok((/count=8/).test(f.calls[0].url));
+  ok(/count=8/.test(f.calls[0].url));
 
   const data = JSON.parse(r.stdout);
   is(data.length, 2);
@@ -243,11 +264,7 @@ test('exa: POST body and highlight-first snippets', async () => {
   const body = JSON.parse(f.calls[0].init.body);
   is(body.query, 'papers arguing RAG is obsolete');
   is(body.numResults, 8);
-  is(
-    body.contents.highlights,
-    true,
-    'the deprecated {numSentences,…} object is not sent'
-  );
+  is(body.contents.highlights, true, 'the deprecated {numSentences,…} object is not sent');
 
   const data = JSON.parse(r.stdout);
   is(data[0].source, 'exa');
@@ -350,8 +367,8 @@ test('kagi: error[] bodies are surfaced as readable text', async () => {
   }));
   const r = await run(['q', '--provider', 'kagi'], { KAGI_API_KEY: 'bad' }, f);
   is(r.exitCode, 1);
-  ok((/Invalid API token/).test(r.stderr));
-  ok((/KAGI_API_KEY was rejected/).test(r.stderr));
+  ok(/Invalid API token/.test(r.stderr));
+  ok(/KAGI_API_KEY was rejected/.test(r.stderr));
 });
 
 test('kagi: a 400 invalid_token is an auth failure, and `errors` is read', async () => {
@@ -367,8 +384,8 @@ test('kagi: a 400 invalid_token is an auth failure, and `errors` is read', async
   }));
   const r = await run(['q', '--provider', 'kagi'], { KAGI_API_KEY: 'stale' }, f);
   is(r.exitCode, 1);
-  ok((/Token signature failed to verify/).test(r.stderr), 'the plural key is read');
-  ok((/KAGI_API_KEY was rejected/).test(r.stderr), '400 + invalid_token is an auth failure');
+  ok(/Token signature failed to verify/.test(r.stderr), 'the plural key is read');
+  ok(/KAGI_API_KEY was rejected/.test(r.stderr), '400 + invalid_token is an auth failure');
   ok(!r.stderr.includes('stale'));
 });
 
@@ -379,7 +396,7 @@ test('a 400 that is not an auth problem is not blamed on the key', async () => {
   }));
   const r = await run(['q', '--provider', 'kagi'], { KAGI_API_KEY: 'k' }, f);
   is(r.exitCode, 1);
-  ok((/query was empty/).test(r.stderr));
+  ok(/query was empty/.test(r.stderr));
   ok(!/was rejected/.test(r.stderr), 'the auth hint keys off the code, not any 400');
 });
 
@@ -432,7 +449,7 @@ test('--type news reaches the right knob on every provider', async () => {
     { BRAVE_API_KEY: 'k' },
     brave
   );
-  ok((/\/res\/v1\/news\/search/).test(brave.calls[0].url));
+  ok(/\/res\/v1\/news\/search/.test(brave.calls[0].url));
 
   const exa = route({ 'api.exa.ai': EXA_BODY });
   await run(['q', '--provider', 'exa', '--type', 'news', '--json'], { EXA_API_KEY: 'k' }, exa);
@@ -462,7 +479,7 @@ test('auto falls through to the next provider on failure', async () => {
   const r = await run(['q', '--json'], { BRAVE_API_KEY: 'a', EXA_API_KEY: 'b' }, f);
   is(r.exitCode, 0);
   is(JSON.parse(r.stdout)[0].source, 'exa');
-  ok((/brave failed/).test(r.stderr));
+  ok(/brave failed/.test(r.stderr));
   ok(!r.stdout.includes('brave failed'), 'warnings stay off stdout');
 });
 
@@ -485,8 +502,8 @@ test('every provider failing reports each failure', async () => {
   const f = mockFetch(() => ({ status: 500, body: {} }));
   const r = await run(['q', '--json'], { BRAVE_API_KEY: 'a', TAVILY_API_KEY: 'b' }, f);
   is(r.exitCode, 1);
-  ok((/brave/).test(r.stderr));
-  ok((/tavily/).test(r.stderr));
+  ok(/brave/.test(r.stderr));
+  ok(/tavily/.test(r.stderr));
 });
 
 // ── transport ────────────────────────────────────────────────────────────────
@@ -509,14 +526,14 @@ test('an HTML login wall is reported as a JSON error, not a stack', async () => 
   const f = mockFetch(() => ({ body: '<html>login</html>' }));
   const r = await run(['q', '--provider', 'brave'], { BRAVE_API_KEY: 'k' }, f);
   is(r.exitCode, 1);
-  ok((/not valid JSON/).test(r.stderr));
+  ok(/not valid JSON/.test(r.stderr));
 });
 
 test('a network error is reported cleanly', async () => {
   const f = mockFetch(() => new Error('getaddrinfo ENOTFOUND'));
   const r = await run(['q', '--provider', 'brave'], { BRAVE_API_KEY: 'k' }, f);
   is(r.exitCode, 1);
-  ok((/network error/).test(r.stderr));
+  ok(/network error/.test(r.stderr));
 });
 
 test('a hanging request is aborted by the 20s timeout', { timeout: 30000 }, async () => {
@@ -524,11 +541,13 @@ test('a hanging request is aborted by the 20s timeout', { timeout: 30000 }, asyn
   const started = Date.now();
   const r = await run(['q', '--provider', 'brave'], { BRAVE_API_KEY: 'k' }, f);
   is(r.exitCode, 1);
-  ok((/timed out/).test(r.stderr));
+  ok(/timed out/.test(r.stderr));
   ok(Date.now() - started >= 19_000, 'the abort fires on the documented timeout');
 });
 
-test('a body that stalls after the headers still hits the timeout', { timeout: 30000 }, async () => {
+test('a body that stalls after the headers still hits the timeout', {
+  timeout: 30000,
+}, async () => {
   // The timer must stay armed through res.text(): fetch() resolving only means
   // the headers arrived, so clearing it there would let a stalled body hang
   // forever despite the advertised 20s timeout.
@@ -536,7 +555,7 @@ test('a body that stalls after the headers still hits the timeout', { timeout: 3
   const started = Date.now();
   const r = await run(['q', '--provider', 'brave'], { BRAVE_API_KEY: 'k' }, f);
   is(r.exitCode, 1);
-  ok((/timed out/).test(r.stderr));
+  ok(/timed out/.test(r.stderr));
   ok(Date.now() - started >= 19_000);
 });
 
@@ -557,7 +576,7 @@ test('an empty result set is a success', async () => {
     route({ 'api.search.brave.com': { web: { results: [] } } })
   );
   is(h.exitCode, 0);
-  ok((/No results found\./).test(h.stdout));
+  ok(/No results found\./.test(h.stdout));
 });
 
 test('results are de-duplicated and malformed rows are dropped', async () => {
@@ -591,8 +610,8 @@ test('domain filters apply natively and client-side', async () => {
   );
   const kept = JSON.parse(r.stdout);
   is(kept.length, 1);
-  ok((/brave\.com/).test(kept[0].url));
-  ok((/site:brave\.com/).test(decodeURIComponent(inc.calls[0].url)));
+  ok(/brave\.com/.test(kept[0].url));
+  ok(/site:brave\.com/.test(decodeURIComponent(inc.calls[0].url)));
 
   const exc = route({ 'api.search.brave.com': BRAVE_WEB });
   const r2 = await run(
@@ -602,7 +621,7 @@ test('domain filters apply natively and client-side', async () => {
   );
   const left = JSON.parse(r2.stdout);
   is(left.length, 1, 'www.reddit.com matches the bare domain');
-  ok((/-site:reddit\.com/).test(decodeURIComponent(exc.calls[0].url)));
+  ok(/-site:reddit\.com/.test(decodeURIComponent(exc.calls[0].url)));
 
   const exa = route({ 'api.exa.ai': EXA_BODY });
   await run(
@@ -659,17 +678,17 @@ test('human mode prints a summary, never JSON', async () => {
     route({ 'api.search.brave.com': BRAVE_WEB })
   );
   is(r.exitCode, 0);
-  ok((/Brave Search API pricing/).test(r.stdout));
-  ok((/https:\/\/brave\.com\/search\/api\//).test(r.stdout));
-  ok((/via brave/).test(r.stdout));
+  ok(/Brave Search API pricing/.test(r.stdout));
+  ok(/https:\/\/brave\.com\/search\/api\//.test(r.stdout));
+  ok(/via brave/.test(r.stdout));
   ok(!r.stdout.trimStart().startsWith('['));
 });
 
 test('--debug logs to stderr only and leaks no key', async () => {
   const f = route({ 'api.search.brave.com': BRAVE_WEB });
   const r = await run(['q', '--json', '--debug'], { BRAVE_API_KEY: 'secretkey' }, f);
-  ok((/chain=/).test(r.stderr));
-  ok((/brave GET/).test(r.stderr));
+  ok(/chain=/.test(r.stderr));
+  ok(/brave GET/.test(r.stderr));
   ok(Array.isArray(JSON.parse(r.stdout)), 'stdout stays parseable JSON');
   ok(!r.stderr.includes('secretkey'));
 });

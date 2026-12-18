@@ -3,7 +3,6 @@
 //
 //   • the script body is compiled as an AsyncFunction (top-level await is legal)
 //   • require('sliccy:cli' | 'sliccy:color') resolve to stubs
-//   • cli.die / cli.help throw NodeExitError, which maps to the exit code
 //   • fetch is scriptable, and every request is recorded for assertions
 //   • relative script siblings are pre-loaded via static ESM imports (tst's
 //     createRequire shim resolves node: builtins but not relative VFS paths)
@@ -14,18 +13,23 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as _htmlMod from '../scripts/html.js';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const htmlModule = _htmlMod.default || _htmlMod;
 
-class NodeExitError extends Error {
+class ProgramExit extends Error {
   constructor(code) {
     super(`exit ${code}`);
-    this.name = 'NodeExitError';
+    this.name = 'ProgramExit';
     this.code = code;
   }
+}
+
+function stripShebang(source) {
+  if (!source.startsWith('#!')) return source;
+  const newline = source.indexOf('\n');
+  return newline === -1 ? '' : `\n${source.slice(newline + 1)}`;
 }
 
 /**
@@ -33,27 +37,38 @@ class NodeExitError extends Error {
  * stdout/stderr are captured as strings, exactly as the runtime buffers them.
  */
 export async function runJsh(scriptPath, argv, env, fetchImpl) {
-  const src = readFileSync(scriptPath, 'utf8');
+  const src = stripShebang(readFileSync(scriptPath, 'utf8'));
   const stdout = [];
   const stderr = [];
+  let exited = null;
+  const end = (code) => {
+    if (exited === null) exited = code;
+    throw new ProgramExit(exited);
+  };
+  const toOut = (line) => {
+    if (exited === null) stdout.push(line);
+  };
+  const toErr = (line) => {
+    if (exited === null) stderr.push(line);
+  };
   const fmtArg = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
 
   const proc = {
     argv: ['node', scriptPath, ...argv],
     env: { ...env },
-    cwd: () => '/workspace',
+    cwd: () => '/home',
     exit(code = 0) {
-      throw new NodeExitError(code);
+      end(code);
     },
     stdout: { isTTY: false },
     stderr: { isTTY: false },
   };
 
   const cons = {
-    log: (...a) => stdout.push(a.map(fmtArg).join(' ')),
-    info: (...a) => stdout.push(a.map(fmtArg).join(' ')),
-    warn: (...a) => stderr.push(a.map(fmtArg).join(' ')),
-    error: (...a) => stderr.push(a.map(fmtArg).join(' ')),
+    log: (...a) => toOut(a.map(fmtArg).join(' ')),
+    info: (...a) => toOut(a.map(fmtArg).join(' ')),
+    warn: (...a) => toErr(a.map(fmtArg).join(' ')),
+    error: (...a) => toErr(a.map(fmtArg).join(' ')),
   };
 
   // Non-TTY: sliccy:color is a set of identity functions.
@@ -62,18 +77,18 @@ export async function runJsh(scriptPath, argv, env, fetchImpl) {
   const cli = {
     die(msg, opts = {}) {
       const prefix = opts.prefix === undefined ? 'Error' : opts.prefix;
-      stderr.push(prefix === '' ? String(msg) : `${prefix}: ${msg}`);
-      throw new NodeExitError(opts.exitCode === undefined ? 1 : opts.exitCode);
+      toErr(prefix === '' ? String(msg) : `${prefix}: ${msg}`);
+      end(opts.exitCode === undefined ? 1 : opts.exitCode);
     },
     out(value) {
-      stdout.push(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+      toOut(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
     },
     warn(msg) {
-      stderr.push(`Warning: ${msg}`);
+      toErr(`Warning: ${msg}`);
     },
     help(text) {
-      stdout.push(text);
-      throw new NodeExitError(0);
+      toOut(text);
+      end(0);
     },
   };
 
@@ -92,10 +107,14 @@ export async function runJsh(scriptPath, argv, env, fetchImpl) {
 
   let exitCode = 0;
   try {
-    await body(req, proc, cons, fetchImpl, '/workspace/skills/search/scripts');
+    const liveFetch = (...args) => {
+      if (exited !== null) throw new ProgramExit(exited);
+      return fetchImpl(...args);
+    };
+    await body(req, proc, cons, liveFetch, path.dirname(scriptPath));
   } catch (err) {
-    if (err && err.name === 'NodeExitError') {
-      exitCode = err.code;
+    if (exited !== null) {
+      exitCode = exited;
     } else {
       // Any uncaught throw is exit 1 with the stack on stderr.
       exitCode = 1;
