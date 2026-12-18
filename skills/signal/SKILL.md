@@ -253,7 +253,7 @@ not activity, and neither is its unchanged return.
 
 ```json
 {
-  "eventId": "signal-eclipse-chasers-1a2b3c-1-k3j9x2",
+  "eventId": "signal-eclipse-chasers-1a2b3c-5f0c9e1a-27d4-4b8e-9a61-3c2f7d8e4b10-1-k3j9x2",
   "name": "signal.activity",
   "data": {
     "watchId": "eclipse-chasers-1a2b3c",
@@ -272,6 +272,8 @@ name only when the row exposed no `data-id`), so a same-named chat cannot be
 substituted; the woken agent runs `signal read` if it wants content. State is
 committed only after `agent send` succeeds, so a failed delivery is retried on
 the next poll with the same `eventId`, and SLICC delivers an `eventId` once.
+The `eventId` holds a random generation that `signal watch` picks, so a watch
+recreated with `--force` never reuses the id of an earlier delivery.
 
 **Durability.** Watch state lives in files under the state directory, so it
 survives reloads. `signal reinject` re-installs the crontab job and the

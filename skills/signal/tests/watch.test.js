@@ -111,6 +111,7 @@ async function seeded(state) {
       lastFingerprint: '0\u00a6see you thursday',
       lastPollAt: '2020-01-01T00:00:00.000Z',
       fires: 0,
+      generation: 'gen-1',
       ...state,
     }),
   });
@@ -134,7 +135,7 @@ test('watch-poll hands a change to the cone as a webhook lick with metadata only
   is(sends[0].length, 7);
   const event = JSON.parse(sends[0][6]);
   is(Object.keys(event), ['eventId', 'name', 'data']);
-  ok(/^signal-book-club-x1-1-[a-z0-9]+$/.test(event.eventId));
+  ok(/^signal-book-club-x1-gen-1-1-[a-z0-9]+$/.test(event.eventId));
   is(event.name, 'signal.activity');
   is(event.data.watchId, 'book-club-x1');
   is(event.data.chat, 'Book Club');
@@ -181,6 +182,26 @@ test('a failed agent send is kept for the next poll, which repeats the same even
   is(JSON.parse(second.stdout).fired, ['book-club-x1']);
   const idOf = (sh) => JSON.parse(sh.calls.find((c) => c[0] === 'agent')[6]).eventId;
   is(idOf(working), idOf(failing));
+});
+
+test('a watch recreated with --force sends a new event id for the same change', async () => {
+  const vfs = nodeFs();
+  const eventIds = [];
+  for (let round = 0; round < 2; round++) {
+    const sh = shell();
+    const setup = await signal(['watch', 'Book Club', '--force'], { vfs, sh, env: ENV });
+    is(setup.exitCode, 0, setup.stderr);
+    const file = watchFiles(vfs)[0];
+    const state = JSON.parse(vfs.text(file));
+    ok(typeof state.generation === 'string' && state.generation.length > 0);
+    vfs.files[file] = new TextEncoder().encode(
+      JSON.stringify({ ...state, lastPollAt: '2020-01-01T00:00:00.000Z' })
+    );
+    const poll = await signal(['watch-poll', '--json'], { vfs, sh, app: changed(), env: ENV });
+    is(JSON.parse(poll.stdout).fired.length, 1);
+    eventIds.push(JSON.parse(sh.calls.find((c) => c[0] === 'agent')[6]).eventId);
+  }
+  ok(eventIds[0] !== eventIds[1], 'the recreated watch reused an event id');
 });
 
 test('watch-poll sends nothing when the row is unchanged or not yet due', async () => {

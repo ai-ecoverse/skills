@@ -1087,6 +1087,7 @@ async function cmdWatch() {
     lastFingerprint: rowFingerprint(row), // seed so the current backlog is not reported
     lastPollAt: new Date().toISOString(),
     fires: 0,
+    generation: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
   };
   await writeWatchState(id, state);
@@ -1151,7 +1152,15 @@ async function cmdWatchPoll() {
     }
     let delivered = false;
     const event = {
-      eventId: 'signal-' + state.watchId + '-' + ((state.fires || 0) + 1) + '-' + hashOf(fp),
+      eventId:
+        'signal-' +
+        state.watchId +
+        '-' +
+        (state.generation || 'g0') +
+        '-' +
+        ((state.fires || 0) + 1) +
+        '-' +
+        hashOf(fp),
       name: WATCH_EVENT,
       data: {
         watchId: state.watchId,
