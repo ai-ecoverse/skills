@@ -48,6 +48,6 @@ for (const file of ['pandoc.jsh', 'pandoc.src.js']) {
   });
 }
 
-test('pandoc.jsh and pandoc.src.js stay identical', () => {
-  is(read('pandoc.jsh'), read('pandoc.src.js'));
+test('pandoc.jsh is pandoc.src.js under the jsh hashbang', () => {
+  is(read('pandoc.jsh'), `#!/usr/bin/env jsh\n${read('pandoc.src.js')}`);
 });

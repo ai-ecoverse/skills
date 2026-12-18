@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // pandoc.src.js — Pandoc + Typst document conversion CLI for SLICC
 //
 // Runtime: pandoc-wasm (GPL-2.0-or-later) + typst-wasm (MIT). Load pandoc WASM
