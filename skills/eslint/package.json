@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/eslint",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The eslint CLI for jsh: lints JavaScript, TypeScript and SLICC .jsh/.bsh scripts with ESLint's own Linter (eslint/universal), with flat-config discovery, global ignores, --fix and stylish/compact/JSON reporters. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `eslint` on PATH.",
+  "bin": {
+    "eslint": "scripts/eslint.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "eslint": "10.17.0",
+    "minimatch": "11.0.18"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
