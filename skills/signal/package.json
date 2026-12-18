@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/signal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The signal and signal-debug CLIs for jsh: list, search, read and (with --yes) send Signal Desktop messages over its DevTools Protocol endpoint (SLICC_CDP_URL), and watch a chat from a crontab job that wakes the cone. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put the commands on PATH.",
+  "bin": {
+    "signal": "scripts/signal.jsh",
+    "signal-debug": "scripts/signal-debug.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

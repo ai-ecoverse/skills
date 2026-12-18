@@ -3,64 +3,55 @@ name: signal
 description: >
   Interact with Signal Desktop (Electron) via CDP/DOM automation — list
   conversations, search chats, open a chat, read recent messages, and send
-  messages with an explicit --yes gate, and watch a chat so a scoop is
-  notified only when it actually changes. Use when the user wants to check
+  messages with an explicit --yes gate, and watch a chat so the agent is
+  woken only when it actually changes. Use when the user wants to check
   Signal messages, read a Signal chat, list Signal conversations, search
   Signal contacts/groups, draft or send a Signal message, watch/monitor a
   Signal chat for new messages, or automate Signal Desktop without clicking
   the UI. Activate on mentions of Signal, Signal
   Desktop, Signal chat, Signal message, Signal group, or related messaging
-  workflows. Requires a live Signal Desktop CDP tab on a tray remote (no
-  public third-party HTTP API for personal Signal Desktop).
+  workflows. Requires Signal Desktop running with remote debugging, reached
+  over CDP (no public third-party HTTP API for personal Signal Desktop).
 allowed-tools: bash
 ---
 
 # Signal Desktop
 
-Automate **Signal Desktop** (Electron) from SLICC. There is no public
-third-party HTTP API for personal Signal Desktop. This skill drives the live
-app tab over CDP using `playwright-cli` (DOM + accessibility tree).
+Automate **Signal Desktop** (Electron). There is no public third-party HTTP
+API for personal Signal Desktop. This skill drives the live app page over the
+DevTools Protocol with `sliccy:browser` (DOM scraping and in-page input).
 
-Signal appears as a **tray remote** target:
+Signal's page is its background document:
 
 ```
-[runtimeId:pageId] file:///Applications/Signal.app/Contents/Resources/app.asar/background.html "Signal (N)" [remote:runtimeId]
+file:///Applications/Signal.app/Contents/Resources/app.asar/background.html
+```
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `signal` and
+`signal-debug` to the `#!/usr/bin/env jsh` scripts in `scripts/`, and it
+depends on `@ai-ecoverse/sliccy-browser` for the Signal page.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which signal
 ```
 
 ## Setup
 
-The CLI **auto-registers**. SLICC discovers every `.jsh` under
-`/workspace/skills/` as a command named after its basename, so
-`scripts/signal.jsh` becomes the `signal` command as soon as the skill is in
-place — no registration step.
-
-> **Do _not_ `touch /usr/bin/signal`.** That creates an empty, non-executable
-> file that _shadows_ the discovered command (`command not found`). If you did,
-> `rm -f /usr/bin/signal`.
-
-If `signal` is not found immediately after the skill is created (the command
-catalog is cached and only refreshes when a skill file is written), touch the
-script to force a re-scan, then run it in the next command:
+Signal Desktop must run with remote debugging, and `SLICC_CDP_URL` must point
+at its DevTools endpoint. `slicc browsers` lists Signal as an Electron app;
+`slicc launch --browser <its id> --kill` restarts it with remote debugging and
+prints the URL:
 
 ```bash
-touch /workspace/skills/signal/scripts/signal.jsh
+export SLICC_CDP_URL=<the DevTools URL slicc launch printed>
 signal tabs
 ```
 
-Signal Desktop must be open on the host machine so the tray remote exposes its
-CDP target. Confirm with:
-
-```bash
-signal tabs
-# or
-playwright-cli tab-list | rg -i 'signal|background\.html'
-```
-
-If the tab dies mid-session, re-run `signal tabs` — the composite
-`runtimeId:pageId` changes across app restarts.
-
-**Skill location:** shipped at `/shared/skills/signal/` (promote into
-`/workspace/skills/signal/` when writable so every scoop discovers it).
+`signal tabs` prints the target id, URL and title of the Signal page and checks
+that it answers. Restart Signal the same way if the page goes away.
 
 ## Safety
 
@@ -68,7 +59,7 @@ If the tab dies mid-session, re-run `signal tabs` — the composite
 - `signal send` **refuses** unless `--yes` is passed.
 - Prefer `--draft` to fill the composer without sending (validates the path).
 - Never send messages to humans without explicit user intent.
-- Do not dump full message history into scoop notifications — summarize.
+- Do not dump full message history into notifications — summarize.
 - Do not change Signal account settings, link/unlink devices, or touch
   privacy controls.
 
@@ -83,12 +74,13 @@ signal read [name|id] [--limit=N] [--json]
 signal send <name|id> <text> --yes   # real send
 signal send <name|id> <text> --draft # composer only
 
-signal watch <name|id> --scoop=<name> [--every=<minutes>] [--force]
+signal watch <name|id> [--every=<minutes>] [--force] [--json]
 signal watches [--json]
 signal unwatch <watch-id|all>
-signal watch-poll [--json]           # one poll pass (run by the poller scoop)
-signal reinject                      # re-ensure the poll crontask
+signal watch-poll [--json]           # one poll pass (run by the crontab job)
+signal reinject                      # re-install the crontab job and webhook
 signal help
+signal-debug                         # probe the live DOM (row/message counts)
 ```
 
 ### tabs / status
@@ -97,8 +89,8 @@ signal help
 signal tabs
 ```
 
-Prints composite target id, url, title, remote runtime id, and a liveness
-probe (`document.title`).
+Prints the target id, url and title of the Signal page, and a liveness probe
+(`document.title`).
 
 ### chats / list
 
@@ -186,10 +178,11 @@ Implementation:
 1. Open the chat.
 2. Focus the Quill composer (`.ql-editor`).
 3. Clear any leftover draft.
-4. Type via CDP `Input` (`playwright-cli type`) — DOM `execCommand` alone does
-   not update React/Quill state.
-5. On `--yes`, press `Enter` (Signal Desktop has no stable separate Send button;
-   the mic/send control toggles and Enter is the reliable path).
+4. Insert the text in the page (`execCommand('insertText')` plus an `input`
+   event) and check that the composer holds it.
+5. On `--yes`, dispatch `Enter` on the composer (Signal Desktop has no stable
+   separate Send button; the mic/send control toggles and Enter is the
+   reliable path).
 6. Verify the composer cleared.
 
 **Never omit `--yes` for a real send.** Agents must not pass `--yes` unless the
@@ -198,111 +191,95 @@ user explicitly asked to send that message.
 
 ### watch / watches / unwatch / watch-poll / reinject
 
-Notify a scoop when a Signal chat changes — **and only when it changes** —
-without attaching to the tray remote or switching the visible conversation.
+Wake the cone when a Signal chat changes — **and only when it changes** —
+without switching the visible conversation. This needs SLICC 7's kernel
+crontab and its `agent` command.
 
 ```bash
-signal watch "Eclipse Chasers" --scoop=signal-inbox            # poll every 2 min
-signal watch "Eclipse Chasers" --scoop=signal-inbox --every=5  # minutes
+signal watch "Eclipse Chasers"             # poll every 2 min
+signal watch "Eclipse Chasers" --every=5   # minutes
 signal watches
-signal unwatch eclipse-chasers-<hash>   # id from `signal watches`; or: all
-signal reinject                          # re-ensure the poll crontask
+signal unwatch eclipse-chasers-<hash>      # id from `signal watches`; or: all
+signal reinject                            # re-install the crontab job and webhook
 ```
 
 **Options**
 
-- `--scoop=<name>` — **(required)** scoop that receives the lick on change
 - `--every=<minutes>` — poll interval, default `2`, floor `1`. All watches share
-  one crontask, ticking at the **smallest** `--every` in use; each watch is then
-  gated to its own, so mixed intervals hold in any creation order.
+  one crontab job, which runs at the **smallest** `--every` in use; each watch
+  is then gated to its own, so mixed intervals hold in any creation order.
 - `--force` — replace an existing watch on the same chat
 
-**How it works — a CLI-bridge poller**
+**How it works — a crontab poller**
 
 Signal offers nothing to subscribe to (E2E socket; Redux / sqlcipher off
-`window`), so change must be polled from the DOM. This skill polls the
-**left-pane chat list** through the reliable browser bridge — the same path
-`signal chats` uses — which needs no CDP attach to the tray remote and never
+`window`), so change must be polled from the DOM. The poll reads the
+**left-pane chat list** — the same read `signal chats` does — and never
 switches the open conversation:
 
 ```
-crontask "signal-watch-poll" (every min(--every) of all watches)
-  └─ licks the poller scoop "signal-watch"
-       └─ runs `signal watch-poll`   ← one `signal chats` read
-            ├─ watch not yet due for its own --every → nothing
-            ├─ a watched chat's row unchanged → nothing
-            ├─ its row absent from the virtualized pane → nothing (not activity)
-            └─ changed → curl POST that watch's webhook → one lick on its scoop
+crontab job "signal-watch-poll" (every min(--every) of all watches)
+  └─ runs `signal watch-poll`   ← one chat-list read
+       ├─ watch not yet due for its own --every → nothing
+       ├─ a watched chat's row unchanged → nothing
+       ├─ its row absent from the virtualized pane → nothing (not activity)
+       └─ changed → agent send cone --lick=webhook --source signal-watch <event>
 ```
 
-Cost: one cheap scoop tick per interval; the target scoop is woken only on
-change. Reading the list (not the open timeline) means a watch observes its
-chat regardless of which conversation is on screen, and a chat with new activity
+`signal watch` sets it all up: it adds the job to your crontab (keeping the
+other lines; `crontab -l` shows it, named by its `# name: signal-watch-poll`
+line) and writes the webhook `~/.slicc/webhooks/signal-watch.json`
+(`{"target": "cone", "message": …}`) unless that file exists. The job's output
+is in `/var/log/cron/<user>/signal-watch-poll.log`. The last `unwatch` removes
+the job, and the webhook file too when it is still the one `signal watch`
+wrote. The job runs `signal watch-poll` with cron's environment, so
+`SLICC_CDP_URL` must reach Signal there as well.
+
+Reading the list (not the open timeline) means a watch observes its chat
+regardless of which conversation is on screen, and a chat with new activity
 surfaces to the top of the list.
-
-The retired design ran a `setInterval` in the leader tab: the tray remote allows
-one page-level CDP session, so its repeated attach wedged CLI calls on
-`Runtime.enable`. The bridge trades that for one scoop tick per interval.
-
-**Setup (once).** A shell command cannot spawn a scoop, so a persistent scoop
-named **`signal-watch`** must exist whose standing job is to run
-`signal watch-poll` on each `signal-watch-poll` cron lick. Create it once; then
-`signal watch` creates each per-watch webhook and the shared crontask
-automatically. The poller scoop needs write access to `/.playwright` (browser
-bridge) and `/shared` (watch state) — the latter is in a scoop's default
-sandbox; grant `/.playwright` once. **Mute the poller scoop** (`scoop_mute`) so its per-poll completions do not wake the orchestrator — the meaningful signal is the webhook delivered to each watch's target scoop, not the poller's own turn.
 
 **Identity & fingerprint.** Each watch is keyed by the conversation's stable id
 (`data-id`) plus a slug, so distinct chats never collide. The change
 fingerprint is the row's `unread` count + last-message preview: drift-free (no
-relative timestamp), and the preview (message text) stays **local** in the state
-file under `/shared/signal-watch/`. It is seeded on the first poll so the
-existing backlog is never reported. A row temporarily absent from the virtualized
-pane (the user scrolled) is skipped, not fingerprinted — absence is not activity,
-and neither is its unchanged return.
+relative timestamp), and the preview (message text) stays **local** in the
+state file under `$XDG_STATE_HOME/signal/` (else `~/.local/state/signal/`; the
+directory is `0700`, the files `0600`). It is seeded when the watch starts, so
+the existing backlog is never reported. A row temporarily absent from the
+virtualized pane (the user scrolled) is skipped, not fingerprinted — absence is
+not activity, and neither is its unchanged return.
 
-**Lick payload**
+**Lick event**
 
 ```json
 {
-  "source": "signal-watch",
-  "watchId": "eclipse-chasers-1a2b3c",
-  "chat": "Eclipse Chasers",
-  "convId": "019a1b2c-3d4e-7f80-9abc-def012345678",
-  "unread": 2,
-  "at": "2026-08-20T07:31:07.667Z",
-  "hint": "New activity in Signal chat \"Eclipse Chasers\". Run: signal read \"019a1b2c-3d4e-7f80-9abc-def012345678\""
+  "eventId": "signal-eclipse-chasers-1a2b3c-5f0c9e1a-27d4-4b8e-9a61-3c2f7d8e4b10-1-k3j9x2",
+  "name": "signal.activity",
+  "data": {
+    "watchId": "eclipse-chasers-1a2b3c",
+    "chat": "Eclipse Chasers",
+    "convId": "019a1b2c-3d4e-7f80-9abc-def012345678",
+    "unread": 2,
+    "at": "2026-08-20T07:31:07.667Z",
+    "hint": "New activity in Signal chat \"Eclipse Chasers\". Run: signal read \"019a1b2c-3d4e-7f80-9abc-def012345678\""
+  }
 }
 ```
 
 **Metadata only** — `unread`, chat name and the stable `convId`; never message
 text, never the fingerprint. The `hint` reads by `convId` (falling back to the
 name only when the row exposed no `data-id`), so a same-named chat cannot be
-substituted; the woken scoop runs `signal read` if it wants content. Delivery
-uses `curl` and commits state only on a confirmed 2xx, so a failed webhook is
-retried next poll.
+substituted; the woken agent runs `signal read` if it wants content. State is
+committed only after `agent send` succeeds, so a failed delivery is retried on
+the next poll with the same `eventId`, and SLICC delivers an `eventId` once.
+The `eventId` holds a random generation that `signal watch` picks, so a watch
+recreated with `--force` never reuses the id of an earlier delivery.
 
-**Durability.** Watch state lives in files under `/shared/signal-watch/`, so it
-survives reloads. `signal reinject` re-ensures the poll crontask exists for the
-stored watches. `signal watch-poll` is the per-tick worker the poller scoop
-invokes; you can also run it by hand to poll once.
-
-## How the tab is found
-
-```bash
-playwright-cli tab-list | rg -i 'Signal\.app|background\.html|^.*Signal'
-```
-
-The CLI parses composite ids (`runtimeId:pageId`) and always passes
-`--tab=<composite>` to `playwright-cli`. Remote CDP sometimes times out on
-`Runtime.enable`; the CLI retries automatically.
-
-Pass the tab explicitly when calling playwright by hand:
-
-```bash
-TAB=$(signal tabs 2>/dev/null | head -1)
-playwright-cli eval --tab="$TAB" 'document.title'
-```
+**Durability.** Watch state lives in files under the state directory, so it
+survives reloads. `signal reinject` re-installs the crontab job and the
+webhook for the stored watches, for example after the crontab was replaced.
+`signal watch-poll` is the per-run worker the job invokes; you can also run it
+by hand to poll once.
 
 ## API surface (what we found)
 
@@ -314,10 +291,10 @@ playwright-cli eval --tab="$TAB" 'document.title'
 | Network to `chat.signal.org` from page | Not required; UI scrape is sufficient for read paths |
 | DOM conversation list | **Works** — `button.module-conversation-list__item--contact-or-conversation` with `data-id`, `data-testid`, rich `aria-label` |
 | DOM timeline | **Works** — `.module-message` bubbles with author/text/time |
-| Composer | **Works** — `.ql-editor` contenteditable; type via CDP, send via Enter |
+| Composer | **Works** — `.ql-editor` contenteditable; insert text in the page, send via Enter |
 | Accessibility snapshot | **Works** — full chat list + messages in a11y tree |
 
-Conclusion: this skill is **UI-scraped + CDP input**, not an internal API client.
+Conclusion: this skill is **UI-scraped + in-page input over CDP**, not an internal API client.
 That is durable across Signal Desktop builds as long as class names /
 `data-testid`s remain stable (they are part of Signal's own test surface). Full
 selector inventory: `references/dom-surface.md`.
@@ -327,19 +304,16 @@ selector inventory: `references/dom-surface.md`.
 1. **Virtualized lists** — only mounted rows/messages are visible. Older chats
    require scrolling the left pane in the real UI (or future scroll automation).
 2. **No headless Signal** — the real desktop app must be running and linked.
-3. **Remote CDP flakiness** — occasional `Runtime.enable` timeouts; CLI retries.
+3. **CDP flakiness** — occasional `Runtime.enable` timeouts; CLI retries.
 4. **Send is Enter-based** — multi-line messages need further work (Shift+Enter
    for newline, then Enter to send is not yet exposed as a flag).
 5. **Attachments / voice / stickers** — read path flags attachments; sending
    attachments is not implemented.
-6. **SLICC overlay** — Signal blocks embedded SLICC panels; drive from the
-   leader window via this CLI.
-7. **No sqlcipher / key access** — by design; we never touch the local DB.
-8. **Watch costs one scoop tick per interval** — the CLI-bridge poller wakes
-   its poller scoop every `--every` minutes to run one `signal chats` read.
-   Cheap, but not the zero-turn idle cost of the retired leader interval; the
-   trade is reliability (no tray-remote attach) for that tick.
-9. **Watch change-detection is heuristic** — Signal exposes no message id in
+6. **No sqlcipher / key access** — by design; we never touch the local DB.
+7. **Watch costs one chat-list read per interval** — the crontab job runs
+   `signal watch-poll` every `--every` minutes; the cone is woken only on a
+   change.
+8. **Watch change-detection is heuristic** — Signal exposes no message id in
    the DOM. The fingerprint is the chat's list row (unread + last-message
    preview), so two identical consecutive messages, or a change that does not
    alter the visible preview, can be missed; a chat scrolled out of the
@@ -350,14 +324,15 @@ selector inventory: `references/dom-surface.md`.
 
 | Symptom | Fix |
 | --- | --- |
-| `No Signal Desktop tab found` | Open Signal.app on the tray host; `playwright-cli tab-list \| rg -i signal` |
-| `Remote CDP request timed out` | Retry; the CLI already retries 5x. If persistent, focus/restart Signal |
+| `No Signal Desktop tab found` | Start Signal with remote debugging and set `SLICC_CDP_URL` (see Setup); then `signal tabs` |
+| `could not reach a browser over CDP` | `SLICC_CDP_URL` is unset or Signal's endpoint is gone; restart it with `slicc launch --browser <id> --kill` |
+| `CDP request timed out` | Retry; the CLI already retries 5x. If persistent, focus/restart Signal |
 | `Chat not found` | Name must match a **visible** left-pane row; try `signal chats` first |
 | `Ambiguous match` | Use a longer substring or the `id` from `signal chats --json` |
-| Composer did not accept text | CDP type failed; retry `signal send ... --draft` |
+| Composer did not accept text | The in-page insert failed; retry `signal send ... --draft` |
 | Send may have failed | Composer still held text after Enter — check focus and retry with `--yes` |
-| Wrong tab targeted | Always use composite id from `signal tabs`; never bare page id alone on remotes |
-| Selectors changed after a Signal update | Probe the live DOM with `scripts/signal-debug.jsh` and compare against `references/dom-surface.md` |
+| Watch never fires | `crontab -l` shows the `signal-watch-poll` job; its log is `/var/log/cron/<user>/signal-watch-poll.log`; `signal watches --json` shows `lastError` |
+| Selectors changed after a Signal update | Probe the live DOM with `signal-debug` and compare against `references/dom-surface.md` |
 
 ## Examples
 
