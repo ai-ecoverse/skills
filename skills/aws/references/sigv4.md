@@ -1,21 +1,11 @@
 # The SigV4 signer (`scripts/lib/sigv4.js`)
 
-This file is the reason the skill exists. Every published AWS SigV4 snippet uses
-`crypto.createHmac`, **which does not exist in the SLICC runtime**, so the usual
-copy-paste fails in a way that looks like a credential problem. `sigv4.js` is a
-complete, test-vector-verified signer for this runtime. It has no dependencies
-beyond the runtime itself — **copy it verbatim into any other skill** that needs
-to sign an AWS request.
+This file is the reason the skill exists. `sigv4.js` is a complete,
+test-vector-verified Signature Version 4 signer with no dependencies beyond
+`node:crypto` and WebCrypto, so it needs no AWS SDK — **copy it verbatim into
+any other skill** that needs to sign an AWS request.
 
-## The runtime constraints, measured
-
-`require('crypto')` in SLICC exposes exactly:
-
-```
-createHash, getRandomValues, randomBytes, randomFillSync, randomUUID, subtle, webcrypto
-```
-
-`typeof crypto.createHmac` is `undefined`. So:
+## Hashing and HMAC
 
 | Need | Use | Sync? |
 |---|---|---|
@@ -30,62 +20,19 @@ async function hmac(keyBytes, msg) {
 }
 ```
 
-Because HMAC is async, **every signing entry point is async**, and that leads
-straight to the trap below.
-
-## The trap that costs a whole session
-
-**This runtime exits before an un-awaited promise settles.** A script that calls
-`main()` without `await`, or wraps its work in `(async () => { … })()`, exits
-**rc=0 with no output and no error**. A measured case had markers proving
-execution entered the async function and never reached the line after the first
-`await fetch` — nothing printed, nothing failed, exit code zero.
-
-`.jsh` files support **top-level `await`**. Use it:
-
-```js
-await main();          // correct — the last line of aws.jsh
-main();                // WRONG: silent, empty, rc=0
-(async()=>{…})();      // WRONG: same
-foo().then(print);     // WRONG: same
-```
-
-This bites hardest when you are *verifying* the signer rather than using it: a
-one-off check that wraps its work in an async IIFE prints nothing and exits 0, which
-reads as "the signer produced no output" when in fact the process left before
-`subtle.sign` resolved. Every HMAC call here is async, so **any** script that touches
-this file — a skill, a test, a scratch check — must `await` at top level. It has cost
-two separate people two attempts each.
-
-A `.jsh` cannot be checked with `node --check` (unsupported, exits 9). Syntax-check
-with `new Function('async function w(){' + src + '\n}')` — the async wrapper is
-required because of top-level `await`.
+Because HMAC is async, **every signing entry point is async**: `await` them.
+`.jsh` files support top-level `await`, and the last line of `aws.jsh` uses it.
 
 ## Requiring it
 
-**Verdict: a relative literal works once installed, and no workaround is needed.**
-That is what `aws.jsh` and `aws-ext.jsh` ship:
+A relative path works wherever the package is installed. That is what `aws.jsh`
+and `aws-ext.jsh` ship:
 
 ```js
 const sigv4 = require('./lib/sigv4.js');   // works at any install path
 ```
 
-Two independent constraints combine here, and only one of them is a limitation.
-
-**1. The specifier must be LITERAL.** The runtime pre-registers VFS modules by
-statically scanning literal require specifiers in the source, so a computed path
-fails even though the file exists and the string is byte-identical:
-
-```js
-const p = `${__dirname}/lib/sigv4.js`;
-const sigv4 = require(p);                  // FAILS: "Cannot find module"
-```
-
-Corollary for anyone writing a generic loader or a test harness: pre-register each
-target with a literal `require` first; dynamic forms then hit the module cache and
-work.
-
-**2. Resolution is script-relative, not cwd-relative.** Measured by invoking the
+**Resolution is script-relative, not cwd-relative.** Measured by invoking the
 same script from two different working directories:
 
 ```
@@ -94,9 +41,9 @@ $ cd /else/where   && mycmd     → resolved from <script-dir>/lib   (cwd /else/
 ```
 
 The path is resolved against the requiring file's `__dirname`, exactly like Node
-CJS. This is *why* the relative literal is safe: it stays correct whether the skill
-lives at `/workspace/skills/aws/scripts/`, in a build tree, or anywhere else, and
-no absolute path ever has to be baked into shipped source.
+CJS. This is *why* the relative path is safe: it stays correct wherever pnpm
+installs the package, in a build tree, or anywhere else, and no absolute path
+ever has to be baked into shipped source.
 
 **The one consequence to remember: `lib/` must travel with the script.** A lone copy
 of `aws.jsh` dropped into a directory with no sibling `lib/sigv4.js` cannot find the

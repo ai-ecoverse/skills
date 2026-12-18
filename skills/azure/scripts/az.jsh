@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // az.jsh — an Azure-CLI-compatible subset of Azure Resource Manager (ARM),
 // authenticated by piggybacking on an open, logged-in `portal.azure.com` tab.
 //
@@ -737,7 +738,6 @@ async function main() {
   try {
     return await route();
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err && err.message ? err.message : String(err), { prefix: 'az' });
   }
 }
@@ -759,7 +759,5 @@ module.exports = {
 };
 
 if (process.env.AZ_NO_MAIN !== '1') {
-  // MUST be awaited: the runtime exits before an un-awaited promise settles,
-  // which silently yields rc=0 and no output.
   await main();
 }

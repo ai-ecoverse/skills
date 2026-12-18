@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // fastly-ext.jsh — SLICC-only extensions to the `fastly` skill.
 //
 // The official Fastly CLI (github.com/fastly/cli) has NO billing command group:
@@ -656,7 +657,6 @@ async function main() {
       { prefix: 'fastly-ext' },
     );
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err.message, { prefix: 'fastly-ext' });
   }
 }

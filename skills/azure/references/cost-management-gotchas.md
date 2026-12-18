@@ -85,17 +85,8 @@ The default is deliberately **user-scoped and outside the installed skill tree**
 An install root is managed (an update may overwrite or relocate it), and in
 sandboxed runtimes *write* and *unlink* are separately gated — so a cache written
 under the skill directory can end up impossible to remove, which silently turns
-`--clear` into a lie and lets the cache grow without bound. `az-ext` therefore
-**refuses** a `--cache-dir` under `/workspace/skills/` outright, and refuses a
-relative path:
-
-```
-az-ext: Refusing to use /workspace/skills/azure/cache as the cache directory.
-/workspace/skills/ is the installed-skill tree: it is install-managed, and in
-sandboxed runtimes deletion there is gated separately from writing — so the
-cache could become impossible to clear.
-Use the default ($HOME/.cache/az-ext/cost), or pass --cache-dir <path>.
-```
+`--clear` into a lie and lets the cache grow without bound. `az-ext` refuses a
+relative `--cache-dir`.
 
 `cache --list` always prints the directory in use, so it doubles as "where is my
 cache?".

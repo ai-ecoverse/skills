@@ -16,8 +16,6 @@ description: >-
   Entra admin; subscriptions plus Cost Management, not a general VM/AKS
   resource-management CLI.
 allowed-tools: bash
-command: az
-script: scripts/az.jsh
 ---
 
 # Azure — subscriptions and Cost Management via the portal tab
@@ -30,6 +28,22 @@ CLI has no equivalent for: cost analysis that survives Azure's throttling.
 There is no `az` binary and no service principal here. Auth borrows the ARM token
 an open, signed-in **`portal.azure.com`** tab already holds in MSAL
 `sessionStorage`. It is validated locally, stored, and **never printed**.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `az` and `az-ext` to
+the `#!/usr/bin/env jsh` scripts `scripts/az.jsh` and `scripts/az-ext.jsh`,
+which share `scripts/arm-common.js`. It depends on
+`@ai-ecoverse/sliccy-browser`, which `az login --from-tab` uses to read the
+portal tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which az az-ext
+```
+
+`az-ext` runs `az login --from-tab` and `az account list` when it needs a token
+or the subscription list, so both must be on `PATH`.
 
 ## Quick start
 

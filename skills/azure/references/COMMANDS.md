@@ -187,8 +187,7 @@ re-spends throttle budget.
 The cache defaults to **`$HOME/.cache/az-ext/cost`** — user-scoped and outside
 the installed skill tree, because `--clear` must actually be able to delete.
 Override with `--cache-dir <abs-path>`, `AZ_EXT_CACHE_DIR`, or a `cacheDir`
-config key. A path under `/workspace/skills/` is refused, and so is a relative
-path. Rationale: [`cost-management-gotchas.md`](cost-management-gotchas.md).
+config key. A relative path is refused. Rationale: [`cost-management-gotchas.md`](cost-management-gotchas.md).
 
 ```
   fresh   1544fd656d7f MonthToDate  None     (none)      1 rows  0m old

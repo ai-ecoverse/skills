@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // aws.jsh — a working subset of the official AWS CLI (`aws`), implemented
 // directly against the AWS query/JSON APIs with a hand-rolled SigV4 signer.
 //
@@ -12,16 +13,10 @@
 // Auth: SigV4 over credentials from the environment (AWS_ACCESS_KEY_ID /
 // AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN — env wins, as in the real CLI) or
 // from skill.config() via `aws configure set`. Secrets are never printed.
-//
-// RUNTIME NOTE: everything here is awaited from top-level await. WebCrypto HMAC
-// is async and this runtime EXITS BEFORE AN UN-AWAITED PROMISE SETTLES — a bare
-// `main()` or `(async()=>{…})()` exits rc=0 with no output at all.
 
 const cli = require('sliccy:cli');
 const skill = require('sliccy:skill');
 const c = require('sliccy:color');
-// Literal require: this runtime pre-registers VFS modules by scanning literal
-// specifiers, so a computed path would fail with "Cannot find module".
 const sigv4 = require('./lib/sigv4.js');
 
 const SKILL_VERSION = '1.0.0';
@@ -712,7 +707,7 @@ async function cmdConfigureUnset(args) {
 
 async function cmdVersion() {
   cli.out(
-    `aws-skill/${SKILL_VERSION} (SLICC .jsh, SigV4 via WebCrypto — crypto.createHmac does not exist here)\n` +
+    `aws-skill/${SKILL_VERSION} (SLICC .jsh, SigV4 via WebCrypto)\n` +
       c.dim(`  cost explorer: https://${CE_HOST} (service ce, region ${CE_REGION})\n`) +
       c.dim(`  sts:           https://${STS_HOST} (service sts, region ${STS_REGION})\n`) +
       c.dim('  extensions:    aws-ext cost --help'),
@@ -768,6 +763,5 @@ try {
     );
   }
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw
   cli.die(err.message, { prefix: 'aws' });
 }

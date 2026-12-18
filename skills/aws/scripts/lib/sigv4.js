@@ -1,27 +1,12 @@
 // sigv4.js — AWS Signature Version 4 request signer for the SLICC .jsh runtime.
 //
-// WHY THIS FILE EXISTS
-// -------------------
-// SLICC's runtime is not stock Node. `require('crypto')` exposes only
-// randomFillSync, randomBytes, randomUUID, getRandomValues, createHash,
-// webcrypto and subtle — there is **no crypto.createHmac**, which every
-// published SigV4 snippet depends on. So:
-//
-//   hashing  → crypto.createHash('sha256')        (sync, present)
-//   HMAC     → globalThis.crypto.subtle           (async WebCrypto)
-//
-// Because WebCrypto HMAC is async, every signing entry point here is async.
-// The SLICC runtime **exits before an un-awaited promise settles**, so callers
-// must `await` these functions from `.jsh` top-level await. A bare `main()` or
-// `(async()=>{…})()` exits rc=0 with no output and no error.
-//
 // Verified against the official AWS `aws-sig-v4-test-suite` (34 cases, incl.
 // post-x-www-form-urlencoded and post-sts-token) — see
 // references/sigv4.md. Copy this file verbatim into any other SLICC skill that
 // needs to talk to an AWS API.
 //
 // Usage:
-//   const sigv4 = require('./lib/sigv4.js');   // literal path — see note below
+//   const sigv4 = require('./lib/sigv4.js');
 //   const signed = await sigv4.sign({
 //     method: 'POST', host: 'ce.us-east-1.amazonaws.com', path: '/',
 //     service: 'ce', region: 'us-east-1',
@@ -31,11 +16,6 @@
 //     credentials: { accessKeyId, secretAccessKey, sessionToken },
 //   });
 //   const res = await fetch(signed.url, { method: 'POST', headers: signed.headers, body: signed.body });
-//
-// NOTE on require(): this runtime pre-registers VFS modules by statically
-// scanning **literal** require specifiers. `require(somePathVariable)` fails
-// with "Cannot find module" even when the file exists. Always require this file
-// with a literal string.
 
 const nodeCrypto = require('node:crypto');
 
@@ -48,7 +28,13 @@ const TERMINATOR = 'aws4_request';
 /** sha256('') — the payload hash of every request with an empty body. */
 const EMPTY_PAYLOAD_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 /** Headers a signer must never sign: they are set or rewritten in transit. */
-const NEVER_SIGN = new Set(['authorization', 'connection', 'expect', 'user-agent', 'content-length']);
+const NEVER_SIGN = new Set([
+  'authorization',
+  'connection',
+  'expect',
+  'user-agent',
+  'content-length',
+]);
 
 // ─── Primitives ──────────────────────────────────────────────────────────────
 
@@ -64,7 +50,7 @@ function utf8(s) {
   return new TextEncoder().encode(s);
 }
 
-/** Hex SHA-256 of a string or byte sequence. Uses createHash, which exists. */
+/** Hex SHA-256 of a string or byte sequence. Uses createHash. */
 function sha256Hex(data) {
   const h = nodeCrypto.createHash('sha256');
   h.update(typeof data === 'string' ? data : Buffer.from(data));
@@ -75,7 +61,9 @@ function sha256Hex(data) {
  *  Uint8Array. Returns Uint8Array. Async because subtle.sign is async — this
  *  is the whole reason the signer is async. */
 async function hmacSha256(keyBytes, msg) {
-  const key = await subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
   const sig = await subtle.sign('HMAC', key, typeof msg === 'string' ? utf8(msg) : msg);
   return new Uint8Array(sig);
 }
@@ -180,7 +168,9 @@ function canonicalQuery(query) {
       else pairs.push([rfc3986(k), rfc3986(v)]);
     }
   }
-  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  pairs.sort((a, b) =>
+    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0
+  );
   return pairs.map(([k, v]) => `${k}=${v}`).join('&');
 }
 
@@ -251,7 +241,9 @@ function createStringToSign(amzdate, scope, canonicalRequest) {
 async function sign(opts) {
   const creds = opts.credentials || {};
   if (!creds.accessKeyId || !creds.secretAccessKey) {
-    throw new Error('sigv4.sign: credentials.accessKeyId and credentials.secretAccessKey are required');
+    throw new Error(
+      'sigv4.sign: credentials.accessKeyId and credentials.secretAccessKey are required'
+    );
   }
   if (!opts.service) throw new Error('sigv4.sign: service is required');
   if (!opts.region) throw new Error('sigv4.sign: region is required');
@@ -260,7 +252,9 @@ async function sign(opts) {
   // may legitimately repeat, and the AWS suite (get-header-value-order) checks
   // that repeats are joined in source order. An object would silently drop all
   // but the last.
-  const incoming = Array.isArray(opts.headers) ? opts.headers.slice() : Object.entries(opts.headers || {});
+  const incoming = Array.isArray(opts.headers)
+    ? opts.headers.slice()
+    : Object.entries(opts.headers || {});
   const findHeader = (name) => incoming.find(([k]) => String(k).trim().toLowerCase() === name);
 
   const host = opts.host || (findHeader('host') || [])[1];
@@ -307,7 +301,12 @@ async function sign(opts) {
     doubleEncode: opts.doubleEncode,
   });
   const stringToSign = createStringToSign(amzdate, scope, canonicalRequest);
-  const signingKey = await deriveSigningKey(creds.secretAccessKey, datestamp, opts.region, opts.service);
+  const signingKey = await deriveSigningKey(
+    creds.secretAccessKey,
+    datestamp,
+    opts.region,
+    opts.service
+  );
   const signature = hex(await hmacSha256(signingKey, stringToSign));
 
   const authorization =
@@ -319,7 +318,8 @@ async function sign(opts) {
   const wireHeaders = {};
   for (const [k, v] of entries) {
     const name = String(k).trim();
-    wireHeaders[name] = wireHeaders[name] === undefined ? String(v) : `${wireHeaders[name]},${String(v)}`;
+    wireHeaders[name] =
+      wireHeaders[name] === undefined ? String(v) : `${wireHeaders[name]},${String(v)}`;
   }
   wireHeaders.Authorization = authorization;
   // Services that want the token *outside* the signature still need it sent.
@@ -353,7 +353,9 @@ async function request(opts) {
   const res = await fetch(signed.url, {
     method: String(opts.method || 'GET').toUpperCase(),
     headers: signed.headers,
-    body: ['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase()) ? undefined : signed.body,
+    body: ['GET', 'HEAD'].includes(String(opts.method || 'GET').toUpperCase())
+      ? undefined
+      : signed.body,
   });
   const text = await res.text();
   let json;
@@ -393,7 +395,7 @@ function credentialsFromEnv(env) {
 function isExpiredCredentialError(bodyOrJson) {
   const s = typeof bodyOrJson === 'string' ? bodyOrJson : JSON.stringify(bodyOrJson || {});
   return /ExpiredToken|ExpiredTokenException|InvalidClientTokenId|TokenRefreshRequired|RequestExpired|SignatureDoesNotMatch/.test(
-    s,
+    s
   );
 }
 

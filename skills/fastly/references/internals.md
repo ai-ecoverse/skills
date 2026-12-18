@@ -103,7 +103,6 @@ reason.
   never leak into a URL, a header or the stored config.
 - Second-level subcommands are routed manually from `positional[0]` /
   `positional[1]`; `parseFlags().subcommand` only populates the first positional.
-- `cli.die` throws a `NodeExitError`, which the top-level `catch` must re-throw.
 
 ## Upstream reference
 

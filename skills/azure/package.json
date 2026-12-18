@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/azure",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The az and az-ext CLIs for jsh: Azure subscriptions and raw ARM calls with the token of a logged-in portal.azure.com tab, plus Cost Management analysis that survives Azure's throttling. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `az` and `az-ext` on PATH.",
+  "bin": {
+    "az": "scripts/az.jsh",
+    "az-ext": "scripts/az-ext.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

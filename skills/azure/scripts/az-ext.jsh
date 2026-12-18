@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // az-ext.jsh — SLICC-only extensions to the `azure` skill: Cost Management
 // analysis. The real Azure CLI has `az costmanagement query` only as a thin
 // passthrough with no analysis, and nothing at all for the Marketplace split
@@ -159,23 +160,7 @@ function cacheDir() {
   return cacheDirOverride || defaultCacheDir();
 }
 
-/**
- * Refuse a cache directory inside an installed-skill tree. This is a guard
- * against a footgun rather than a theoretical concern: files created there may
- * be impossible to remove afterwards, so `cache --clear` could not honour its
- * contract and the cache would grow without bound.
- */
 function assertUsableCacheDir(dir) {
-  if (/^\/workspace\/skills(\/|$)/.test(dir)) {
-    cli.die(
-      `Refusing to use ${dir} as the cache directory.\n` +
-        '/workspace/skills/ is the installed-skill tree: it is install-managed, and in\n' +
-        'sandboxed runtimes deletion there is gated separately from writing — so the\n' +
-        'cache could become impossible to clear.\n' +
-        `Use the default (${defaultCacheDir()}), or pass --cache-dir <path>.`,
-      { prefix: 'az-ext' }
-    );
-  }
   if (!dir.startsWith('/')) {
     cli.die(`--cache-dir must be an absolute path, got "${dir}".`, { prefix: 'az-ext' });
   }
@@ -1435,7 +1420,6 @@ async function main() {
   try {
     return await route();
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err && err.message ? err.message : String(err), { prefix: 'az-ext' });
   }
 }
@@ -1473,7 +1457,5 @@ module.exports = {
 };
 
 if (process.env.AZ_EXT_NO_MAIN !== '1') {
-  // MUST be awaited: the runtime exits before an un-awaited promise settles,
-  // which silently yields rc=0 and no output.
   await main();
 }
