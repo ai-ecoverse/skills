@@ -249,4 +249,4 @@ GET /venues/4b5a0c05f964a5200a4f28e3?v=20231001
 - Direct API calls with `oauth_token` param return 401 for this user's token
 - Page-context fetch from `app.foursquare.com` works because session cookies
   are sent automatically with `credentials: 'include'`
-- The `playwright-cli eval --tab=<id>` mechanism executes in the tab's context
+- `browser.fetch` from `sliccy:browser` runs the request in the tab's context

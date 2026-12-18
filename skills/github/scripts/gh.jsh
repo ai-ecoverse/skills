@@ -1,109 +1,11 @@
-// gh.jsh — GitHub CLI for SLICC agents (ported to jsh runtime extensions, PR #786)
+#!/usr/bin/env jsh
+// gh.jsh — GitHub CLI for SLICC agents
 // Usage: gh <command> <subcommand> [args] [owner/repo]
-//
-// ┌─────────────────────────────────────────────────────────────────────────────┐
-// │ MIGRATION NOTES                                                             │
-// │                                                                             │
-// │ Migrated to new APIs (PR #117, "feat(github): port gh.jsh to PR #786       │
-// │ runtime extensions"):                                                       │
-// │  • Colors: Custom `C` object → `c` global                                  │
-// │  • Formatting: Custom trunc(), pad(), table() → `fmt.trunc`, `fmt.col`,    │
-// │    `fmt.table`                                                              │
-// │  • Date formatting: Custom fmtDate() → `fmt.date(s, 'short')`              │
-// │  • Error handling: Custom die() → `cli.die()`                              │
-// │  • API calls: Custom api() fetch wrapper → single `http.client()` with     │
-// │    context-aware token function (req.method for read/write routing)         │
-// │  • Token resolution: Manual exec/env → `skill.token('github')` with        │
-// │    fallback to env var / git config for backward compat                     │
-// │  • Flag parsing: parseMondayFlags() → `process.argv.parseFlags()` used     │
-// │    at top level for cmd/sub routing; per-command flags still manual where   │
-// │    parseFlags()'s single-subcommand model doesn't fit 2-level routing      │
-// │  • Duration parsing: Custom parseDateFlag() → `time.parseDuration()`       │
-// │  • Help: console.log → `cli.help()` (exits 0 automatically)               │
-// │  • Output: JSON output → `cli.out()` for structured data                   │
-// │                                                                             │
-// │ Resolved after initial port (fixes in c4411949/f99c0395):                   │
-// │  • Token function now receives request context → single api client          │
-// │  • cli.die supports { prefix: 'gh' } → domain-specific error output        │
-// │  • fmt.date('locale') → "May 29, 2026" style available                     │
-// │  • http.client opts.raw:true → access response headers for pagination      │
-// │  • http.client timeoutMs → per-attempt timeout support                      │
-// │                                                                             │
-// │ Remaining patterns that stayed manual (as of the PR #117 port):            │
-// │  • 2-level command routing (parseFlags gives positional[0] as subcommand    │
-// │    but we need cmd+sub, so routing is explicit)                            │
-// │  • http.client throws on non-2xx — vars set existence check uses           │
-// │    try/catch for expected 404                                              │
-// │  • AI attribution device flow — too specialized for any runtime API        │
-// │  • Monday protocol outputs raw JSON (cli.out pretty-prints; using          │
-// │    console.log + JSON.stringify instead)                                    │
-// ├─────────────────────────────────────────────────────────────────────────────┤
-// │ FIX — explicit sliccy: module imports (this PR)                            │
-// │                                                                             │
-// │ The `.jsh` runtime no longer injects `skill`, `cli`, `fmt`, `c`, `http`,    │
-// │ `exec`, `time`, `pool` as bare globals. They still exist and work exactly  │
-// │ as before — they now must be obtained explicitly via                       │
-// │ `require('sliccy:<name>')`. This script's logic is unchanged; only the     │
-// │ following was needed:                                                      │
-// │  • Added explicit imports at the top of the file:                          │
-// │      const skill = require('sliccy:skill');                               │
-// │      const cli   = require('sliccy:cli');                                  │
-// │      const fmt   = require('sliccy:fmt');                                  │
-// │      const color = require('sliccy:color');  // see rename below           │
-// │      const http  = require('sliccy:http');                                 │
-// │      const exec  = require('sliccy:exec');                                 │
-// │      const time  = require('sliccy:time');   // only used by `monday`      │
-// │      const fs    = require('fs');             // plain node-ish builtin,   │
-// │                                                //  NOT a sliccy: module    │
-// │    (`pool` is not used anywhere in this script, so it was not imported.)   │
-// │  • RENAME: the old bare `c` global is now `require('sliccy:color')`, not   │
-// │    `sliccy:c` — every `color.xxx(...)` call site was renamed to `color.xxx(...)│
-// │    ` accordingly. This is the one change that touches call sites; every    │
-// │    other API (`cli.*`, `fmt.*`, `http.*`, `skill.*`, `time.*`, `exec()`)    │
-// │    keeps its exact old method names/signatures — no other call sites       │
-// │    changed.                                                                 │
-// │  • `process.argv.parseFlags()`: at migration time this looked gone, so a  │
-// │    local parseFlags() copy was added "for parity". The runtime helper is  │
-// │    back (attached non-enumerably to process.argv) and the local copy was  │
-// │    never wired into this script's routing (still manual two-level         │
-// │    cmd/sub dispatch, same as before), so the dead copy was removed.       │
-// │  • `skill.token('github')` and `exec('git remote get-url origin ...')`     │
-// │    both work correctly again now that they're properly required — no      │
-// │    change needed to the token-resolution or repo-inference logic itself.  │
-// ├─────────────────────────────────────────────────────────────────────────────┤
-// │ FOLLOW-UP (this commit) — real fixes found while triaging stale           │
-// │ Copilot review comments anchored to earlier, superseded commits:          │
-// │                                                                             │
-// │  • The Copilot comments themselves were stale (anchored to commits        │
-// │    before the sliccy:* correction above and describing code that no       │
-// │    longer exists — no local `colorsEnabled`/`process.stdout.isTTY` check,  │
-// │    no `process.env.GITHUB_TOKEN`-centric error message, no `.git/config`  │
-// │    file-parsing). But re-checking the underlying instincts against the    │
-// │    CURRENT code surfaced two real, distinct issues, fixed here:            │
-// │  • Missing-token path: previously `personalToken` could silently end up   │
-// │    `''` if `skill.token('github')` throws AND `git config github.token`   │
-// │    is empty AND `GITHUB_TOKEN` is unset — the failure only surfaced       │
-// │    later as an opaque HTTP 401 from `fail()`. Added an explicit upfront   │
-// │    `cli.die()` with an actionable message covering all three fallbacks.   │
-// │  • Repo inference (`inferRepo()`): `exec('git remote get-url origin')`    │
-// │    does not reliably resolve in this sandbox's git wrapper (observed to   │
-// │    echo back the literal argument instead of the configured URL) and,    │
-// │    like most git subcommands here, only behaves correctly when cwd is     │
-// │    exactly the repo root — it does not walk up to find `.git` the way     │
-// │    real git normally does. Fixed by resolving the repo root explicitly    │
-// │    via `git rev-parse --show-toplevel` (confirmed to walk up parent       │
-// │    directories correctly) and then reading the origin URL from that       │
-// │    root specifically via `git -C <root> config --get remote.origin.url`   │
-// │    (confirmed origin-specific and subdirectory-safe). This limitation     │
-// │    pre-dates this PR — the same `git remote get-url origin` call is       │
-// │    present unchanged on `main` today — so this is a genuine improvement,  │
-// │    not a regression fix.                                                  │
-// └─────────────────────────────────────────────────────────────────────────────┘
 
 const skill = require('sliccy:skill');
 const cli = require('sliccy:cli');
 const fmt = require('sliccy:fmt');
-const color = require('sliccy:color'); // renamed from bare `c` global
+const color = require('sliccy:color');
 const http = require('sliccy:http');
 const { buildPrWatchFilter, composePrWatchFilter, findWatchWebhook } = require('./pr-watch-filter.js');
 const { assignField } = require('./assign-field.js');
@@ -111,10 +13,7 @@ const { applyPrEdit, buildPrEditPlan } = require('./pr-edit.js');
 
 // Single POSIX-shell-quote a value for safe interpolation into an exec()
 // command line (exec runs through the jsh shell bridge).
-// All of stdin as text. fs.readFileSync(0) reads it on SLICC 6, in slicc-jsh
-// (SLICC 7) and in Node alike; process.stdin.read() returns the whole buffer
-// only on SLICC 6 (a stream returns null until data arrives). A terminal is
-// not waited on: it counts as empty stdin.
+// All of stdin as text. A terminal is not waited on: it counts as empty stdin.
 function readStdinText() {
   if (process.stdin && process.stdin.isTTY) return '';
   return require('fs').readFileSync(0, 'utf8');
@@ -126,7 +25,7 @@ function escapeShellArg(value) {
 
 const exec = require('sliccy:exec');
 const time = require('sliccy:time'); // only used by `monday`
-const fs = require('fs'); // plain node-ish builtin, not a sliccy: module
+const fs = require('fs');
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
 // Token resolution is deferred until after --help / --version (slicc#2921).
@@ -148,9 +47,9 @@ async function resolvePersonalToken() {
   if (!personalToken) {
     cli.die(
       "No GitHub token available. skill.token('github') failed, `git config github.token` is unset, " +
-      'and GITHUB_TOKEN is not set in the environment. Run `oauth-token github` to obtain a token, then ' +
-      'either let skill.token(\'github\') pick it up automatically or set it explicitly with ' +
-      '`export GITHUB_TOKEN="$(oauth-token github)"` or `git config github.token "$(oauth-token github)"`.',
+      'and GITHUB_TOKEN is not set in the environment. Run `jerk github create` to sign in, then ' +
+      'retry: skill.token(\'github\') picks the token up from jerk. Or set one explicitly with ' +
+      '`export GITHUB_TOKEN=<token>` or `git config github.token <token>`.',
       { prefix: 'gh' }
     );
   }
@@ -3734,8 +3633,7 @@ async function repoClone(args) {
           cli.die(`repo clone: destination '${dir}' already exists and is not empty`);
         }
       }
-    } catch (e) {
-      if (e?.name === 'NodeExitError') throw e; // re-throw cli.die
+    } catch {
       /* stat threw because the path does not exist — that's fine */
     }
   }
@@ -4088,7 +3986,6 @@ async function apiPassthrough(args) {
     }
     if (includeHeaders && (result.status < 200 || result.status >= 300)) process.exit(1);
   } catch (e) {
-    if (e?.name === 'NodeExitError') throw e;
     fail('api ' + path, e);
   }
 }
@@ -4433,7 +4330,6 @@ async function mcpPassthrough(args) {
         );
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die('mcp ' + sub + ' failed: ' + (err.body?.message || err.message), { prefix: 'gh mcp' });
   }
 }
@@ -5180,7 +5076,6 @@ if (argv[0] === 'mcp' && argv[1] === 'server-card') {
   try {
     await cmdMcpServerCard(argv.slice(2));
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die('mcp server-card failed: ' + (err.body?.message || err.message), { prefix: 'gh mcp' });
   }
   process.exit(0);
@@ -5225,6 +5120,5 @@ if (!sub || !dispatch[cmd][sub]) {
 try {
   await dispatch[cmd][sub]();
 } catch (err) {
-  if (err.name === 'NodeExitError') throw err; // re-throw exit signals
   cli.die(cmd + ' ' + sub + ' failed: ' + (err.body?.message || err.message), { prefix: 'gh' });
 }

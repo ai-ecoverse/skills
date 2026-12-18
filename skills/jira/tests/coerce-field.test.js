@@ -6,7 +6,7 @@
 // string and Jira answered 400 "Could not find valid 'id' or 'name' in security level
 // object", which made the command's own required-field hint impossible to follow.
 
-import test, { is, same } from 'tst';
+import test, { is } from 'tst';
 import { coerceFieldValue } from '../lib/field-values.js';
 
 // Shaped like a real createmeta, with the field types measured from a live DCSV Task:
@@ -51,25 +51,25 @@ const META = {
 const coerce = (id, v) => coerceFieldValue(META, id, v);
 
 test('an allowed value named by the user is sent as the id Jira demands', () => {
-  same(coerce('security', 'Not a Security Issue'), { id: '11900' });
-  same(coerce('customfield_12900', 'Altai'), { id: '131916' });
+  is(coerce('security', 'Not a Security Issue'), { id: '11900' });
+  is(coerce('customfield_12900', 'Altai'), { id: '131916' });
 });
 
 test('matching is case- and whitespace-insensitive', () => {
-  same(coerce('security', 'not a security issue'), { id: '11900' });
-  same(coerce('security', '  Not a Security Issue  '), { id: '11900' });
-  same(coerce('customfield_12900', 'ALTAI'), { id: '131916' });
+  is(coerce('security', 'not a security issue'), { id: '11900' });
+  is(coerce('security', '  Not a Security Issue  '), { id: '11900' });
+  is(coerce('customfield_12900', 'ALTAI'), { id: '131916' });
 });
 
 test('an option is matchable by name, by value, or by its id', () => {
-  same(coerce('customfield_12900', 'Alps'), { id: '131917' });
-  same(coerce('customfield_12900', '131917'), { id: '131917' });
-  same(coerce('security', '11800'), { id: '11800' });
+  is(coerce('customfield_12900', 'Alps'), { id: '131917' });
+  is(coerce('customfield_12900', '131917'), { id: '131917' });
+  is(coerce('security', '11800'), { id: '11800' });
 });
 
 test('an option without an id falls back to the shape it does carry', () => {
-  same(coerce('customfield_14101', 'Unspecified'), { value: 'Unspecified' });
-  same(coerce('customfield_15000', 'Not Required'), { name: 'Not Required' });
+  is(coerce('customfield_14101', 'Unspecified'), { value: 'Unspecified' });
+  is(coerce('customfield_15000', 'Not Required'), { name: 'Not Required' });
 });
 
 test('an array-typed field is wrapped, because Jira rejects a bare object there', () => {
@@ -106,6 +106,6 @@ test('an unmatched name is passed through so Jira reports it, never dropped', ()
 test('a non-string value is returned as-is', () => {
   const labels = ['Cloud=DocumentCloud', 'Non-FedRAMP'];
   is(coerce('labels', labels), labels);
-  same(coerce('security', { id: '11900' }), { id: '11900' });
+  is(coerce('security', { id: '11900' }), { id: '11900' });
   is(coerce('customfield_10001', 42), 42);
 });

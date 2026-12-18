@@ -20,6 +20,17 @@ allowed-tools: bash
 normalized results. It is designed for agent use: clean flags, structured JSON
 output, and graceful fallbacks.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `search` to the
+`#!/usr/bin/env jsh` script `scripts/search.jsh`, which loads `scripts/html.js`
+next to it. It needs no other package.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which search
+```
+
 ## Authentication
 
 Set API keys as environment variables (or via SLICC secrets):
@@ -149,18 +160,17 @@ and 10 to 20 minutes each. `cost` reports per-scoop spend.
 
 ### Share keys by path, never by value
 
-Keys live in a shared env file (on this machine `/shared/.search-keys.env`). Name
-the file in the brief and let the scoop load it:
+Keep the keys in an env file the scoop can read (for example
+`~/.config/search/keys.env`). Name the file in the brief and let the scoop load it:
 
 ```
-prompt: "Load the search keys with `set -a; . /shared/.search-keys.env; set +a`, then search …"
+prompt: "Load the search keys with `set -a; . ~/.config/search/keys.env; set +a`, then search …"
 ```
 
-Never paste a key value into a prompt: prompts are persisted, to the transcript
-and to `/shared/scoop-notifications/*.md`. A scoop's default `writablePaths`
-include `/shared/`, so a key file there is already readable; if you narrow the
-sandbox, keep its directory visible or `search` fails with a missing-key error
-naming the env var.
+Never paste a key value into a prompt: prompts are persisted with the transcript
+and the scoop's notifications. If you narrow a scoop's sandbox, keep the key
+file's directory readable, or `search` fails with a missing-key error naming the
+env var.
 
 ### Pre-approve paths at creation time
 
@@ -173,7 +183,7 @@ Grant them at creation:
 ```
 scoop_scoop({
   name: "tos-research",
-  writablePaths: ["/shared/research/tos/", "/.playwright/",
+  writablePaths: ["<report dir>/", "/.playwright/",
     "/.playwright/snapshots/", "/.playwright/screenshots/", "/.playwright/session.md"],
   prompt: "<self-contained brief>"
 })
@@ -186,23 +196,22 @@ inert, and are the ones worth persisting as standing approvals.
 ### `curl` first, browser when the page is a shell
 
 `curl` plus `html-to-markdown` is right for text-heavy documentation and legal
-pages, and stays the default. Pipe the page in (`curl -sL <url> | html-to-markdown`),
-which works on SLICC 6 and 7; SLICC 7's converter reads a file only with
-`--input <file>`, and keeps tables as Markdown tables only with `--plugin-table`
-(SLICC 6's has no table option and rejects the flag). Switch to `playwright-cli` when:
+pages, and stays the default. Pipe the page in (`curl -sL <url> | html-to-markdown`);
+the converter reads a file only with `--input <file>`, and keeps tables as
+Markdown tables only with `--plugin-table`. Switch to `playwright-cli` when:
 
 | Symptom | Observed |
 |---|---|
 | Body arrives empty or as a JS shell | A vendor trust portal served `curl` an empty shell; the decisive PDF was two clicks away in a real tab. |
 | Numbers are rendered client-side | A benchmark site's per-task dollar figures and another vendor's chart were unreachable any other way. |
-| A table's meaning lives in per-cell markup | `html-to-markdown` flattened per-plan checkmark tables — exactly the information being researched. On SLICC 7 try `--plugin-table` first; icon-only cells still come back empty. |
+| A table's meaning lives in per-cell markup | `html-to-markdown` flattened per-plan checkmark tables — exactly the information being researched. Try `--plugin-table` first; icon-only cells still come back empty. |
 
 The productive hybrid is a tab for the DOM and `curl` for the asset:
 
 ```bash
 playwright-cli tab-list          # re-read before every --tab use; ids are shared across agents
 playwright-cli eval --tab=<id> "Array.from(document.querySelectorAll('a[href$=\".pdf\"]')).map(a => a.href)"
-curl -sL "<href from the DOM>" -o /shared/research/tos/src/terms.pdf
+curl -sL "<href from the DOM>" -o "<report dir>/src/terms.pdf"
 ```
 
 That is how a gated-looking document turned out to need no login: the href
@@ -214,8 +223,8 @@ are in `man playwright-cli`.
 Research that cannot be re-checked is not research, and measured figures move: a
 third-party cost-per-task metric shifted 13 to 14 percent inside a week, and a
 two-model ranking reversed inside a quarter. Instruct the scoop to write its
-report to a file under `/shared/`, print only a short summary to stdout, and
-include:
+report to a file in a directory the cone can read, print only a short summary to
+stdout, and include:
 
 - a URL and a short verbatim quote per factual claim;
 - the effective or last-updated date wherever the source is a living document;

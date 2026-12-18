@@ -1,0 +1,18 @@
+{
+  "name": "@ai-ecoverse/github",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The gh CLI for jsh: GitHub's REST API with the real GitHub CLI's syntax — pull requests (diff, edit, checks, merge and merge queue, watch), issues, Actions runs and logs, releases, search, variables, branches, contents, repos, Projects (v2), notifications, raw `gh api` and GitHub's MCP server. The token comes from skill.token('github'). `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `gh` on PATH.",
+  "bin": {
+    "gh": "scripts/gh.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

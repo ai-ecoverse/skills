@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/swarm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The swarm CLI for jsh: Foursquare/Swarm check-ins, venue history, venue search and detail, and check-in stats from a logged-in app.foursquare.com tab. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `swarm` on PATH.",
+  "bin": {
+    "swarm": "scripts/swarm.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

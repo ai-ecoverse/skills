@@ -5,7 +5,7 @@
 `gh.jsh` (this skill's CLI) has a first-class `pr watch`/`pr unwatch` pair that automates everything in this recipe — wiring up a SLICC webhook, registering it as a real GitHub repository webhook, and tearing both down again. Prefer this over doing it by hand:
 
 ```bash
-gh.jsh pr watch 151 --scoop <your-scoop-name>
+gh pr watch 151 --scoop <your-scoop-name>
 # -> Watching PR #151 in owner/repo
 #    SLICC webhook:  <id> (pr-owner-repo-151-watch) → <your-scoop-name>
 #    GitHub hook:    <id>
@@ -13,11 +13,11 @@ gh.jsh pr watch 151 --scoop <your-scoop-name>
 #                     issue_comment, check_run, check_suite, status
 #    Stop watching:  gh pr unwatch 151 owner/repo
 
-gh.jsh pr watch 151 --filter "e => e.body.action !== 'synchronize'" --scoop <your-scoop-name>
+gh pr watch 151 --filter "e => e.body.action !== 'synchronize'" --scoop <your-scoop-name>
 # same, but drops noisy `synchronize` events before they reach the scoop
 # (ANDed with the automatic PR-scoped filter)
 
-gh.jsh pr unwatch 151
+gh pr unwatch 151
 # -> Stopped watching PR #151 in owner/repo
 #    Removed SLICC webhook:  <id>
 #    Removed GitHub hook:    <id>
@@ -78,7 +78,7 @@ The `pull_request` webhook event fires with `action: "closed"` both when a PR is
 Either way, once the PR is closed (merged or not), stop watching — now a one-liner instead of two raw API calls:
 
 ```bash
-gh.jsh pr unwatch <num> <owner>/<repo>
+gh pr unwatch <num> <owner>/<repo>
 ```
 
 ## Manual equivalent (if you need it outside `gh.jsh`)
@@ -94,7 +94,7 @@ webhook create --scoop github-skill-migration-scoop --name pr-150-watcher
 webhook list
 # qs7tes6s6dnq  pr-150-watcher  <url>  -> github-skill-migration-scoop
 
-TOKEN=$(oauth-token github)
+TOKEN=$(jerk github get --reveal)
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
   https://api.github.com/repos/ai-ecoverse/skills/hooks \
   -d '{
@@ -122,8 +122,7 @@ GitHub returns the new hook's numeric `id` in the response — keep it, it's nee
 
 ```bash
 # Stop the SLICC-side delivery first — a webhook with no live PR behind it is exactly
-# the "orphaned watcher" case /workspace/skills/automation/SKILL.md's "Don't" section
-# warns about.
+# the "orphaned watcher" case the automation skill's "Don't" section warns about.
 webhook delete qs7tes6s6dnq
 
 # Remove the GitHub-side repo hook too, so it doesn't linger as a dangling
@@ -140,7 +139,7 @@ webhook create --scoop github-skill-migration-scoop --name pr-150-watcher
 # -> webhook id: qs7tes6s6dnq, scoop: github-skill-migration-scoop
 
 # 2. Wire up the source (GitHub side) — see the curl body above
-TOKEN=$(oauth-token github)
+TOKEN=$(jerk github get --reveal)
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
   https://api.github.com/repos/ai-ecoverse/skills/hooks -d '{...}'
 # -> GitHub hook id: 650597302

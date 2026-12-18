@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,11 +5,12 @@ import test, { fail, is, ok } from 'tst';
 import * as _assignFieldMod from '../scripts/assign-field.js';
 import * as _prEditMod from '../scripts/pr-edit.js';
 import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import { exitGate, readScript } from './seven.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const target = path.resolve(__dirname, '../scripts/gh.jsh');
-const source = fs.readFileSync(target, 'utf8');
+const source = readScript(target);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 class NodeExitError extends Error {
@@ -25,6 +25,10 @@ async function runGh(args, scenario = {}) {
   const calls = [];
   const stdout = [];
   const stderr = [];
+  const gate = exitGate(
+    (message, exitCode) => new NodeExitError(message, exitCode),
+    () => [calls, stdout, stderr]
+  );
   let stdinReadCount = 0;
   const record = (method) => async (requestPath, options) => {
     calls.push({ method, path: requestPath, options });
@@ -44,11 +48,11 @@ async function runGh(args, scenario = {}) {
   };
   const cli = {
     die: (message, options) => {
-      throw new NodeExitError(String(message), options?.exitCode ?? 1);
+      gate.exit(String(message), options?.exitCode ?? 1);
     },
     help: (message) => {
       stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      gate.exit('help', 0);
     },
     out: (value) => stdout.push(JSON.stringify(value)),
     warn: (message) => stderr.push(String(message)),
@@ -62,8 +66,6 @@ async function runGh(args, scenario = {}) {
   exec.spawn = exec;
   exec.start = exec;
   const fileSystem = {
-    // stdin: gh reads it whole with readFileSync(0), which works on SLICC 6,
-    // slicc-jsh and Node (ai-ecoverse/skills#488).
     readFileSync: (fd, encoding) => {
       if (fd !== 0 || encoding !== 'utf8') throw new Error(`unexpected readFileSync(${fd})`);
       stdinReadCount++;
@@ -71,9 +73,6 @@ async function runGh(args, scenario = {}) {
       if (scenario.stdinError) throw scenario.stdinError;
       return scenario.stdin ?? '';
     },
-    // Node's fs (slicc-jsh, SLICC 7; SLICC 6 serves it too): files come from
-    // fs.promises; the SLICC 6-only readFile-without-callback and readFileBinary
-    // are absent (ai-ecoverse/skills#487).
     promises: {
       readFile: async (filePath, encoding) => {
         if (scenario.bodyFiles && Object.hasOwn(scenario.bodyFiles, filePath)) {
@@ -114,7 +113,7 @@ async function runGh(args, scenario = {}) {
     // Node semantics (slicc-jsh): a stream, whose read() has nothing yet.
     stdin: { isTTY: false, read: () => null },
     exit: (code) => {
-      throw new NodeExitError('exit', code);
+      gate.exit('exit', code);
     },
   };
   const mockConsole = {
@@ -131,9 +130,9 @@ async function runGh(args, scenario = {}) {
       mockConsole,
       async () => fail('unexpected fetch')
     );
-    return { calls, stdinReadCount, stdout, stderr };
+    return { error: gate.settle(), calls, stdinReadCount, stdout, stderr };
   } catch (error) {
-    return { error, calls, stdinReadCount, stdout, stderr };
+    return { error: gate.settle(error), calls, stdinReadCount, stdout, stderr };
   }
 }
 

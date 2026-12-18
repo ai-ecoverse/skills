@@ -8,15 +8,26 @@ allowed-tools: bash
 
 Direct API access to Foursquare/Swarm check-in history via the v2 API
 (`api.foursquare.com/v2/`). Auth is **page-context fetch** through
-`playwright-cli eval`: the script finds an open `app.foursquare.com` browser
-tab and issues `fetch(..., { credentials: 'include' })` from inside the page,
-so the session cookies are sent automatically. No API token, no client
-credentials, no separate config — zero-config as long as the Foursquare web
-app is open in the browser.
+`sliccy:browser`: the script finds an open `app.foursquare.com` browser tab and
+issues every request from inside the page with `credentials: 'include'`, so the
+session cookies are sent automatically. No API token, no client credentials, no
+separate config — zero-config as long as the Foursquare web app is open in the
+browser.
 
 If no `app.foursquare.com` tab is open, the command prints an error and
 exits. Open <https://app.foursquare.com> in the browser, wait for the page to
 load, then retry.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `swarm` to the
+`#!/usr/bin/env jsh` script `scripts/swarm.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which swarm
+```
 
 ## Quick start
 

@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // search.jsh — multi-provider web search for SLICC agents.
 //
 // Queries Brave, Exa, Tavily or Kagi and returns one normalized result shape so
@@ -664,7 +665,6 @@ async function main() {
       used = id;
       break;
     } catch (err) {
-      if (err && err.name === 'NodeExitError') throw err;
       let message = err && err.message ? err.message : String(err);
       if (err && (err.status === 401 || err.status === 403 || err.authFailed)) {
         message += `\n  ${p.env} was rejected — check that the key is valid and its plan covers this endpoint.`;
@@ -690,6 +690,5 @@ async function main() {
 }
 
 await main().catch((err) => {
-  if (err && err.name === 'NodeExitError') throw err; // mandatory re-throw
   cli.die(err && err.message ? err.message : String(err), { prefix: PREFIX });
 });

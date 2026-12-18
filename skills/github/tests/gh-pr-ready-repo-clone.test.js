@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,11 +5,12 @@ import test, { fail, is, ok } from 'tst';
 import * as _assignFieldMod from '../scripts/assign-field.js';
 import * as _prEditMod from '../scripts/pr-edit.js';
 import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import { exitGate, readScript } from './seven.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const target = path.resolve(__dirname, '../scripts/gh.jsh');
-const source = fs.readFileSync(target, 'utf8');
+const source = readScript(target);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 class NodeExitError extends Error {
@@ -25,6 +25,10 @@ async function runGh(args, scenario = {}) {
   const calls = [];
   const stdout = [];
   const stderr = [];
+  const gate = exitGate(
+    (message, exitCode) => new NodeExitError(message, exitCode),
+    () => [calls, stdout, stderr, execResults]
+  );
   const record = (method) => async (requestPath, options) => {
     calls.push({ method, path: requestPath, options });
     if (scenario.failWrite) throw { body: { message: 'boom' } };
@@ -54,11 +58,11 @@ async function runGh(args, scenario = {}) {
   };
   const cli = {
     die: (message, options) => {
-      throw new NodeExitError(String(message), options?.exitCode ?? 1);
+      gate.exit(String(message), options?.exitCode ?? 1);
     },
     help: (message) => {
       stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      gate.exit('help', 0);
     },
     out: (value) => stdout.push(JSON.stringify(value)),
     warn: (message) => stderr.push(String(message)),
@@ -71,7 +75,7 @@ async function runGh(args, scenario = {}) {
   const execResults = [];
   const exec = async (command) => {
     if (scenario.inferredRepo && command.includes('rev-parse --show-toplevel')) {
-      return { stdout: '/workspace/repo\n', stderr: '', exitCode: 0 };
+      return { stdout: '/home/repo\n', stderr: '', exitCode: 0 };
     }
     if (scenario.inferredRepo && command.includes('config --get remote.origin.url')) {
       return { stdout: `git@github.com:${scenario.inferredRepo}.git\n`, stderr: '', exitCode: 0 };
@@ -84,8 +88,6 @@ async function runGh(args, scenario = {}) {
     return { stdout: '', stderr: '', exitCode: 0 };
   };
   exec.start = exec;
-  // Node's fs (slicc-jsh, SLICC 7; SLICC 6 serves it too): fs.promises only;
-  // the SLICC 6-only promise dialect is absent (ai-ecoverse/skills#487).
   const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   const fileSystem = {
     promises: {
@@ -133,7 +135,7 @@ async function runGh(args, scenario = {}) {
     env: {},
     stdin: { read: async () => '' },
     exit: (code) => {
-      throw new NodeExitError('exit', code);
+      gate.exit('exit', code);
     },
   };
   const mockConsole = {
@@ -150,9 +152,9 @@ async function runGh(args, scenario = {}) {
       mockConsole,
       async () => fail('unexpected fetch')
     );
-    return { calls, stdout, stderr, execResults };
+    return { error: gate.settle(), calls, stdout, stderr, execResults };
   } catch (error) {
-    return { error, calls, stdout, stderr, execResults };
+    return { error: gate.settle(error), calls, stdout, stderr, execResults };
   }
 }
 

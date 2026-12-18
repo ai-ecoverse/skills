@@ -1,15 +1,6 @@
+#!/usr/bin/env jsh
 // swarm.jsh — Foursquare/Swarm check-in history CLI
-// Ported to jsh runtime extensions (PR #786)
-//
-// Migrated:
-//  • Colors: raw ANSI constants → c global
-//  • Flag parsing: custom parseFlag() → process.argv.parseFlags()
-//  • Tab discovery: exec('playwright-cli tab-list') + regex → browser.findTab()
-//  • API calls: exec('playwright-cli eval') + double-JSON-unwrap → browser.fetch()
-//  • Date formatting: custom formatDate() → fmt.date(ts*1000, 'locale')
-//  • Error handling: console.error + process.exit → cli.die / cli.help
 
-// ─── Runtime bridges (sliccy: virtual modules; bare globals hard-cut in slicc#786) ──
 const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
 const c = require('sliccy:color');
