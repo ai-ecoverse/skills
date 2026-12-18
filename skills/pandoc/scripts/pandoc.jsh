@@ -1,6 +1,4 @@
 #!/usr/bin/env jsh
-// pandoc.src.js — Pandoc + Typst document conversion CLI for SLICC
-//
 // Runtime: pandoc-wasm (GPL-2.0-or-later) + typst-wasm (MIT). Load pandoc WASM
 // bytes via fs.readFileBinary; import createPandocInstance from the prebuilt
 // pandoc-core.cjs via require('./pandoc-core.cjs') — dynamic import() of VFS paths
@@ -14,7 +12,8 @@ const zlib = require('zlib');
 const cli = require('sliccy:cli');
 const exec = require('sliccy:exec');
 const color = require('sliccy:color');
-const DEPS = ['pandoc-wasm@1.1.0', 'typst-wasm', '@typst-wasm/fonts'];
+const PANDOC_WASM_VERSION = '1.2.0';
+const DEPS = [`pandoc-wasm@${PANDOC_WASM_VERSION}`, 'typst-wasm', '@typst-wasm/fonts'];
 const PANDOC_WASM = '/workspace/node_modules/pandoc-wasm/src/pandoc.wasm';
 const TYPST_ENGINE = '/workspace/node_modules/typst-wasm/dist/engine';
 const FONT_DIR = '/workspace/node_modules/@typst-wasm/fonts/dist/files';
@@ -47,7 +46,7 @@ FONTS
   Example: TYPST_FONT_PATHS=/workspace/node_modules/source-serif/OTF
 
 INSTALL
-  One-time: ipk add pandoc-wasm@1.1.0 typst-wasm @typst-wasm/fonts (~90MB WASM).
+  One-time: ipk add ${DEPS.join(' ')} (~90MB WASM).
 
 FLAGS
   -f, --from <fmt>   Input format (convert)
@@ -134,6 +133,15 @@ async function depsInstalled() {
   }
 }
 
+async function pandocWasmVersion() {
+  try {
+    const raw = await fs.promises.readFile('/workspace/node_modules/pandoc-wasm/package.json', 'utf8');
+    return String(JSON.parse(raw).version || '');
+  } catch {
+    return null;
+  }
+}
+
 async function ensureDeps() {
   if (await depsInstalled()) return;
   cli.die(
@@ -143,7 +151,7 @@ async function ensureDeps() {
 }
 
 async function cmdInstall() {
-  if (await depsInstalled()) {
+  if ((await depsInstalled()) && (await pandocWasmVersion()) === PANDOC_WASM_VERSION) {
     console.log(
       color.green('✓') + ' pandoc-wasm, typst-wasm, and @typst-wasm/fonts already installed'
     );
@@ -153,11 +161,24 @@ async function cmdInstall() {
   if (r.exitCode !== 0) {
     cli.die(`ipk add failed (exit ${r.exitCode}): ${r.stderr || r.stdout}`, { prefix: 'pandoc' });
   }
-  console.log(color.green('✓') + ' installed pandoc-wasm@1.1.0, typst-wasm, @typst-wasm/fonts');
+  const version = await pandocWasmVersion();
+  if (version !== PANDOC_WASM_VERSION) {
+    cli.die(
+      `ipk add ran, but /workspace/node_modules/pandoc-wasm is ${version || 'missing'}, not ${PANDOC_WASM_VERSION} — install pandoc-wasm@${PANDOC_WASM_VERSION} there and retry`,
+      { prefix: 'pandoc' }
+    );
+  }
+  console.log(color.green('✓') + ` installed ${DEPS.join(', ')}`);
 }
 
 async function getPandoc() {
   await ensureDeps();
+  const version = await pandocWasmVersion();
+  if (version !== PANDOC_WASM_VERSION) {
+    cli.warn(
+      `pandoc-wasm ${version || 'unknown'} is installed but this pandoc expects ${PANDOC_WASM_VERSION} — run: pandoc install`
+    );
+  }
   const { createPandocInstance } = require('./pandoc-core.cjs');
   const wasm = await loadWasmBytes(PANDOC_WASM);
   return await createPandocInstance(wasm);

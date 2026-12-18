@@ -35,7 +35,7 @@ Runtime WASM packages (~90MB total) are installed on demand:
 
 ```bash
 pandoc install
-# equivalent: ipk add pandoc-wasm@1.1.0 typst-wasm @typst-wasm/fonts
+# equivalent: ipk add pandoc-wasm@1.2.0 typst-wasm @typst-wasm/fonts
 ```
 
 ## Commands
@@ -112,6 +112,8 @@ pandoc query version
 ## Maintainers
 
 Rebuild `scripts/pandoc-core.cjs` from `pandoc-wasm/src/core.js` via
-`npm run build` in `scripts/`. `pandoc.jsh` is `pandoc.src.js` with the
-`#!/usr/bin/env jsh` line on top (no esbuild bundle of the CLI — only the pandoc
-core glue is prebuilt).
+`npm run build` in `scripts/`, and keep `PANDOC_WASM_VERSION` in
+`scripts/pandoc.jsh` (the `pandoc-wasm` that `pandoc install` fetches) equal to
+the `pandoc-wasm` version in `scripts/package.json`; `tests/pin.test.js` fails
+when they or the docs disagree. `pandoc.jsh` is the CLI itself (no esbuild bundle
+of the CLI — only the pandoc core glue is prebuilt).
