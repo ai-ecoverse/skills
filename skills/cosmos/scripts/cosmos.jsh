@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // cosmos.jsh - Augment Code "Cosmos" agent sessions from the shell.
 //
 // Cosmos (https://cosmos.augmentcode.com) runs coding agents ("sessions"). Each
@@ -963,6 +964,5 @@ async function main() {
 }
 
 await main().catch((err) => {
-  if (err && err.name === 'NodeExitError') throw err; // mandatory re-throw
   cli.die(err && err.message ? err.message : String(err), { prefix: PREFIX });
 });
