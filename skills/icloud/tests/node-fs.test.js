@@ -3,10 +3,9 @@ import path from 'node:path';
 import test, { is, ok } from 'tst';
 import { nodeFs } from './node-fs.js';
 
-// calendar create --from-json reads the events file with Node's fs.promises,
-// which works on SLICC 6 and on slicc-jsh (SLICC 7); the SLICC 6 promise
-// dialect fails under Node semantics (ai-ecoverse/skills#487). This runs the
-// shipped command and its helpers as a dry run (no iCloud tab, no network).
+// calendar create --from-json reads the events file with Node's fs.promises
+// (ai-ecoverse/skills#487). This runs the shipped command and its helpers as a
+// dry run (no iCloud tab, no network).
 const SOURCE = fs.readFileSync(path.join(process.cwd(), 'scripts/icloud.jsh'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -33,7 +32,9 @@ function load(source, names, scope) {
 }
 void AsyncFunction;
 
-const HELPERS = [...SOURCE.matchAll(/^(?:async )?function (\w+)\(/gm)].map((m) => m[1]).filter((n) => n !== 'findICloudTab');
+const HELPERS = [...SOURCE.matchAll(/^(?:async )?function (\w+)\(/gm)]
+  .map((m) => m[1])
+  .filter((n) => n !== 'findICloudTab');
 
 test('a dry run reads the --from-json events file', async () => {
   const events = [{ title: 'Standup', start: '2026-10-20T09:00', end: '2026-10-20T09:15' }];
@@ -46,7 +47,7 @@ test('a dry run reads the --from-json events file', async () => {
     cli: {
       die: (m) => {
         dies.push(m);
-        throw Object.assign(new Error(m), { name: 'NodeExitError' });
+        throw Object.assign(new Error(m), { name: 'ProgramExit' });
       },
       out: (v) => out.push(JSON.stringify(v)),
     },
@@ -60,7 +61,7 @@ test('a dry run reads the --from-json events file', async () => {
       json: true,
     });
   } catch (e) {
-    if (e.name !== 'NodeExitError') throw e;
+    if (e.name !== 'ProgramExit') throw e;
   }
   is(dies, []);
   ok(out.join('\n').includes('Standup'), out.join('\n'));

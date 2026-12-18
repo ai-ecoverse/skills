@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/icloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The icloud CLI for jsh: iCloud Calendar and Notes from a signed-in www.icloud.com/calendar tab — list calendars and events, create events behind --dry-run, list, search and read notes. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `icloud` on PATH.",
+  "bin": {
+    "icloud": "scripts/icloud.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

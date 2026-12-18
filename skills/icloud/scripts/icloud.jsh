@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 /**
  * icloud.jsh — iCloud CLI for SLICC
  *
@@ -13,46 +14,6 @@
  *   icloud notes [--search "query"] [--json]
  *   icloud notes read <note-id> [--json]
  *   icloud --help
- *
- * ┌─────────────────────────────────────────────────────────────────────────────┐
- * │ MIGRATION NOTES (issue #118 / ai-ecoverse/slicc#786)                        │
- * │                                                                             │
- * │ The .jsh runtime no longer injects bare globals (`exec`, `fmt`, `cli`,      │
- * │ `fs`, ...) — they must be pulled in explicitly via require('sliccy:<name>').│
- * │ This script's logic is otherwise unchanged; only the following moved:      │
- * │                                                                             │
- * │  • const fmt  = require('sliccy:fmt');   — replaces the hand-rolled       │
- * │    col()/pad() helper with fmt.col(str, width) (same signature/behavior). │
- * │                                                                             │
- * │  • Tab discovery + in-page fetch: previously shelled out to               │
- * │    `playwright-cli tab-list` / `eval` via the bare `exec()` global and     │
- * │    regex-parsed the CLI output (including a fragile double-JSON-decode    │
- * │    of the eval return value). Replaced with the dedicated `sliccy:browser` │
- * │    bridge: `browser.findTab({ domain })` for tab discovery, and            │
- * │    `browser.evalAsync(tab, fn)` for in-page async evaluation (session      │
- * │    discovery, batch note decoding, note-content decompression) — no more   │
- * │    manual shell-quoting of JS source or exec() at all, so `sliccy:exec`    │
- * │    isn't needed by this file.                                              │
- * │                                                                             │
- * │  • const cli = require('sliccy:cli'); — every `console.error(msg) +       │
- * │    process.exit(1)` pair (usage errors, auth errors, API errors) is       │
- * │    replaced 1:1 with `cli.die(msg, { prefix: '' })`. `cli.die` defaults   │
- * │    to prepending "Error: " to the message; `{ prefix: '' }` suppresses    │
- * │    that so stderr text stays byte-for-byte identical to the original      │
- * │    bare `console.error(...)` output. The top-level `--help`/`-h`/         │
- * │    no-args path uses `cli.help(text)` instead of `console.log(text);      │
- * │    process.exit(0)` — same text, same exit code 0.                        │
- * │                                                                             │
- * │  • const fs = require('fs'); — used for `--from-json <file>` reads;        │
- * │    calls are already `await`ed as required by the new async-only bridge.  │
- * │                                                                             │
- * │  • `process.argv.parseFlags()` is now a real bare global; the             │
- * │    hand-rolled parseFlags() helper was removed and both call sites        │
- * │    (calendar/notes) read `{ flags, positional }` from it, slicing the     │
- * │    leading subcommand off `positional` to preserve prior arg semantics.   │
- * │                                                                             │
- * │ No subcommands, flags, output formatting, or behavior were changed.       │
- * └─────────────────────────────────────────────────────────────────────────────┘
  */
 
 const fs = require('fs');
@@ -72,10 +33,6 @@ const subcommand = args[0];
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-// All of stdin as text. fs.readFileSync(0) reads it on SLICC 6, in slicc-jsh
-// (SLICC 7) and in Node alike; process.stdin.read() returns the whole buffer
-// only on SLICC 6 (a stream returns null until data arrives). A terminal is
-// not waited on: it counts as empty stdin.
 function readStdinText() {
   if (process.stdin && process.stdin.isTTY) return '';
   return require('fs').readFileSync(0, 'utf8');
