@@ -10,13 +10,22 @@ description: >
   "show my Strava", "check my activities", "what did I ride", "my Strava feed", "show PRs",
   "personal records", "recent runs", "recent rides", "Strava notifications", "activity stats".
 allowed-tools: bash
-command: strava
-script: scripts/strava.jsh
 ---
 
 # Strava Skill
 
 Read-only Strava client using browser session cookies from an open strava.com tab.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `strava` to the
+`#!/usr/bin/env jsh` script `scripts/strava.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which strava
+```
 
 ## Usage
 
