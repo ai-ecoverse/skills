@@ -1,0 +1,36 @@
+import { readFileSync } from 'node:fs';
+import test, { is, ok } from 'tst';
+import { runHelp } from './help.js';
+
+const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+const pkg = () => JSON.parse(read('package.json'));
+
+test('package.json bin installs smileys from a shipped jsh script', () => {
+  const manifest = pkg();
+  is(manifest.name, '@ai-ecoverse/smileys');
+  is(manifest.bin, { smileys: 'scripts/smileys.jsh' });
+  is(manifest.files, ['scripts', 'references', 'SKILL.md']);
+  is(Object.keys(manifest.dependencies), ['@ai-ecoverse/sliccy-browser']);
+  is(manifest.license, 'Apache-2.0');
+});
+
+test('the bin target starts with the jsh hashbang', () => {
+  ok(read(pkg().bin.smileys).startsWith('#!/usr/bin/env jsh\n'));
+});
+
+test('the installed command answers --help and exits 0 without touching the browser', async () => {
+  const r = await runHelp(pkg().bin.smileys, ['--help'], { denyFs: true });
+  is(r.exitCode, 0);
+  ok(r.stdout.startsWith("smileys — Smiley's Pizza shop API (browser session)\n"));
+  ok(r.stdout.includes('smileys checkout --firstname'));
+  is(r.stderr, '');
+});
+
+test('SKILL.md drops the SLICC 6 command and script keys and documents the package install', () => {
+  const md = read('SKILL.md');
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(md)[1];
+  ok(!/^command:/m.test(front));
+  ok(!/^script:/m.test(front));
+  ok(md.includes('## Install (SLICC 7)'));
+  ok(md.includes("cd /opt/user && pnpm add <this skill's folder>"));
+});

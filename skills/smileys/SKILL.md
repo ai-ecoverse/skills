@@ -10,8 +10,6 @@ description: >
   is unguarded; checkout previews by default and writes only with --confirm.
   Payment (PayPal/Stripe wallet) is documented but not exposed as a command.
 allowed-tools: bash
-command: smileys
-script: scripts/smileys.jsh
 ---
 
 # Smiley's Pizza
@@ -19,6 +17,17 @@ script: scripts/smileys.jsh
 Browser-session client for `https://shop.smileys.de`. Discovered from HAR
 `rec-1790006577637-qkwv8m` (2026-09-21): login on mein.smileys.de, shop on
 shop.smileys.de, PayPal at the end (tab closed — payment not automated).
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `smileys` to the
+`#!/usr/bin/env jsh` script `scripts/smileys.jsh`, and its one dependency,
+`@ai-ecoverse/sliccy-browser`, provides `sliccy:browser`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which smileys
+```
 
 ## Auth
 

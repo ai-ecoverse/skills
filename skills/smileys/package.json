@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/smileys",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The smileys CLI for jsh: Smiley's Pizza (shop.smileys.de) from a logged-in shop tab — stores, address autocomplete, product option groups, cart add, cart suggestions, delivery options and a confirm-gated checkout. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `smileys` on PATH.",
+  "bin": {
+    "smileys": "scripts/smileys.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
