@@ -1,30 +1,16 @@
+#!/usr/bin/env jsh
 // garmin.jsh — Garmin Connect CLI (DI OAuth2 Bearer token against connectapi.garmin.com)
 
-// Runtime bridges: former bare globals are now require('sliccy:<name>') (issue #168).
 const cli = require('sliccy:cli');
 const fmt = require('sliccy:fmt');
 const skill = require('sliccy:skill');
 const http = require('sliccy:http');
 const exec = require('sliccy:exec');
-const c = require('sliccy:color'); // former bare `c` color global
+const c = require('sliccy:color');
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const CLIENT_ID   = 'GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2';
-const TOKEN_URL   = 'https://diauth.garmin.com/di-oauth2-service/oauth/token';
-const API_BASE    = 'https://connectapi.garmin.com';
-const GRANT_TYPE  = 'https://connectapi.garmin.com/di-oauth2-service/oauth/grant/service_ticket';
-const SERVICE_URL = 'https://connect.garmin.com/modern';
-
-const SSO_URL =
-  'https://sso.garmin.com/sso/signin' +
-  '?id=gauth-widget' +
-  '&clientId=GarminConnect' +
-  '&locale=en' +
-  `&service=${encodeURIComponent(SERVICE_URL)}` +
-  `&webhost=${encodeURIComponent(SERVICE_URL)}` +
-  `&redirectAfterAccountLoginUrl=${encodeURIComponent(SERVICE_URL)}` +
-  `&redirectAfterAccountCreationUrl=${encodeURIComponent(SERVICE_URL)}`;
+const API_BASE = 'https://connectapi.garmin.com';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -60,104 +46,29 @@ function fmtActivityType(a) {
 
 // ─── Token management ────────────────────────────────────────────────────────
 
-async function loadConfig() {
-  // NOTE: must await before the `|| {}` fallback. skill.config() returns a
-  // Promise, which is always truthy, so `skill.config() || {}` (no await)
-  // never falls back to {} even when the resolved config is null (no
-  // config file yet) -- the async function just forwards that null through,
-  // and every call site that reads a property off the "config" (e.g.
-  // getAccessToken()'s `cfg.access_token`) throws
-  // "Cannot read properties of null" instead of hitting the intended
-  // "Not logged in" cli.die() path. Confirmed live: `garmin activities`
-  // with no stored token crashed with exactly that TypeError before this
-  // fix.
-  return (await skill.config()) || {};
-}
+let _token = null;
 
-async function saveConfig(updates) {
-  const cur = await loadConfig();
-  await skill.config({ ...cur, ...updates });
-}
-
-async function exchangeTicket(ticket) {
-  const body = new URLSearchParams({
-    grant_type:     GRANT_TYPE,
-    client_id:      CLIENT_ID,
-    service_ticket: ticket,
-    service_url:    SERVICE_URL,
-  });
-
-  const res = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    cli.die(`Token exchange failed (${res.status}): ${text}`, { prefix: 'garmin' });
-  }
-
-  return await res.json();
-}
-
-async function refreshAccessToken(refreshToken) {
-  const body = new URLSearchParams({
-    grant_type:    'refresh_token',
-    client_id:     CLIENT_ID,
-    refresh_token: refreshToken,
-  });
-
-  const res = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Refresh failed (${res.status}): ${await res.text()}`);
-  }
-
-  return await res.json();
-}
-
-/** Returns a valid access token, refreshing if needed. Throws if unable. */
 async function getAccessToken() {
-  const cfg = await loadConfig();
-
-  if (!cfg.access_token) {
-    cli.die('Not logged in. Run: garmin login', { prefix: 'garmin' });
+  if (_token) return _token;
+  const fromEnv = (process.env.GARMIN_TOKEN || '').trim();
+  if (fromEnv) {
+    _token = fromEnv;
+    return _token;
   }
-
-  const now = Date.now();
-
-  // Access token still valid?
-  if (cfg.expires_at && now < cfg.expires_at - 60_000) {
-    return cfg.access_token;
-  }
-
-  // Refresh token expired?
-  if (cfg.refresh_token_expires_at && now >= cfg.refresh_token_expires_at) {
-    cli.die('Refresh token expired. Run: garmin login', { prefix: 'garmin' });
-  }
-
-  // Try refreshing
-  cli.warn('Access token expired — refreshing…');
+  let token = '';
   try {
-    const tok = await refreshAccessToken(cfg.refresh_token);
-    const updates = {
-      access_token:  tok.access_token,
-      expires_at:    Date.now() + (tok.expires_in || 93600) * 1000,
-    };
-    if (tok.refresh_token) {
-      updates.refresh_token = tok.refresh_token;
-      updates.refresh_token_expires_at = Date.now() + 30 * 24 * 60 * 60 * 1000;
-    }
-    await saveConfig(updates);
-    return updates.access_token;
+    token = ((await skill.token('garmin')) || '').trim();
   } catch (err) {
-    cli.die(`Could not refresh token: ${err.message}\nRun: garmin login`, { prefix: 'garmin' });
+    if (err?.exitCode === 3) {
+      cli.die('Not logged in. Run: garmin login (or set GARMIN_TOKEN)', { prefix: 'garmin' });
+    }
+    cli.die(`Could not get a Garmin token: ${err?.message || err}\nRun: garmin login (or set GARMIN_TOKEN)`, {
+      prefix: 'garmin',
+    });
   }
+  if (!token) cli.die('Not logged in. Run: garmin login (or set GARMIN_TOKEN)', { prefix: 'garmin' });
+  _token = token;
+  return _token;
 }
 
 /** Build a configured http.client for connectapi.garmin.com */
@@ -187,55 +98,15 @@ async function cmdLogin() {
   console.log(c.cyan('Opening Garmin SSO login…'));
   console.log(c.dim('A browser tab will open. Sign in, then come back here.'));
 
-  const { stdout, stderr, exitCode } = await exec(
-    `oauth-token --intercept \
-      --authorize-url ${JSON.stringify(SSO_URL)} \
-      --redirect-pattern "https://connect.garmin.com/modern*"`
-  );
+  const { stdout, stderr, exitCode } = await exec.spawn(['jerk', 'garmin', 'create']);
 
   if (exitCode !== 0) {
-    cli.die(`oauth-token intercept failed:\n${stderr}`, { prefix: 'garmin' });
+    cli.die(`jerk garmin create failed:\n${stderr.trim() || `exit code ${exitCode}`}`, { prefix: 'garmin' });
   }
-
-  // Extract redirect URL from stdout — it should contain the full redirect
-  const redirectUrl = stdout.trim();
-  const match = redirectUrl.match(/ticket=([^&\s]+)/);
-  if (!match) {
-    cli.die(
-      `Could not find ticket in redirect URL.\nGot: ${redirectUrl}`,
-      { prefix: 'garmin' }
-    );
-  }
-
-  const ticket = match[1];
-  console.log(c.dim(`Ticket: ${ticket.substring(0, 20)}…`));
-  console.log(c.cyan('Exchanging ticket for Bearer token…'));
-
-  const tok = await exchangeTicket(ticket);
-
-  const updates = {
-    access_token:              tok.access_token,
-    refresh_token:             tok.refresh_token,
-    expires_at:                Date.now() + (tok.expires_in  || 93600) * 1000,
-    refresh_token_expires_at:  Date.now() + 30 * 24 * 60 * 60 * 1000,
-  };
-
-  // Fetch the user's social profile GUID for later use
-  try {
-    const client = http.client({
-      baseUrl: API_BASE,
-      headers: { Authorization: `Bearer ${tok.access_token}`, Accept: 'application/json', NK: 'NT' },
-    });
-    const profile = await client.get('/userprofile-service/socialProfile');
-    if (profile?.userProfileId) updates.garmin_guid = String(profile.userProfileId);
-    else if (profile?.displayName) updates.garmin_guid = profile.displayName;
-  } catch { /* non-fatal — profile commands will prompt */ }
-
-  await saveConfig(updates);
 
   console.log(c.green('✓ Logged in to Garmin Connect'));
-  console.log(c.dim(`  Access token valid for ~${Math.round((tok.expires_in || 93600) / 3600)} hours`));
-  console.log(c.dim('  Refresh token valid for 30 days'));
+  if (stdout.trim()) console.log(c.dim(`  ${stdout.trim()}`));
+  console.log(c.dim('  jerk keeps the grant and refreshes the access token'));
 }
 
 async function cmdActivities(flags) {
@@ -389,10 +260,10 @@ async function cmdDevices(flags) {
 }
 
 async function cmdProfile(flags) {
-  const cfg    = await loadConfig();
-  const guid   = cfg.garmin_guid;
-  if (!guid) cli.die('No profile GUID stored. Run: garmin login', { prefix: 'garmin' });
   const client = await apiClient();
+  const self   = await client.get('/userprofile-service/socialProfile');
+  const guid   = self?.userProfileId ? String(self.userProfileId) : self?.displayName;
+  if (!guid) cli.die('Could not resolve your Garmin profile. Run: garmin login', { prefix: 'garmin' });
 
   const [social, personal] = await Promise.all([
     client.get(`/userprofile-service/socialProfile/${guid}`).catch(() => null),
@@ -453,7 +324,7 @@ ${c.bold('USAGE')}
   garmin <command> [options]
 
 ${c.bold('COMMANDS')}
-  ${c.cyan('login')}                        Authenticate via SSO intercept
+  ${c.cyan('login')}                        Sign in via Garmin SSO (jerk garmin create)
   ${c.cyan('activities')}                   List recent Garmin activities
     ${c.gray('--limit N')}   (default 20)   Number of activities to fetch
     ${c.gray('--start N')}   (default 0)    Pagination offset
@@ -476,8 +347,8 @@ ${c.bold('EXAMPLES')}
   garmin activities --json | jq '.[0]'
 
 ${c.bold('AUTH')}
-  Run ${c.cyan('garmin login')} once. Tokens are stored in skill config.
-  Access token refreshes automatically (~26 h). Re-login after 30 days.
+  Run ${c.cyan('garmin login')} once: jerk keeps the grant and refreshes the
+  access token. GARMIN_TOKEN wins when set. Run it again when jerk asks.
 `);
 }
 
@@ -488,7 +359,6 @@ const cmd = subcommand || positional[0];
 
 if (!cmd || flags.help || flags.h) {
   showHelp();
-  process.exit(0);
 }
 
 try {
@@ -517,23 +387,8 @@ try {
       cli.die(`Unknown command: ${cmd}\nRun: garmin --help`, { prefix: 'garmin' });
   }
 } catch (err) {
-  // cli.die()/process.exit() print their message immediately and then throw
-  // a NodeExitError to unwind the stack in this realm (there's no true
-  // synchronous process termination inside an async function). Any cli.die()
-  // called from within the command handlers above (e.g. getAccessToken()'s
-  // "Not logged in", cmdActivity's usage error) lands here as a caught
-  // NodeExitError -- re-throwing it is required, otherwise this catch-all
-  // falls into the generic branch below and reprints a confusing second
-  // line ("garmin: Process exited with code 1") on top of the real message.
-  // Confirmed live: `garmin activities` with no token printed the correct
-  // "Not logged in. Run: garmin login" AND a duplicate "Process exited with
-  // code 1" line before this fix (same pattern already fixed in gh.jsh #150
-  // and the merged fluffyjaws migration).
-  if (err?.name === 'NodeExitError') {
-    throw err;
-  }
   if (err?.status === 401) {
-    cli.die('Authentication error (401). Run: garmin login', { prefix: 'garmin' });
+    cli.die('Authentication error (401). Run: garmin login (or set a fresh GARMIN_TOKEN)', { prefix: 'garmin' });
   } else if (err?.status === 403) {
     cli.die('Access denied (403). Your token may lack permissions.', { prefix: 'garmin' });
   } else if (err?.status === 404) {
