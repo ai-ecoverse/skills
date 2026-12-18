@@ -1,8 +1,8 @@
 ---
 name: eslint
 description: >
-  Run real ESLint over files in the SLICC VFS via a shell command (eslint.jsh),
-  built on the ipk-installed `eslint/universal` Linter rather than the eslint
+  Run real ESLint over files in the SLICC VFS via the `eslint` shell command,
+  built on ESLint's own `eslint/universal` Linter rather than the eslint
   binary. Lints JavaScript, TypeScript and JSX, plus SLICC's own `.jsh`/`.bsh`
   scripts (whose top-level `await`/`return` normally break a linter's parser).
   Discovers flat config, applies global ignores, writes fixes back, and reports
@@ -15,28 +15,36 @@ description: >
   "lint the files I changed". For formatting rather than linting, prefer the
   built-in `biome` command; use this when the project's rules are ESLint's.
 allowed-tools: bash
-command: eslint
-script: scripts/eslint.jsh
 ---
 
 # ESLint
 
-The `eslint` command lints files in the VFS. It wraps the ipk-installed ESLint's
-`Linter`, not the `eslint` binary — so config discovery, target expansion,
-ignores, fixes, and reporting are this wrapper's, and the rules, parser, and
-messages are ESLint's own.
+The `eslint` command lints files in the VFS. It wraps ESLint's `Linter`, not
+the `eslint` binary — so config discovery, target expansion, ignores, fixes,
+and reporting are this wrapper's, and the rules, parser, and messages are
+ESLint's own.
 
-## Install prerequisites
+## Install (SLICC 7)
 
-```bash
-ipk add -g eslint @eslint/js esbuild-wasm minimatch
+This skill is an npm package: `package.json` `bin` maps `eslint` to the
+`#!/usr/bin/env jsh` script `scripts/eslint.jsh`, and `eslint` and `minimatch`
+are its dependencies, so pnpm installs them with it.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which eslint
 ```
 
-All four are needed: `eslint` supplies the linter, `@eslint/js` supplies the
-`js.configs.*` presets most configs extend (ESLint no longer bundles it),
-`esbuild-wasm` is what lets an ESM `eslint.config.js` load at all, and
-`minimatch` evaluates ignore globs in the generated helper. A missing
-package surfaces as a single error naming this command.
+A config that imports packages — `@eslint/js`, `eslint/config`, plugins,
+`globals`, `typescript-eslint` — resolves them from the project, not from this
+skill, so install them in the project:
+
+```sh
+cd <project> && pnpm add -D eslint @eslint/js
+```
+
+A missing import stops the run with that command, naming the package and the
+config's directory. A config without imports needs nothing else.
 
 `eslint --version` prints the installed ESLint version and needs no config.
 
@@ -64,7 +72,7 @@ Flat config only. Without `--config`, discovery starts at the first target's
 directory — the directory itself when the target _is_ a directory — or the
 current directory for stdin, then walks toward `/`, taking the first of
 `eslint.config.js`, `.mjs`, `.cjs`. ESM and CommonJS configs both load;
-`@eslint/js` and any other installed plugin can be imported from one.
+`@eslint/js` and any plugin installed in the project can be imported from one.
 
 A TypeScript config (`eslint.config.ts`) is rejected: it needs a loader ESLint
 resolves through its own CLI, which is not on this path.

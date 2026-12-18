@@ -1,32 +1,10 @@
-// eslint — lint JavaScript/TypeScript in the VFS with the ipk-installed ESLint.
-//
-// A thin wrapper over `eslint/universal`'s `Linter`, not the `eslint` CLI: the
-// full `eslint` entry pulls in `node:worker_threads` for its multithread lint
-// path, which the browser realm does not serve. `eslint/universal` is ESLint's
-// own dependency-light entry and is the supported way to lint outside Node.
-//
-// Everything the CLI does around `Linter` — config discovery, target
-// expansion, global ignores, fix write-back, formatters, exit codes — lives
-// here.
-//
-// The linting itself runs in a generated helper script, because a realm's
-// `require()` only resolves specifiers the host extracted from the entry
-// SOURCE: a `require(configPath)` computed at runtime has no graph edge. The
-// helper is written with the discovered config path as a literal, so the host
-// resolves and transpiles the config (ESM included) before the helper runs.
-//
-// Usage:
-//   eslint [options] [files|dirs...]
-//   echo "code" | eslint --stdin --stdin-filename <path>
-//
-// Requires: ipk add -g eslint @eslint/js esbuild-wasm minimatch
-
-const { exec } = require('sliccy:exec');
+#!/usr/bin/env jsh
 const cli = require('sliccy:cli');
 const color = require('sliccy:color');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 
-const INSTALL_HINT = 'ipk add -g eslint @eslint/js esbuild-wasm minimatch';
+const INSTALL_HINT = "cd /opt/user && pnpm add <this skill's folder>";
 
 const CONFIG_NAMES = [
   'eslint.config.js',
@@ -66,7 +44,7 @@ const DEFAULT_EXTENSIONS = [
 const WRAP_PREFIX = '(async function () {\n';
 const WRAP_SUFFIX = '\n})';
 
-const HELP = `eslint - lint JavaScript/TypeScript in the VFS via ipk-installed ESLint
+const HELP = `eslint - lint JavaScript/TypeScript in the VFS with ESLint
 
 Usage:
   eslint [options] [files|dirs...]
@@ -105,6 +83,9 @@ Exit codes:
 
 Install:
   ${INSTALL_HINT}
+  A config that imports packages (@eslint/js, eslint/config, plugins, globals)
+  resolves them from the project, so install them there:
+  cd <project> && pnpm add -D eslint @eslint/js
 `;
 
 // `eslint: <message>`, not `Error: <message>`: this command stands in for a
@@ -247,10 +228,6 @@ function hasLintableExtension(path, extensions) {
 }
 
 async function walkDir(dir, extensions, out) {
-  // `readDir` is the VFS bridge's name for this. A lowercase `readdir` alias
-  // happens to exist, but the documented surface is `readDir` and a read that
-  // fails must not be mistaken for an empty directory: silently returning here
-  // reports "no lintable files" and exits 0, which reads as a clean tree.
   const names = await fs.promises.readdir(dir);
   for (const name of names) {
     if (name === 'node_modules' || name === '.git') continue;
@@ -301,34 +278,45 @@ async function discoverConfig(startDir) {
   }
 }
 
-/* ------------------------------ helper script ----------------------------- */
+/* --------------------------------- linting -------------------------------- */
 
-/**
- * Build the helper source. `configPath` is embedded as a `require()` LITERAL
- * so the host resolves it while building the helper's module graph; a runtime
- * path would have no graph edge and could never load.
- */
-function helperSource(configPath) {
-  const configLine =
-    configPath === null
-      ? 'const loadedConfig = null;'
-      : `const loadedConfig = require(${JSON.stringify(configPath)});`;
-  return `${configLine}
-const { Linter } = require('eslint/universal');
-const { minimatch } = require('minimatch');
-const fs = require('fs');
-const pkg = require('eslint/package.json');
+function packageName(spec) {
+  if (spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('file:')) return null;
+  return spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
+}
 
-const WRAP_PREFIX = ${JSON.stringify(WRAP_PREFIX)};
-const WRAP_SUFFIX = ${JSON.stringify(WRAP_SUFFIX)};
+function missingPackage(error) {
+  const m = String(error?.message ?? '').match(/Cannot find (?:module|package) '([^']+)'/);
+  return m ? packageName(m[1]) : null;
+}
 
-const req = JSON.parse(process.argv[2]);
+function dependency(name) {
+  try {
+    return require(name);
+  } catch (e) {
+    const missing = missingPackage(e);
+    fail(
+      missing === null
+        ? `could not load ${name}: ${e.message}`
+        : `${missing} is not installed with this command (reinstall it: ${INSTALL_HINT})`,
+      2
+    );
+  }
+}
 
-// Answered before any config handling: reporting the version must not depend
-// on a config existing or being usable.
-if (req.op === 'version') {
-  process.stdout.write(JSON.stringify({ version: pkg.version }));
-  process.exit(0);
+async function loadConfig(configPath) {
+  try {
+    return await import(pathToFileURL(configPath).href);
+  } catch (e) {
+    const missing = missingPackage(e);
+    fail(
+      missing === null
+        ? `${configPath}: ${e.message}`
+        : `${configPath} imports ${missing}, which is not installed in the project ` +
+            `(run: cd ${dirOf(configPath)} && pnpm add -D ${missing})`,
+      2
+    );
+  }
 }
 
 function asConfigArray(value) {
@@ -337,105 +325,54 @@ function asConfigArray(value) {
   return Array.isArray(unwrapped) ? unwrapped.flat(Infinity) : [unwrapped];
 }
 
-const configArray = asConfigArray(loadedConfig);
-if (req.rules) {
-  // A file has to be matched by some entry with a NON-universal \`files\`
-  // pattern or ESLint answers "No matching configuration found". With a config
-  // file present the inline rules layer on top of its matching entries. With
-  // no config file they are all there is, so they carry the matcher — built
-  // from the extension list, because ESLint deliberately treats a
-  // match-everything pattern like \`**/*\` as universal and it would opt no
-  // file in at all.
-  configArray.push(
-    loadedConfig === null ? { files: req.filePatterns, rules: req.rules } : { rules: req.rules }
-  );
-}
-if (configArray.length === 0) {
-  process.stderr.write('empty configuration: nothing to lint with\\n');
-  process.exit(2);
-}
-
-// Flat config: an entry carrying ONLY \`ignores\` is a GLOBAL ignore.
-// \`Linter.verify\` does not apply those, so they are applied here.
-// \`name\` does not make an entry a normal config: ESLint's own
-// \`globalIgnores(patterns, name)\` helper returns \`{ name, ignores }\`, and
-// hand-written configs label their ignore block the same way. Requiring
-// \`ignores\` to be the ONLY key would walk those ignored trees anyway.
-const globalIgnores = [];
-for (const entry of configArray) {
-  if (!entry || typeof entry !== 'object') continue;
-  if (!Array.isArray(entry.ignores)) continue;
-  const significant = Object.keys(entry).filter((k) => k !== 'name');
-  if (significant.length === 1 && significant[0] === 'ignores') {
-    globalIgnores.push(...entry.ignores);
+function globalIgnoresOf(configArray) {
+  const patterns = [];
+  for (const entry of configArray) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (!Array.isArray(entry.ignores)) continue;
+    const significant = Object.keys(entry).filter((k) => k !== 'name');
+    if (significant.length === 1 && significant[0] === 'ignores') patterns.push(...entry.ignores);
   }
+  return patterns;
 }
 
 function relativeTo(base, path) {
-  const prefix = base === '/' ? '/' : base + '/';
+  const prefix = base === '/' ? '/' : `${base}/`;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
-// ESLint evaluates ignore patterns IN ORDER, so a later \`!\` re-includes what an
-// earlier pattern ignored (\`['**/*.js', '!src/**/*.js']\` lints \`src\`). A
-// short-circuiting \`.some()\` cannot express that: it would stop at the first
-// positive match and never reach the negation, silently skipping files the user
-// asked for — and skipped files make lint PASS, so nothing would look wrong.
-function isGloballyIgnored(path) {
-  if (globalIgnores.length === 0) return false;
-  const rel = relativeTo(req.basePath, path);
+function isGloballyIgnored(path, ctx) {
+  if (ctx.globalIgnores.length === 0) return false;
+  const rel = relativeTo(ctx.basePath, path);
   let ignored = false;
-  for (const pattern of globalIgnores) {
+  for (const pattern of ctx.globalIgnores) {
     if (typeof pattern !== 'string') continue;
     const negated = pattern.startsWith('!');
     const body = negated ? pattern.slice(1) : pattern;
-    // A bare directory pattern ignores everything beneath it, as in gitignore.
-    const expanded = body.endsWith('/') ? body + '**' : body;
+    const expanded = body.endsWith('/') ? `${body}**` : body;
     const hit =
-      minimatch(rel, expanded, { dot: true }) ||
-      minimatch(rel, expanded + '/**', { dot: true });
+      ctx.minimatch(rel, expanded, { dot: true }) ||
+      ctx.minimatch(rel, `${expanded}/**`, { dot: true });
     if (hit) ignored = !negated;
   }
   return ignored;
 }
 
-// \`files\`/\`ignores\` patterns are relative, and ESLint resolves them against
-// the config file's directory. Pass that as the Linter's cwd so a target
-// outside the shell's cwd still matches its own config's patterns.
-const linter = new Linter({ cwd: req.basePath });
-
 function shouldWrap(path) {
   return path.endsWith('.jsh') || path.endsWith('.bsh');
 }
 
-/**
- * Undo the wrapper by stripping the exact prefix and suffix, which is lossless:
- * the body comes back byte-for-byte, trailing newline and all. It doubles as
- * the safety check — a fix that rewrote the wrapper itself (an \`indent\` rule
- * reindents the whole body, so the closing \`}\` moves) no longer matches, and
- * \`null\` tells the caller to leave the file alone rather than write back
- * something reconstructed by guesswork.
- */
 function unwrap(text) {
   if (!text.startsWith(WRAP_PREFIX) || !text.endsWith(WRAP_SUFFIX)) return null;
   return text.slice(WRAP_PREFIX.length, text.length - WRAP_SUFFIX.length);
 }
 
-async function lintOne(file) {
+function lintOne(file, ctx) {
+  const { linter, configArray } = ctx;
   const wrap = shouldWrap(file.path);
   const source = wrap ? WRAP_PREFIX + file.source + WRAP_SUFFIX : file.source;
   const result = { path: file.path, messages: [], output: null, wrapUnfixable: false };
-  // Wrapped line numbers: 1 is the injected prefix, the body follows, and the
-  // last line is the injected suffix.
-  const suffixLine = file.source.split('\\n').length + 2;
-  /**
-   * A finding that lies ENTIRELY in the injected scaffold is about code the
-   * user does not have, so reporting it at their line 1 is noise at best and
-   * misleading at worst. One that merely STARTS there (a whole-function
-   * \`indent\`, say) still concerns their code and is kept, clamped into the body.
-   * A fatal is never dropped: if the scaffold itself fails to parse, that is a
-   * bug in this command and it has to be visible.
-   */
+  const suffixLine = file.source.split('\n').length + 2;
   const isWrapperOnly = (m) => {
     if (m.fatal) return false;
     const start = typeof m.line === 'number' ? m.line : 1;
@@ -444,15 +381,17 @@ async function lintOne(file) {
   };
   const shiftLines = (messages) => {
     if (!wrap) return messages;
-    return messages.filter((m) => !isWrapperOnly(m)).map((m) => {
-      const shifted = Object.assign({}, m);
-      if (typeof shifted.line === 'number') shifted.line = Math.max(1, shifted.line - 1);
-      if (typeof shifted.endLine === 'number') shifted.endLine = Math.max(1, shifted.endLine - 1);
-      return shifted;
-    });
+    return messages
+      .filter((m) => !isWrapperOnly(m))
+      .map((m) => {
+        const shifted = { ...m };
+        if (typeof shifted.line === 'number') shifted.line = Math.max(1, shifted.line - 1);
+        if (typeof shifted.endLine === 'number') shifted.endLine = Math.max(1, shifted.endLine - 1);
+        return shifted;
+      });
   };
 
-  if (req.fix) {
+  if (ctx.fix) {
     const fixed = linter.verifyAndFix(source, configArray, file.path);
     result.messages = shiftLines(fixed.messages);
     if (fixed.fixed) {
@@ -462,11 +401,6 @@ async function lintOne(file) {
         const candidate = unwrap(fixed.output);
         if (candidate === null) {
           result.wrapUnfixable = true;
-          // \`verifyAndFix\` reports only what is left AFTER fixing. Since this
-          // fix is being thrown away, those leftovers describe a file that will
-          // not exist: \`semi\` can fix the user's code and the generated \`})\`
-          // in one pass, returning zero messages, which would exit 0 over a
-          // file that still violates the rule. Re-lint the original instead.
           result.messages = shiftLines(linter.verify(source, configArray, file.path));
         } else {
           result.output = candidate;
@@ -479,13 +413,10 @@ async function lintOne(file) {
   return result;
 }
 
-async function main() {
+async function lintAll(files, ctx) {
   const results = [];
-  for (const file of req.files) {
-    if (isGloballyIgnored(file.path)) {
-      // A path the user NAMED is reported as ignored (ESLint does the same), so
-      // a mistyped or newly-ignored argument is not mistaken for a clean file.
-      // One found by walking a directory is skipped silently, as intended.
+  for (const file of files) {
+    if (isGloballyIgnored(file.path, ctx)) {
       if (file.explicit) {
         results.push({
           path: file.path,
@@ -504,15 +435,11 @@ async function main() {
       }
       continue;
     }
-    let source = file.source;
-    if (source === null) source = await fs.readFile(file.path);
-    results.push(await lintOne({ path: file.path, source }));
+    const source =
+      file.source === null ? await fs.promises.readFile(file.path, 'utf8') : file.source;
+    results.push(lintOne({ path: file.path, source }, ctx));
   }
-  process.stdout.write(JSON.stringify(results));
-}
-
-await main();
-`;
+  return results;
 }
 
 /* -------------------------------- reporting ------------------------------- */
@@ -632,70 +559,29 @@ function tally(results) {
 
 /* ---------------------------------- main ---------------------------------- */
 
-/** Rewrite a helper "Cannot find module 'x'" into the actionable install hint. */
-function installHintFor(stderr) {
-  const m = stderr.match(/Cannot find module '([^']+)'/);
-  if (!m) return null;
-  const spec = m[1];
-  const name = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
-  return `${name} is not installed (run: ${INSTALL_HINT})`;
-}
-
 let args;
 try {
   args = parseArgs(process.argv.slice(2));
 } catch (e) {
   fail(e.message, 2);
-  return;
 }
 
-if (args.help) {
-  cli.help(HELP);
-  return;
-}
-
-const tmpDir = process.env.TMPDIR || '/tmp';
-const helperPath = `${tmpDir}/.eslint-helper-${Date.now()}-${Math.random().toString(36).slice(2)}.js`;
-
-async function runHelper(request, configPath) {
-  await fs.promises.mkdir(tmpDir, { recursive: true }).catch(() => {});
-  await fs.promises.writeFile(helperPath, helperSource(configPath));
-  try {
-    // `exec.spawn` and NOT `exec(string)`: the request carries content this
-    // command does not control — stdin bytes and every target's path — and the
-    // shell performs command substitution inside double quotes, so a file named
-    // `$(...)` or a backtick in a linted buffer would RUN. Quoting cannot fix
-    // that (`JSON.stringify` escapes `"` and `\`, never `$` or a backtick); the
-    // argv form never builds a command line at all.
-    return await exec.spawn(['node', helperPath, JSON.stringify(request)]);
-  } finally {
-    // `rm` is the bridge's documented removal call; `unlink` is only an alias.
-    await fs.promises.rm(helperPath).catch(() => {});
-  }
-}
+if (args.help) cli.help(HELP);
 
 // `--version` reads the installed package and needs no config or targets, so
 // it answers before target/config resolution (which would have nothing to
 // resolve against).
 if (args.version) {
-  const versionRun = await runHelper({ op: 'version', files: [], basePath: '/' }, null);
-  if (versionRun.exitCode !== 0) {
-    fail(installHintFor(versionRun.stderr) ?? versionRun.stderr.trim(), 2);
-    return;
-  }
-  console.log(JSON.parse(versionRun.stdout).version);
+  console.log(dependency('eslint/universal').Linter.version);
   process.exit(0);
-  return;
 }
 
 // stdin and file targets are mutually exclusive, as in the real CLI.
 if (args.stdin && args.paths.length > 0) {
   fail('--stdin cannot be combined with file arguments', 2);
-  return;
 }
 if (!args.stdin && args.paths.length === 0) {
   fail('no files or directories specified (use --help for usage)', 2);
-  return;
 }
 
 /**
@@ -720,7 +606,6 @@ if (args.config !== null) {
   const st = await statOrNull(configPath);
   if (!st || st.isDirectory()) {
     fail(`--config ${args.config}: no such file`, 2);
-    return;
   }
 } else if (args.configLookup) {
   configPath = await discoverConfig(searchFrom);
@@ -732,7 +617,6 @@ if (configPath !== null && /\.[cm]?ts$/.test(configPath)) {
       'use a .js/.mjs/.cjs config or pass --config',
     2
   );
-  return;
 }
 
 if (configPath === null && args.rules === null) {
@@ -741,7 +625,6 @@ if (configPath === null && args.rules === null) {
       'pass --config <file>, or --no-config-lookup with --rule',
     2
   );
-  return;
 }
 
 const inputs = [];
@@ -767,7 +650,6 @@ if (args.stdin) {
     // An unreadable directory must not be reported as an empty one, or a tree
     // that was never inspected looks like a tree with nothing wrong in it.
     fail(`could not read the target tree: ${e.message}`, 2);
-    return;
   }
   missing = expanded.missing;
   for (const target of expanded.files) {
@@ -781,35 +663,29 @@ if (inputs.length === 0) {
   if (missing.length > 0) process.exit(2);
   console.error('eslint: no lintable files found');
   process.exit(0);
-  return;
 }
 
-const request = {
-  op: 'lint',
-  files: inputs,
-  rules: args.rules,
-  filePatterns: args.extensions.map((ext) => `**/*${ext}`),
+const { Linter } = dependency('eslint/universal');
+const { minimatch } = dependency('minimatch');
+const configArray = asConfigArray(configPath === null ? null : await loadConfig(configPath));
+if (args.rules) {
+  configArray.push(
+    configPath === null
+      ? { files: args.extensions.map((ext) => `**/*${ext}`), rules: args.rules }
+      : { rules: args.rules }
+  );
+}
+if (configArray.length === 0) fail('empty configuration: nothing to lint with', 2);
+
+const basePath = configPath === null ? searchFrom : dirOf(configPath);
+const results = await lintAll(inputs, {
+  linter: new Linter({ cwd: basePath }),
+  configArray,
+  globalIgnores: globalIgnoresOf(configArray),
+  basePath,
+  minimatch,
   fix: args.fix || args.fixDryRun,
-  // ESLint resolves relative `files`/`ignores` against the config file's
-  // directory. With no config file the inline rules are the config, so the
-  // base is where discovery started — otherwise a target outside the shell's
-  // cwd would match nothing and lint silently clean.
-  basePath: configPath === null ? searchFrom : dirOf(configPath),
-};
-
-const run = await runHelper(request, configPath);
-if (run.exitCode !== 0) {
-  fail(installHintFor(run.stderr) ?? (run.stderr.trim() || 'helper failed with no output'), 2);
-  return;
-}
-
-let results;
-try {
-  results = JSON.parse(run.stdout);
-} catch (e) {
-  fail(`could not parse helper output: ${e.message}${run.stderr ? ` (${run.stderr.trim()})` : ''}`, 2);
-  return;
-}
+});
 
 // A fatal parse error arrives as a message with no ruleId; keep it visible even
 // under --quiet, where it would otherwise be filtered out as a warning.
@@ -819,7 +695,6 @@ if (args.quiet) {
   }
 }
 
-// Write fixes back through the shell's own fs so every write passes the sudo gate.
 // Never for stdin: `result.path` is then the VIRTUAL `--stdin-filename`, chosen
 // only so config `files`/`ignores` can select a config, and writing to it would
 // overwrite a real project file with a piped buffer (or create `stdin.js`).
