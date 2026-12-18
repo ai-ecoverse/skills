@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/cosmos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The cosmos CLI for jsh: Augment Code's Cosmos from a logged-in cosmos.augmentcode.com tab — experts, environments, agent sessions and their transcripts, and delegating a new session behind --confirm. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `cosmos` on PATH.",
+  "bin": {
+    "cosmos": "scripts/cosmos.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

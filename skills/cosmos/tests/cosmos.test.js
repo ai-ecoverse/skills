@@ -1,7 +1,8 @@
-import test, { is, not, ok } from 'tst';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, not, ok } from 'tst';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Behaviour tests for scripts/cosmos.jsh:
@@ -24,12 +25,17 @@ const SCRIPT = path.join(__dirname, '..', 'scripts', 'cosmos.jsh');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const RPC = 'https://cosmos.augmentcode.com/rpc/';
 
-class NodeExitError extends Error {
+class ProgramExit extends Error {
   constructor(code) {
     super(`exit ${code}`);
-    this.name = 'NodeExitError';
+    this.name = 'ProgramExit';
     this.code = code;
   }
+}
+
+function stripShebang(source) {
+  if (!source.startsWith('#!')) return source;
+  return `\n${source.slice(source.indexOf('\n') + 1)}`;
 }
 
 /**
@@ -42,9 +48,19 @@ class NodeExitError extends Error {
  * Returns { exitCode, stdout, stderr, calls, findTabCalls }.
  */
 async function runCosmos(argv, opts = {}) {
-  const src = readFileSync(SCRIPT, 'utf8');
+  const src = stripShebang(readFileSync(SCRIPT, 'utf8'));
   const stdout = [];
   const stderr = [];
+  let exited = null;
+  const end = (code) => {
+    if (exited === null) exited = code;
+    throw new ProgramExit(code);
+  };
+  const live = (sink) => (line) => {
+    if (exited === null) sink.push(line);
+  };
+  const toOut = live(stdout);
+  const toErr = live(stderr);
   const calls = [];
   const findTabCalls = [];
   const tab = opts.tab === undefined ? { targetId: 'TAB1' } : opts.tab;
@@ -56,17 +72,17 @@ async function runCosmos(argv, opts = {}) {
     env: {},
     cwd: () => '/workspace',
     exit(code = 0) {
-      throw new NodeExitError(code);
+      end(code);
     },
     stdout: { isTTY: false },
     stderr: { isTTY: false },
   };
 
   const cons = {
-    log: (...a) => stdout.push(a.map(fmtArg).join(' ')),
-    info: (...a) => stdout.push(a.map(fmtArg).join(' ')),
-    warn: (...a) => stderr.push(a.map(fmtArg).join(' ')),
-    error: (...a) => stderr.push(a.map(fmtArg).join(' ')),
+    log: (...a) => toOut(a.map(fmtArg).join(' ')),
+    info: (...a) => toOut(a.map(fmtArg).join(' ')),
+    warn: (...a) => toErr(a.map(fmtArg).join(' ')),
+    error: (...a) => toErr(a.map(fmtArg).join(' ')),
   };
 
   // Non-TTY: sliccy:color is a set of identity functions.
@@ -75,18 +91,18 @@ async function runCosmos(argv, opts = {}) {
   const cli = {
     die(msg, o = {}) {
       const prefix = o.prefix === undefined ? 'Error' : o.prefix;
-      stderr.push(prefix === '' ? String(msg) : `${prefix}: ${msg}`);
-      throw new NodeExitError(o.exitCode === undefined ? 1 : o.exitCode);
+      toErr(prefix === '' ? String(msg) : `${prefix}: ${msg}`);
+      end(o.exitCode === undefined ? 1 : o.exitCode);
     },
     out(value) {
-      stdout.push(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+      toOut(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
     },
     warn(msg) {
-      stderr.push(`Warning: ${msg}`);
+      toErr(`Warning: ${msg}`);
     },
     help(text) {
-      stdout.push(text);
-      throw new NodeExitError(0);
+      toOut(text);
+      end(0);
     },
   };
 
@@ -131,12 +147,12 @@ async function runCosmos(argv, opts = {}) {
   try {
     await bodyFn(req, proc, cons, undefined, cryptoStub, path.dirname(SCRIPT));
   } catch (err) {
-    if (err && err.name === 'NodeExitError') exitCode = err.code;
-    else {
+    if (exited === null) {
       exitCode = 1;
       stderr.push(String(err && err.stack ? err.stack : err));
     }
   }
+  if (exited !== null) exitCode = exited;
   return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), calls, findTabCalls };
 }
 
@@ -362,8 +378,8 @@ const created = (calls) => calls.filter((c) => c.method === 'CreateAgentFromExpe
 test('--help prints usage, exits 0, and touches nothing', async () => {
   const r = await runCosmos(['--help']);
   is(r.exitCode, 0);
-  ok((/USAGE/).test(r.stdout));
-  ok((/cosmos delegate/).test(r.stdout));
+  ok(/USAGE/.test(r.stdout));
+  ok(/cosmos delegate/.test(r.stdout));
   is(r.calls.length, 0, 'help must not issue a request');
   is(r.findTabCalls.length, 0, 'help must not even look for a tab');
 });
@@ -371,27 +387,27 @@ test('--help prints usage, exits 0, and touches nothing', async () => {
 test('no arguments prints usage instead of guessing a command', async () => {
   const r = await runCosmos([]);
   is(r.exitCode, 0);
-  ok((/USAGE/).test(r.stdout));
+  ok(/USAGE/.test(r.stdout));
   is(r.calls.length, 0);
 });
 
 test('per-command help is scoped and still side-effect free', async () => {
   const d = await runCosmos(['delegate', '--help']);
   is(d.exitCode, 0);
-  ok((/cosmos delegate - create a session from an expert/).test(d.stdout));
-  ok((/--confirm/).test(d.stdout));
+  ok(/cosmos delegate - create a session from an expert/.test(d.stdout));
+  ok(/--confirm/.test(d.stdout));
   is(d.calls.length, 0, 'delegate --help must not create anything');
 
   const m = await runCosmos(['help', 'messages']);
   is(m.exitCode, 0);
-  ok((/limit counts exchanges/).test(m.stdout));
+  ok(/limit counts exchanges/.test(m.stdout));
   is(m.calls.length, 0);
 });
 
 test('an unknown command fails with a pointer to --help', async () => {
   const r = await runCosmos(['frobnicate']);
   is(r.exitCode, 1);
-  ok((/unknown command: frobnicate/).test(r.stderr));
+  ok(/unknown command: frobnicate/.test(r.stderr));
   is(r.calls.length, 0);
 });
 
@@ -443,13 +459,13 @@ test('--limit takes a value, is clamped, and rejects non-numbers', async () => {
 
   const bad = await runCosmos(['agents', '--limit', 'lots'], { handler: all() });
   is(bad.exitCode, 1);
-  ok((/--limit expects a number/).test(bad.stderr));
+  ok(/--limit expects a number/.test(bad.stderr));
 });
 
 test('a value flag left without a value fails loudly', async () => {
   const r = await runCosmos(['delegate', 'do a thing', '--expert', '--json'], { handler: all() });
   is(r.exitCode, 1);
-  ok((/--expert expects a value/).test(r.stderr));
+  ok(/--expert expects a value/.test(r.stderr));
   is(created(r.calls).length, 0);
 });
 
@@ -506,7 +522,7 @@ test('experts, environments and models post an empty message', async () => {
 test('a malformed agent id is rejected before any request', async () => {
   const r = await runCosmos(['agent', 'not-an-id'], { handler: all() });
   is(r.exitCode, 1);
-  ok((/invalid agent id/).test(r.stderr));
+  ok(/invalid agent id/.test(r.stderr));
   is(r.calls.length, 0);
 });
 
@@ -515,11 +531,11 @@ test('a malformed agent id is rejected before any request', async () => {
 test('agents renders name, id, status and the total count', async () => {
   const r = await runCosmos(['agents'], { handler: all() });
   is(r.exitCode, 0);
-  ok((/Implement Directory Symlinks Removal in VFS/).test(r.stdout));
-  ok((new RegExp(`id:${AGENT_ID}`)).test(r.stdout));
-  ok((/processing/).test(r.stdout), 'AGENT_STATUS_ prefix is stripped');
-  ok((/showing 2 of 285/).test(r.stdout));
-  ok((/More sessions exist/).test(r.stdout), 'hasMore is surfaced');
+  ok(/Implement Directory Symlinks Removal in VFS/.test(r.stdout));
+  ok(new RegExp(`id:${AGENT_ID}`).test(r.stdout));
+  ok(/processing/.test(r.stdout), 'AGENT_STATUS_ prefix is stripped');
+  ok(/showing 2 of 285/.test(r.stdout));
+  ok(/More sessions exist/.test(r.stdout), 'hasMore is surfaced');
 });
 
 test('--json passes the raw response through untouched', async () => {
@@ -529,32 +545,32 @@ test('--json passes the raw response through untouched', async () => {
 
 test('agent detail shows the session url so the id can be chained', async () => {
   const r = await runCosmos(['agent', AGENT_ID], { handler: all() });
-  ok((new RegExp(`session\\?agentId=${AGENT_ID}`)).test(r.stdout));
-  ok((/gpt-5-6-sol/).test(r.stdout));
-  ok((/shared/).test(r.stdout), 'SESSION_VISIBILITY_ prefix is stripped');
+  ok(new RegExp(`session\\?agentId=${AGENT_ID}`).test(r.stdout));
+  ok(/gpt-5-6-sol/.test(r.stdout));
+  ok(/shared/.test(r.stdout), 'SESSION_VISIBILITY_ prefix is stripped');
 });
 
 test('experts de-duplicates across recentlyUsed / popular / other', async () => {
   const r = await runCosmos(['experts'], { handler: all() });
   const hits = r.stdout.match(/Deep Code Reviewer/g) || [];
   is(hits.length, 1, 'the same expertId must be listed once');
-  ok((/\(4\)/).test(r.stdout), 'four distinct experts across three groups');
-  ok((/slug:pr-author-github-2z4hvjvghl/).test(r.stdout));
+  ok(/\(4\)/.test(r.stdout), 'four distinct experts across three groups');
+  ok(/slug:pr-author-github-2z4hvjvghl/.test(r.stdout));
 });
 
 test('messages summarises tool output instead of dumping it', async () => {
   const r = await runCosmos(['messages', AGENT_ID], { handler: all() });
   is(r.exitCode, 0);
-  ok((/tool-result:/).test(r.stdout));
-  ok((/call_RiuFbcdz2Ffzee/).test(r.stdout));
-  ok((/first line of build output/).test(r.stdout));
-  ok((/thinking:/).test(r.stdout));
-  ok((/tool-use: read/).test(r.stdout));
-  ok((/I will fix the expected path in the test\./).test(r.stdout), 'text parts print');
+  ok(/tool-result:/.test(r.stdout));
+  ok(/call_RiuFbcdz2Ffzee/.test(r.stdout));
+  ok(/first line of build output/.test(r.stdout));
+  ok(/thinking:/.test(r.stdout));
+  ok(/tool-use: read/.test(r.stdout));
+  ok(/I will fix the expected path in the test\./.test(r.stdout), 'text parts print');
   ok(!r.stdout.includes('x'.repeat(200)), 'the 5 KB tool result body is not dumped');
   ok(!r.stdout.includes('t'.repeat(200)), 'the 3 KB thinking block is not dumped');
   ok(r.stdout.length < 2000, `human transcript stayed small (${r.stdout.length} chars)`);
-  ok((/older messages exist/).test(r.stdout));
+  ok(/older messages exist/.test(r.stdout));
 });
 
 test('messages --full prints the whole tool result', async () => {
@@ -565,15 +581,15 @@ test('messages --full prints the whole tool result', async () => {
 
 test('models labels the hashes and points at experts for session model ids', async () => {
   const r = await runCosmos(['models'], { handler: all() });
-  ok((/9c199f09053b637dd66d9fe1454467b6de40ce10344042674b7f34c9cb69f440/).test(r.stdout));
-  ok((/opaque completion-model hashes/).test(r.stdout));
+  ok(/9c199f09053b637dd66d9fe1454467b6de40ce10344042674b7f34c9cb69f440/.test(r.stdout));
+  ok(/opaque completion-model hashes/.test(r.stdout));
 });
 
 test('me never prints the analytics write key', async () => {
   const human = await runCosmos(['me'], { handler: all() });
   is(human.exitCode, 0);
   ok(!human.stdout.includes(WRITE_KEY));
-  ok((/write key not shown/).test(human.stdout));
+  ok(/write key not shown/.test(human.stdout));
 
   const json = await runCosmos(['me', '--json'], { handler: all() });
   is(json.exitCode, 0);
@@ -586,7 +602,7 @@ test('me exits non-zero when the session is not authenticated, json included', a
   const handler = route({ ...readRoutes, IsAuthenticated: { authenticated: false } });
   const human = await runCosmos(['me'], { handler });
   is(human.exitCode, 1);
-  ok((/not authenticated/).test(human.stderr));
+  ok(/not authenticated/.test(human.stderr));
 
   const json = await runCosmos(['me', '--json'], { handler });
   is(json.exitCode, 1, 'exit code must survive --json');
@@ -600,7 +616,7 @@ test('an expert uuid needs no lookup at all', async () => {
   });
   is(r.exitCode, 0);
   is(r.calls.length, 0, 'a uuid short-circuits ListExpertsWithUsage');
-  ok((new RegExp(PR_AUTHOR_ID)).test(r.stdout));
+  ok(new RegExp(PR_AUTHOR_ID).test(r.stdout));
 });
 
 test('a unique expert name resolves to its id', async () => {
@@ -612,20 +628,19 @@ test('a unique expert name resolves to its id', async () => {
     r.calls.map((c) => c.method),
     ['ListExpertsWithUsage']
   );
-  ok((new RegExp(`"expertId": "${REVIEWER_ID}"`)).test(r.stdout));
+  ok(new RegExp(`"expertId": "${REVIEWER_ID}"`).test(r.stdout));
 });
 
 test('an expert slug resolves, and so does a unique substring', async () => {
-  const bySlug = await runCosmos(
-    ['delegate', 'x', '--expert', 'pr-author-github-9kk2zz1abc'],
-    { handler: all() }
-  );
-  ok((new RegExp(`"expertId": "${PR_AUTHOR_2_ID}"`)).test(bySlug.stdout));
+  const bySlug = await runCosmos(['delegate', 'x', '--expert', 'pr-author-github-9kk2zz1abc'], {
+    handler: all(),
+  });
+  ok(new RegExp(`"expertId": "${PR_AUTHOR_2_ID}"`).test(bySlug.stdout));
 
   const bySubstring = await runCosmos(['delegate', 'x', '--expert', 'personal assist'], {
     handler: all(),
   });
-  ok((/285eafff-1261-423b-9bb0-065584880fa3/).test(bySubstring.stdout));
+  ok(/285eafff-1261-423b-9bb0-065584880fa3/.test(bySubstring.stdout));
 });
 
 test('an ambiguous expert name lists the candidates and creates nothing', async () => {
@@ -634,10 +649,10 @@ test('an ambiguous expert name lists the candidates and creates nothing', async 
     { handler: all() }
   );
   is(r.exitCode, 1);
-  ok((/matches 2 experts by name/).test(r.stderr));
-  ok((new RegExp(PR_AUTHOR_ID)).test(r.stderr));
-  ok((new RegExp(PR_AUTHOR_2_ID)).test(r.stderr));
-  ok((/Pass an id to disambiguate/).test(r.stderr));
+  ok(/matches 2 experts by name/.test(r.stderr));
+  ok(new RegExp(PR_AUTHOR_ID).test(r.stderr));
+  ok(new RegExp(PR_AUTHOR_2_ID).test(r.stderr));
+  ok(/Pass an id to disambiguate/.test(r.stderr));
   is(created(r.calls).length, 0, 'ambiguity must never fall through to a write');
 });
 
@@ -646,7 +661,7 @@ test('an unknown expert name is an error, not a silent default', async () => {
     handler: all(),
   });
   is(r.exitCode, 1);
-  ok((/no expert matches "Nobody Home"/).test(r.stderr));
+  ok(/no expert matches "Nobody Home"/.test(r.stderr));
   is(created(r.calls).length, 0);
 });
 
@@ -666,7 +681,7 @@ test('an ambiguous environment substring is rejected', async () => {
     handler: all(),
   });
   is(r.exitCode, 1);
-  ok((/matches \d+ environments by substring/).test(r.stderr));
+  ok(/matches \d+ environments by substring/.test(r.stderr));
 });
 
 test('--cpu and --memory add resources, and need --env', async () => {
@@ -695,7 +710,7 @@ test('--cpu and --memory add resources, and need --env', async () => {
     handler: all(),
   });
   is(orphan.exitCode, 1);
-  ok((/--cpu and --memory only apply together with --env/).test(orphan.stderr));
+  ok(/--cpu and --memory only apply together with --env/.test(orphan.stderr));
 });
 
 // ── delegate: the mutation gate ──────────────────────────────────────────────
@@ -706,11 +721,11 @@ test('delegate without --confirm sends no write and exits 0', async () => {
   });
   is(r.exitCode, 0);
   is(created(r.calls).length, 0, 'dry run must not create a session');
-  ok((/Delegate \(dry run\)/).test(r.stdout));
-  ok((/nothing was sent/).test(r.stdout));
-  ok((/Re-run with --confirm/).test(r.stdout));
-  ok((/"initial_message": "Fix the flaky VFS test"/).test(r.stdout));
-  ok((/CreateAgentFromExpert/).test(r.stdout), 'the preview names the endpoint');
+  ok(/Delegate \(dry run\)/.test(r.stdout));
+  ok(/nothing was sent/.test(r.stdout));
+  ok(/Re-run with --confirm/.test(r.stdout));
+  ok(/"initial_message": "Fix the flaky VFS test"/.test(r.stdout));
+  ok(/CreateAgentFromExpert/.test(r.stdout), 'the preview names the endpoint');
 });
 
 test('delegate --json --confirm-less emits a machine-readable preview', async () => {
@@ -722,10 +737,7 @@ test('delegate --json --confirm-less emits a machine-readable preview', async ()
   const preview = JSON.parse(r.stdout);
   is(preview.dryRun, true);
   is(preview.method, 'POST');
-  is(
-    preview.endpoint,
-    `${RPC}web_rpc_proxy.ExpertProxyService/CreateAgentFromExpert`
-  );
+  is(preview.endpoint, `${RPC}web_rpc_proxy.ExpertProxyService/CreateAgentFromExpert`);
   is(preview.body.expertId, PR_AUTHOR_ID);
   is(created(r.calls).length, 0);
 });
@@ -756,19 +768,19 @@ test('delegate --confirm posts exactly one request with the captured field names
     initial_message: 'Fix the flaky VFS test',
     initial_message_request_id: 'req-uuid',
   });
-  ok((/Session created/).test(r.stdout));
-  ok((/01M07ZZZZZZZZZZZZZZZZZZZZZ/).test(r.stdout));
+  ok(/Session created/.test(r.stdout));
+  ok(/01M07ZZZZZZZZZZZZZZZZZZZZZ/.test(r.stdout));
 });
 
 test('the two idempotency uuids are distinct and generated per call', async () => {
-  const first = await runCosmos(
-    ['delegate', 'x', '--expert', PR_AUTHOR_ID, '--confirm'],
-    { handler: all(), uuids: ['a-1', 'a-2'] }
-  );
-  const second = await runCosmos(
-    ['delegate', 'x', '--expert', PR_AUTHOR_ID, '--confirm'],
-    { handler: all(), uuids: ['b-1', 'b-2'] }
-  );
+  const first = await runCosmos(['delegate', 'x', '--expert', PR_AUTHOR_ID, '--confirm'], {
+    handler: all(),
+    uuids: ['a-1', 'a-2'],
+  });
+  const second = await runCosmos(['delegate', 'x', '--expert', PR_AUTHOR_ID, '--confirm'], {
+    handler: all(),
+    uuids: ['b-1', 'b-2'],
+  });
   const one = created(first.calls)[0].body;
   const two = created(second.calls)[0].body;
   not(one.idempotency_key, one.initial_message_request_id);
@@ -811,7 +823,7 @@ test('override_model and override_visibility are only sent when asked for', asyn
     { handler: all() }
   );
   is(bad.exitCode, 1);
-  ok((/--visibility must be shared or private/).test(bad.stderr));
+  ok(/--visibility must be shared or private/.test(bad.stderr));
 });
 
 test('agentName is the first line of the prompt, capped at 100 chars', async () => {
@@ -828,11 +840,11 @@ test('agentName is the first line of the prompt, capped at 100 chars', async () 
 test('delegate requires a prompt and an expert', async () => {
   const noPrompt = await runCosmos(['delegate', '--expert', PR_AUTHOR_ID], { handler: all() });
   is(noPrompt.exitCode, 1);
-  ok((/usage: cosmos delegate/).test(noPrompt.stderr));
+  ok(/usage: cosmos delegate/.test(noPrompt.stderr));
 
   const noExpert = await runCosmos(['delegate', 'do a thing'], { handler: all() });
   is(noExpert.exitCode, 1);
-  ok((/--expert is required/).test(noExpert.stderr));
+  ok(/--expert is required/.test(noExpert.stderr));
   is(noExpert.calls.length, 0);
 });
 
@@ -841,8 +853,8 @@ test('delegate requires a prompt and an expert', async () => {
 test('no Cosmos tab is an actionable error before any request', async () => {
   const r = await runCosmos(['agents'], { tab: null, handler: all() });
   is(r.exitCode, 1);
-  ok((/no Cosmos tab found/).test(r.stderr));
-  ok((/cosmos\.augmentcode\.com/).test(r.stderr));
+  ok(/no Cosmos tab found/.test(r.stderr));
+  ok(/cosmos\.augmentcode\.com/.test(r.stderr));
   is(r.calls.length, 0);
   is(r.findTabCalls.length, 1);
 });
@@ -858,7 +870,7 @@ test('a 500 exits non-zero with the method and status, in json mode too', async 
   const boom = route({ ...readRoutes, ListAgents: { status: 500, body: { message: 'boom' } } });
   const human = await runCosmos(['agents'], { handler: boom });
   is(human.exitCode, 1);
-  ok((/ListAgents failed with 500: boom/).test(human.stderr));
+  ok(/ListAgents failed with 500: boom/.test(human.stderr));
 
   const json = await runCosmos(['agents', '--json'], { handler: boom });
   is(json.exitCode, 1);
@@ -871,7 +883,7 @@ test('401 and 403 say the session expired', async () => {
       handler: route({ ...readRoutes, ListAgents: { status, body: '' } }),
     });
     is(r.exitCode, 1);
-    ok((/session expired/).test(r.stderr));
+    ok(/session expired/.test(r.stderr));
   }
 });
 
@@ -880,7 +892,7 @@ test('an html login wall is translated, not JSON.parse-crashed', async () => {
     handler: route({ ...readRoutes, ListAgents: '<!DOCTYPE html><html>login</html>' }),
   });
   is(r.exitCode, 1);
-  ok((/session expired/).test(r.stderr));
+  ok(/session expired/.test(r.stderr));
   ok(!r.stderr.includes('JSON.parse'));
 });
 
@@ -900,5 +912,23 @@ test('a write that fails exits non-zero and reports the method', async () => {
     }),
   });
   is(r.exitCode, 1);
-  ok((/CreateAgentFromExpert failed with 400: expert not found/).test(r.stderr));
+  ok(/CreateAgentFromExpert failed with 400: expert not found/.test(r.stderr));
+});
+
+test('a failed request ends the program with one error line, as cli.die does on seven', async () => {
+  const boom = route({ ...readRoutes, ListAgents: { status: 500, body: { message: 'boom' } } });
+  const r = await runCosmos(['agents'], { handler: boom });
+  is(r.exitCode, 1);
+  is(r.stderr, 'cosmos: ListAgents failed with 500: boom');
+  is(r.stdout, '');
+});
+
+test('an error the browser bridge throws is reported once with the cosmos prefix', async () => {
+  const r = await runCosmos(['agents'], {
+    handler: () => {
+      throw new Error('CDP connection closed');
+    },
+  });
+  is(r.exitCode, 1);
+  is(r.stderr, 'cosmos: CDP connection closed');
 });
