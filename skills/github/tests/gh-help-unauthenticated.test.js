@@ -1,15 +1,16 @@
-import test, { fail, is, ok } from 'tst';
 import { createRequire } from 'node:module';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import test, { fail, is, ok } from 'tst';
 import * as _assignFieldMod from '../scripts/assign-field.js';
 import * as _prEditMod from '../scripts/pr-edit.js';
+import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import { exitGate, readScript } from './seven.js';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const target = path.resolve(__dirname, '../scripts/gh.jsh');
-const source = fs.readFileSync(target, 'utf8');
+const source = readScript(target);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 class NodeExitError extends Error {
@@ -25,6 +26,10 @@ async function runGh(args, scenario = {}) {
   const tokenCalls = [];
   const stdout = [];
   const stderr = [];
+  const gate = exitGate(
+    (message, exitCode) => new NodeExitError(message, exitCode),
+    () => [calls, stdout, stderr]
+  );
   const api = {
     get: async (requestPath, options) => {
       calls.push({ method: 'get', path: requestPath, options });
@@ -39,11 +44,11 @@ async function runGh(args, scenario = {}) {
   };
   const cli = {
     die: (message, options) => {
-      throw new NodeExitError(String(message), options?.exitCode ?? 1);
+      gate.exit(String(message), options?.exitCode ?? 1);
     },
     help: (message) => {
       stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      gate.exit('help', 0);
     },
     out: (value) => stdout.push(JSON.stringify(value)),
     warn: (message) => stderr.push(String(message)),
@@ -76,9 +81,9 @@ async function runGh(args, scenario = {}) {
   // Relative script siblings are pre-loaded via static ESM imports (tst's
   // createRequire shim resolves node: builtins but not relative VFS paths).
   const relativeModules = {
-    './pr-watch-filter.js': () => (_prWatchFilterMod.default || _prWatchFilterMod),
-    './assign-field.js': () => (_assignFieldMod.default || _assignFieldMod),
-    './pr-edit.js': () => (_prEditMod.default || _prEditMod),
+    './pr-watch-filter.js': () => _prWatchFilterMod.default || _prWatchFilterMod,
+    './assign-field.js': () => _assignFieldMod.default || _assignFieldMod,
+    './pr-edit.js': () => _prEditMod.default || _prEditMod,
   };
   const realRequire = createRequire(target);
   const mockRequire = (id) => {
@@ -91,7 +96,7 @@ async function runGh(args, scenario = {}) {
     env: scenario.env || {},
     stdin: { read: async () => '' },
     exit: (code) => {
-      throw new NodeExitError('exit', code);
+      gate.exit('exit', code);
     },
   };
   const mockConsole = {
@@ -108,9 +113,9 @@ async function runGh(args, scenario = {}) {
       mockConsole,
       async () => fail('unexpected fetch')
     );
-    return { calls, tokenCalls, stdout, stderr };
+    return { error: gate.settle(), calls, tokenCalls, stdout, stderr };
   } catch (error) {
-    return { error, calls, tokenCalls, stdout, stderr };
+    return { error: gate.settle(error), calls, tokenCalls, stdout, stderr };
   }
 }
 
@@ -136,8 +141,8 @@ test('help flags print usage without calling skill.token', async () => {
     const result = await runGh(args, NO_TOKEN);
     is(result.error?.exitCode, 0, `expected exit 0 for ${JSON.stringify(args)}`);
     is(result.tokenCalls.length, 0, `skill.token must not run for ${JSON.stringify(args)}`);
-    ok((/USAGE|SUBCOMMANDS|gh\.jsh/).test(result.stdout.join('\n')));
-    ok(!(/No GitHub token/).test(result.error?.message || ''));
+    ok(/USAGE|SUBCOMMANDS|gh\.jsh/.test(result.stdout.join('\n')));
+    ok(!/No GitHub token/.test(result.error?.message || ''));
   }
 });
 
@@ -146,7 +151,7 @@ test('gh version and --version work without a token', async () => {
     const result = await runGh(args, NO_TOKEN);
     is(result.error?.exitCode, 0, `expected exit 0 for ${JSON.stringify(args)}`);
     is(result.tokenCalls.length, 0, `skill.token must not run for ${JSON.stringify(args)}`);
-    ok((/gh\.jsh \(SLICC GitHub CLI\)/).test(result.stdout.join('\n')));
+    ok(/gh\.jsh \(SLICC GitHub CLI\)/.test(result.stdout.join('\n')));
   }
 });
 
@@ -155,20 +160,29 @@ test('a missing token still fails a real gh pr list', async () => {
   is(result.error?.exitCode, 1);
   ok(result.tokenCalls.length >= 1);
   is(result.tokenCalls[0], 'github');
-  ok((/No GitHub token available/).test(result.error.message));
+  ok(/No GitHub token available/.test(result.error.message));
   is(result.calls.length, 0);
+});
+
+test('the missing-token error names the SLICC 7 sign-in, jerk github create', async () => {
+  const result = await runGh(['pr', 'list', '-R', 'octo/repo'], NO_TOKEN);
+  is(result.error?.exitCode, 1);
+  ok(result.error.message.includes('Run `jerk github create` to sign in'), result.error.message);
+  ok(!result.error.message.includes('oauth-token'), 'SLICC 6 had oauth-token; SLICC 7 does not');
+  is(result.stdout, []);
+  is(result.stderr, []);
 });
 
 test('does not swallow --help as a flag value', async () => {
   const asValue = await runGh(['issue', 'create', '--body', '-h', '-R', 'octo/repo'], NO_TOKEN);
   is(asValue.error?.exitCode, 1);
   ok(asValue.tokenCalls.length >= 1);
-  ok((/No GitHub token available/).test(asValue.error.message));
-  ok(!(/USAGE/).test(asValue.stdout.join('\n')));
+  ok(/No GitHub token available/.test(asValue.error.message));
+  ok(!/USAGE/.test(asValue.stdout.join('\n')));
 
   const withToken = await runGh(['issue', 'create', '--body', '-h', '-R', 'octo/repo']);
   is(withToken.error?.exitCode, 1);
   ok(withToken.tokenCalls.length >= 1);
-  ok((/title required|usage: gh issue create/i).test(withToken.error.message));
-  ok(!(/USAGE/).test(withToken.stdout.join('\n')));
+  ok(/title required|usage: gh issue create/i.test(withToken.error.message));
+  ok(!/USAGE/.test(withToken.stdout.join('\n')));
 });

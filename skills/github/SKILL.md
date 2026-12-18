@@ -27,19 +27,31 @@ Run `gh --help`, `gh <command> --help` or `gh <command> <subcommand> --help` —
 is self-documenting, and help plus `gh version` work without a GitHub token. Full reference:
 [`references/COMMANDS.md`](references/COMMANDS.md).
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `gh` to the
+`#!/usr/bin/env jsh` script `scripts/gh.jsh`, which loads the `pr-watch-filter.js`,
+`assign-field.js` and `pr-edit.js` modules next to it. It needs no other package.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which gh
+```
+
 ## Authentication
 
 ```bash
-oauth-token github                                 # default scopes (repo, read:org)
-git config github.token "$(oauth-token github)"    # persists for gh and git push/pull
+jerk github create                                 # sign in through gh
+gh auth                                            # which account gh uses
 ```
 
-Precedence: `skill.token('github')` → `git config github.token` → `$GITHUB_TOKEN`.
-Check with `gh auth`. Extra scopes when needed: `workflow` (editing `.github/workflows/`),
-`delete_repo`, `admin:org`, `project` (all `project` subcommands):
+Precedence: `skill.token('github')` (jerk's `github` provider, where `GH_TOKEN` and
+`GITHUB_TOKEN` win) → `git config github.token` → `$GITHUB_TOKEN`. Extra scopes when
+needed: `workflow` (editing `.github/workflows/`), `delete_repo`, `admin:org`, `project`
+(all `project` subcommands):
 
 ```bash
-git config github.token "$(oauth-token github --scope workflow)"
+jerk github create --scope workflow
 ```
 
 ## Syntax
@@ -199,12 +211,10 @@ See [`references/mcp.md`](references/mcp.md) for the full subcommand reference.
 
 - [`references/COMMANDS.md`](references/COMMANDS.md) — every command, flag and `--json` field
 - [`references/webhook-pr-monitoring.md`](references/webhook-pr-monitoring.md) — event-driven PR watching
-- [`references/gotchas.md`](references/gotchas.md) — SLICC quirks when bypassing `gh` for raw `git`/`curl`
+- [`references/gotchas.md`](references/gotchas.md) — quirks when bypassing `gh` for raw API calls
 
 | Symptom | Quick fix |
 |---|---|
-| `git clone` aborts with `ENOENT mkdir <Foo.graffle>` | `git init` + `git fetch` + sparse-checkout excluding the path |
-| `git clone --depth=1` rejects the flag | Use `init` + `fetch` |
-| `curl --data @file` → `400 Problems parsing JSON` | Use `gh api --input file.json`, `-f key=value`, or `fetch()` from node |
-| Uploaded files arrive as mojibake | Use `fs.readFileBinary` before `btoa` |
+| Hand-built JSON body → `400 Problems parsing JSON` | Use `gh api --input file.json`, `-f key=value` or `-F key=@file` |
+| Uploaded files arrive as mojibake | Read the bytes with `fs.promises.readFile(path)`, send `.toString('base64')` |
 | Need to commit a symlink | Git Data API with `mode: 120000` |

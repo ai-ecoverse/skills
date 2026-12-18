@@ -9,8 +9,9 @@ Authenticated passthrough to GitHub's remote MCP server, mirroring
 
 ## Authentication
 
-The managed OAuth token (`skill.token('github')`) is domain-locked to `api.github.com`
-by the SLICC runtime and cannot authenticate against `api.githubcopilot.com`.
+The managed OAuth token (`skill.token('github')`, which jerk's `github` provider serves) is
+domain-locked to GitHub's own hosts (`api.github.com`, `github.com`, …) and cannot
+authenticate against `api.githubcopilot.com`.
 
 Token resolution order:
 1. `GITHUB_MCP_TOKEN` environment variable

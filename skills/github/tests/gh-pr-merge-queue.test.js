@@ -1,11 +1,11 @@
-import test, { fail, is, ok } from 'tst';
 import { createRequire } from 'node:module';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import test, { fail, is, ok } from 'tst';
 import * as _assignFieldMod from '../scripts/assign-field.js';
 import * as _prEditMod from '../scripts/pr-edit.js';
+import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import { exitGate, readScript } from './seven.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,7 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // pulls/get-merge-async-result).
 
 const target = path.resolve(__dirname, '../scripts/gh.jsh');
-const source = fs.readFileSync(target, 'utf8');
+const source = readScript(target);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 const HEAD = '1111111111111111111111111111111111111111';
@@ -98,6 +98,10 @@ async function runGh(args, scenario = {}) {
   const calls = [];
   const stdout = [];
   const stderr = [];
+  const gate = exitGate(
+    (message, exitCode) => new NodeExitError(message, exitCode),
+    () => [calls, stdout, stderr]
+  );
   const polls = [...(scenario.polls || [merged])];
   const api = {
     get: async (requestPath, options) => {
@@ -139,11 +143,11 @@ async function runGh(args, scenario = {}) {
   };
   const cli = {
     die: (message, options) => {
-      throw new NodeExitError(String(message), options?.exitCode ?? 1);
+      gate.exit(String(message), options?.exitCode ?? 1);
     },
     help: (message) => {
       stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      gate.exit('help', 0);
     },
     out: (value) => stdout.push(JSON.stringify(value)),
     warn: (message) => stderr.push(String(message)),
@@ -198,7 +202,7 @@ async function runGh(args, scenario = {}) {
     env: { GH_MERGE_POLL_DELAYS_MS: '0', ...(scenario.env || {}) },
     stdin: { read: async () => '' },
     exit: (code) => {
-      throw new NodeExitError('exit', code);
+      gate.exit('exit', code);
     },
   };
   const mockConsole = {
@@ -214,9 +218,9 @@ async function runGh(args, scenario = {}) {
       mockConsole,
       async () => fail('unexpected fetch')
     );
-    return { calls, stdout, stderr };
+    return { error: gate.settle(), calls, stdout, stderr };
   } catch (error) {
-    return { error, calls, stdout, stderr };
+    return { error: gate.settle(error), calls, stdout, stderr };
   }
 }
 
