@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { is, ok } from 'tst';
+import { stripShebang } from './script.js';
 
 // Runs the real smileys.jsh against a fake sliccy:browser: findTab answers
 // from a list of open tab URLs, browser.fetch serves GETs, and evalAsync
 // records every in-page write (method, URL, body) instead of sending it.
-const source = fs.readFileSync(path.join(process.cwd(), 'scripts/smileys.jsh'), 'utf8');
+const source = stripShebang(
+  fs.readFileSync(path.join(process.cwd(), 'scripts/smileys.jsh'), 'utf8')
+);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 class NodeExitError extends Error {
@@ -16,7 +19,7 @@ class NodeExitError extends Error {
   }
 }
 
-// The runtime's own parser (slicc-jsh parseFlags, same as SLICC 6): a `--flag`
+// The runtime's own parser (slicc-jsh parseFlags): a `--flag`
 // followed by a word takes it as its value, so a flag may swallow a word.
 function parseFlags(args) {
   const positional = [];
@@ -52,6 +55,7 @@ async function smileys(
   const writes = [];
   const out = [];
   const err = [];
+  let exited = null;
   const browser = {
     findTab: async ({ urlMatch }) => {
       const url = tabs.find((u) => urlMatch.test(u));
@@ -63,20 +67,27 @@ async function smileys(
       const method = JSON.parse(/method: (".*?"),/.exec(expr)[1]);
       const m = /body: (".*"),\n/.exec(expr);
       const w = { method, url, body: m ? JSON.parse(JSON.parse(m[1])) : undefined };
-      writes.push(w);
+      if (exited === null) writes.push(w);
       return reply(w);
     },
   };
+  const exit = (code) => {
+    if (exited === null) exited = code;
+    throw new NodeExitError(code);
+  };
+  const live = (sink) => (s) => {
+    if (exited === null) sink.push(s);
+  };
   const cli = {
     die(msg, o = {}) {
-      err.push(String(msg));
-      throw new NodeExitError(o.exitCode ?? 1);
+      live(err)(String(msg));
+      exit(o.exitCode ?? 1);
     },
     help(t) {
-      out.push(t);
-      throw new NodeExitError(0);
+      live(out)(t);
+      exit(0);
     },
-    out: (v) => out.push(typeof v === 'string' ? v : JSON.stringify(v)),
+    out: (v) => live(out)(typeof v === 'string' ? v : JSON.stringify(v)),
   };
   const argv = ['node', 'smileys.jsh', ...args];
   argv.parseFlags = () => parseFlags(args);
@@ -86,12 +97,12 @@ async function smileys(
     await new AsyncFunction('require', 'process', 'console', source)(
       (n) => modules[n],
       { argv, env: {} },
-      { log: (...a) => out.push(a.join(' ')), error: (...a) => err.push(a.join(' ')) }
+      { log: (...a) => live(out)(a.join(' ')), error: (...a) => live(err)(a.join(' ')) }
     );
   } catch (e) {
     if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
   }
+  if (exited !== null) code = exited;
   return { code, stdout: out.join('\n'), stderr: err.join('\n'), writes };
 }
 
@@ -232,7 +243,10 @@ test('a failed customer save after checkout started points to --resume, which se
         : { ok: true, status: 200, body: {} },
   });
   is(failPut.code, 1);
-  ok(failPut.stderr.includes('--resume --confirm'), failPut.stderr);
+  is(failPut.stderr.split('\n'), [
+    "Smiley's returned 422 for /api/v1/store/potsdam/checkout",
+    'smileys: checkout was started but the customer was not saved. Fix the flags, then re-run with --resume --confirm (PUT only, no second checkout).',
+  ]);
   const resumed = await smileys(CONFIRM_LAST(['--resume']));
   is(resumed.code, 0, resumed.stderr);
   is(
