@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/mermaid",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The mermaid CLI for jsh: renders a Mermaid diagram to SVG in a new browser tab, through sliccy:browser, with the prebuilt dist/mermaid.min.js of the mermaid npm package. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `mermaid` on PATH.",
+  "bin": {
+    "mermaid": "scripts/mermaid.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10",
+    "mermaid": "13.0.0"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

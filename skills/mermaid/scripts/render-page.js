@@ -19,18 +19,6 @@ async function awaitRender() {
   return { status, text: out ? out.textContent : '' };
 }
 
-// The esbuild entry. It imports the ESM entry file of the package.json that was
-// found, so the bundle is built from exactly that copy wherever ipk put it.
-// SLICC's esbuild bundles a file path or a bare name, but a bare DIRECTORY path
-// comes out as an empty wrapper (1.7 kB instead of 13 MB; measured on a hosted
-// leader, mermaid 12.2.0, 2026-10-17). SLICC's esbuild has no --global-name:
-// the page reads globalThis.__sliccMermaid.
-function entrySource(pkgDir, pkg) {
-  const rel = (pkg && (pkg.module || pkg.main)) || 'dist/mermaid.core.mjs';
-  const file = `${pkgDir}/${String(rel).replace(/^\.\//, '')}`;
-  return `import mermaid from ${JSON.stringify(file)};\nglobalThis.__sliccMermaid = mermaid;\n`;
-}
-
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
@@ -90,7 +78,7 @@ ${safeBundle}
 </script>
 <script>
 (function () {
-  var api = globalThis.__sliccMermaid;
+  var api = globalThis.mermaid;
   var src = JSON.parse(document.getElementById('src').textContent);
   var theme = JSON.parse(document.getElementById('theme').textContent);
   function fail(msg) {
@@ -120,9 +108,13 @@ ${safeBundle}
 `;
 }
 
-function targetIdFrom(stdout) {
-  const match = String(stdout).match(/\(targetId:\s*([^)\s]+)\)/);
-  return match ? match[1] : null;
+function writePage(html) {
+  return `(() => { document.open(); document.write(${JSON.stringify(String(html))}); document.close(); return true; })()`;
+}
+
+function closeTab() {
+  window.close();
+  return true;
 }
 
 // A complete SVG document, or what is wrong with it.
@@ -138,10 +130,10 @@ module.exports = {
   THEMES,
   RENDER_TIMEOUT_MS,
   awaitRender,
-  entrySource,
   parseArgs,
   sourceJson,
   pageHtml,
-  targetIdFrom,
+  writePage,
+  closeTab,
   checkSvg,
 };
