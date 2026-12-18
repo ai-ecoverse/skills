@@ -41,26 +41,20 @@ garmin profile [--json]                              Show user profile
 garmin --help                                        Show help
 ```
 
-## Requirements
+## Sign in
 
-Run `garmin login` once. It runs `jerk garmin create`: a browser tab opens for
-Garmin SSO, you sign in, and jerk catches the session ticket and keeps the grant.
-Every command then asks jerk for an access token, which jerk refreshes from the
-stored refresh token. Tokens are never printed.
+1. Run `garmin login`. It runs `jerk garmin create`, which opens Garmin SSO in a
+   browser tab; sign in there. jerk captures `?ticket=ST-...` from the
+   `connect.garmin.com/modern` redirect, exchanges it at
+   `diauth.garmin.com/di-oauth2-service/oauth/token` and keeps the grant.
+2. Check it: `garmin profile` should print your display name. If it says
+   `Not logged in. Run: garmin login`, the sign-in did not complete; run step 1 again.
+3. Use any command. Each one gets a Bearer token from `skill.token('garmin')` and calls
+   `connectapi.garmin.com` directly (no Cloudflare). Tokens are never printed.
 
-- Access token: ~26 hours, refreshed by jerk
-- Refresh token: about 30 days
-
-When jerk can no longer refresh, commands say `Not logged in. Run: garmin login`.
-With `GARMIN_TOKEN` set, that token is used as is and is not refreshed.
-
-## Auth Flow
-
-1. `garmin login` runs `jerk garmin create`, which opens Garmin SSO in the browser
-2. User signs in → jerk captures `?ticket=ST-...` from the `connect.garmin.com/modern` redirect
-3. jerk exchanges the ticket at `diauth.garmin.com/di-oauth2-service/oauth/token` and keeps the grant
-4. Each command gets a Bearer token from `skill.token('garmin')` and calls
-   `connectapi.garmin.com` directly (no Cloudflare); `profile` looks up the signed-in user first
+jerk refreshes the access token (~26 hours) from the refresh token (about 30 days).
+When the refresh token runs out, commands print `Not logged in. Run: garmin login`;
+repeat step 1. A `GARMIN_TOKEN` you set is used as is and is not refreshed.
 
 ## Flags
 
