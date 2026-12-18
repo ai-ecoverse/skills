@@ -6,7 +6,12 @@ Output is JSON on stdout, except for the three messaging reads noted below.
 ## Setup and auth
 
 Settings go to `config.json` in `$XDG_STATE_HOME/linkedin` (else
-`~/.local/state/linkedin`): the folder is 0700 and the file 0600.
+`~/.local/state/linkedin`): the folder is 0700 and the file 0600. A `.config`
+left in the skill folder by an older version is moved there on the first run,
+without its old OAuth tokens (jerk holds the token now). The page commands
+(`post`, `image`, `video`, `list`, `comments`, `comment`, `reactions`, `monday`,
+`watch`, `watch-poll`) exit 1 until `setup` has stored a page; there is no default
+company.
 
 - `setup <companyId> [--name="<Page name>"]` — store the page to manage
   (company URN, id and name).

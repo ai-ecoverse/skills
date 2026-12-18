@@ -43,7 +43,7 @@ async function load(bytes) {
     existsSync: () => false,
     promises: {
       readFile: async (p, encoding) => {
-        if (p.endsWith('/config.json'))
+        if (p.endsWith('/config.json') || p.endsWith('/.config'))
           throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         reads.push([encoding ? 'text' : 'bytes', p]);
         return encoding ? new TextDecoder('utf-8').decode(bytes) : Buffer.from(bytes);

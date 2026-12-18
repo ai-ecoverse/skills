@@ -22,6 +22,7 @@ which linkedin
 
 Settings and watch state live in `$XDG_STATE_HOME/linkedin` (else
 `~/.local/state/linkedin`), a private (0700) folder, never in the installed package.
+An older version's `.config` in the skill folder is moved there on the first run.
 
 Prerequisites: a LinkedIn tab signed in as an admin of the page, and a one-time
 `linkedin setup <companyId> --name="<Page name>"`. Check with `linkedin auth status`

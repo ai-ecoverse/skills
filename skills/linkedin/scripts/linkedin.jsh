@@ -68,10 +68,35 @@ async function saveConfig(cfg) {
   await writePrivateFile(CONFIG_FILE, JSON.stringify(cfg, null, 2));
 }
 
-var config = (await readJsonFile(CONFIG_FILE)) || {};
+const LEGACY_CONFIG_FILE = path.join(__dirname.replace(/\/scripts\/?$/, ''), '.config');
 
-var COMPANY_URN = config.companyUrn || 'urn:li:fsd_company:122314561';
-var COMPANY_ID = config.companyId || '122314561';
+async function loadConfig() {
+  var saved = await readJsonFile(CONFIG_FILE);
+  if (saved) return saved;
+  var legacy = await readJsonFile(LEGACY_CONFIG_FILE);
+  if (!legacy || typeof legacy !== 'object') return {};
+  if (legacy.oauth) {
+    delete legacy.oauth.accessToken;
+    delete legacy.oauth.refreshToken;
+    delete legacy.oauth.tokenExpiry;
+  }
+  await saveConfig(legacy);
+  await fs.promises.rm(LEGACY_CONFIG_FILE, { force: true }).catch(function() {});
+  console.error('linkedin: moved the settings in ' + LEGACY_CONFIG_FILE + ' to ' + CONFIG_FILE);
+  return legacy;
+}
+
+var config = await loadConfig();
+
+var COMPANY_ID = config.companyId ? String(config.companyId) : '';
+var COMPANY_URN = config.companyUrn || (COMPANY_ID ? 'urn:li:fsd_company:' + COMPANY_ID : '');
+
+function requireCompany() {
+  if (COMPANY_ID && COMPANY_URN) return;
+  console.error('No company page is set up. Run: linkedin setup <companyId> --name="<Page name>"');
+  console.error('(settings live in ' + CONFIG_FILE + ')');
+  process.exit(1);
+}
 // Read the same key `linkedin setup ... --name="..."` persists (config.companyName,
 // see the `cmd === 'setup'` handler below) — NOT `config.name`, which nothing ever
 // writes. Fixes review comment 3422836755: the repost-fallback detection in
@@ -142,7 +167,9 @@ async function ensureTab() {
   }
 
   try {
-    tab = await browser.ensureTab('https://www.linkedin.com/company/' + COMPANY_ID + '/admin/page-posts/published/');
+    tab = await browser.ensureTab(COMPANY_ID
+      ? 'https://www.linkedin.com/company/' + COMPANY_ID + '/admin/page-posts/published/'
+      : 'https://www.linkedin.com/feed/');
   } catch (e) {
     console.error('Failed to open LinkedIn tab:', (e && e.message) ? e.message : 'unknown error');
     process.exit(1);
@@ -1781,6 +1808,10 @@ if (!cmd || cmd === 'help' || wantsHelp) {
 
 var result;
 var exitCode = 0;
+
+if (['post', 'video', 'image', 'list', 'comments', 'comment', 'reactions', 'monday', 'watch', 'watch-poll', '_poll'].includes(cmd)) {
+  requireCompany();
+}
 
 if (cmd === 'post') {
   var text = positional.join(' ');

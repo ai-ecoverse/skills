@@ -6,10 +6,14 @@ import {
   fakeExec,
   HOOK,
   json,
-  linkedin,
   linkedinTab,
+  PAGE_FILES,
+  linkedin as run,
   STATE,
 } from './fixtures.js';
+
+const linkedin = (words, opts = {}) =>
+  run(words, { ...opts, files: { ...PAGE_FILES, ...opts.files } });
 
 const JOB = '# name: linkedin-comment-poll\n*/5 * * * * linkedin watch-poll\n';
 const WATCH = {

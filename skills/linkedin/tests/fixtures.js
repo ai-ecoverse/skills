@@ -6,6 +6,13 @@ export const STATE = `${HOME}/.local/state/linkedin`;
 export const HOOK = `${HOME}/.slicc/webhooks/linkedin-comments.json`;
 export const ACTIVITY = 'urn:li:activity:7001';
 export const COMMENT = 'urn:li:fsd_comment:(7101,urn:li:activity:7001)';
+export const PAGE = {
+  companyId: '4242',
+  companyUrn: 'urn:li:fsd_company:4242',
+  companyName: 'Acme',
+  auth: 'session',
+};
+export const PAGE_FILES = { [`${STATE}/config.json`]: JSON.stringify(PAGE) };
 
 export function listBody(comments) {
   return JSON.stringify({

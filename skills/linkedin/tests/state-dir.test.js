@@ -1,4 +1,5 @@
-import test, { is } from 'tst';
+import { fileURLToPath } from 'node:url';
+import test, { is, ok } from 'tst';
 import { HOME, json, linkedin, linkedinTab, STATE } from './fixtures.js';
 
 const SAVED = {
@@ -43,3 +44,67 @@ test('commands read the page from the state folder', async () => {
   is(tab.fetches.length, 1);
   is(tab.fetches[0].includes('organizationalPageUUId:4242'), true);
 });
+
+const LEGACY = fileURLToPath(new URL('../.config', import.meta.url));
+
+test('an upgrade moves the old skill-folder .config into the state folder and drops its tokens', async () => {
+  const legacy = {
+    ...SAVED,
+    oauth: {
+      clientId: 'app-id',
+      clientSecret: 's3cret',
+      accessToken: 'old-access',
+      refreshToken: 'old-refresh',
+      tokenExpiry: 1,
+    },
+  };
+  const tab = linkedinTab();
+  const r = await linkedin(['list', '--limit', '1'], {
+    tab,
+    files: { [LEGACY]: JSON.stringify(legacy) },
+  });
+  is(r.exitCode, 0, r.stderr);
+  is(tab.fetches.length, 1);
+  is(tab.fetches[0].includes('organizationalPageUUId:4242'), true);
+  is(json(r.fs, `${STATE}/config.json`), {
+    ...SAVED,
+    oauth: { clientId: 'app-id', clientSecret: 's3cret' },
+  });
+  is(r.fs.modes[`${STATE}/config.json`], 0o600);
+  is(r.fs.text(LEGACY), undefined);
+  is(r.stderr, `linkedin: moved the settings in ${LEGACY} to ${STATE}/config.json\n`);
+});
+
+test('the state folder wins over an old .config', async () => {
+  const tab = linkedinTab();
+  const r = await linkedin(['list', '--limit', '1'], {
+    tab,
+    files: {
+      [`${STATE}/config.json`]: JSON.stringify(SAVED),
+      [LEGACY]: JSON.stringify({
+        ...SAVED,
+        companyId: '9999',
+        companyUrn: 'urn:li:fsd_company:9999',
+      }),
+    },
+  });
+  is(r.exitCode, 0, r.stderr);
+  is(tab.fetches[0].includes('organizationalPageUUId:4242'), true);
+});
+
+for (const words of [
+  ['list'],
+  ['post', 'hello'],
+  ['comment', '7001', 'hi'],
+  ['watch'],
+  ['watch-poll'],
+  ['monday'],
+]) {
+  test(`${words[0]} without a configured page refuses to fall back to a default company`, async () => {
+    const tab = linkedinTab();
+    const r = await linkedin(words, { tab });
+    is(r.exitCode, 1);
+    ok(r.stderr.startsWith('No company page is set up. Run: linkedin setup <companyId>'), r.stderr);
+    is(tab.fetches, []);
+  });
+}
