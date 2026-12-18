@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/apple-music",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The apple-music CLI for jsh: Apple Music from a signed-in music.apple.com tab — catalog search, library playlists and their tracks, and creating, editing, deleting and reordering playlists. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `apple-music` on PATH.",
+  "bin": {
+    "apple-music": "scripts/apple-music.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

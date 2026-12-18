@@ -14,9 +14,20 @@ allowed-tools: bash
 
 Automate Apple Music library and catalog operations via the `apple-music` shell command.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `apple-music` to the
+`#!/usr/bin/env jsh` script `scripts/apple-music.jsh`, and its one dependency,
+`@ai-ecoverse/sliccy-browser`, provides `sliccy:browser`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which apple-music
+```
+
 ## Prerequisites
 
-The user must have Apple Music open in a browser tab and be signed in. The skill uses page-context fetch via `playwright-cli eval` to make authenticated API calls from within the Apple Music tab, ensuring correct origin, cookies, and tokens.
+The user must have Apple Music open in a browser tab and be signed in. The skill uses page-context fetch through `sliccy:browser` to make authenticated API calls from within the Apple Music tab, ensuring correct origin, cookies, and tokens.
 
 If no Apple Music tab is open, the script will open one automatically and prompt the user to sign in if needed.
 

@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 /**
  * apple-music.jsh — Apple Music CLI for SLICC
  *
@@ -14,46 +15,6 @@
  *   apple-music add-tracks <playlistId> <catalogSongId> [catalogSongId2] ...
  *   apple-music remove-track <playlistId> <librarySongId>
  *   apple-music reorder <playlistId> <libSongId1> [libSongId2] ...
- *
- * ┌─────────────────────────────────────────────────────────────────────────────┐
- * │ MIGRATION NOTES (issue #118 / ai-ecoverse/slicc#786)                        │
- * │                                                                             │
- * │ The .jsh runtime no longer injects bare globals (`exec`, `fmt`, `cli`,      │
- * │ ...) — they must be pulled in explicitly via require('sliccy:<name>').     │
- * │ This script's logic is otherwise unchanged; only the following moved:      │
- * │                                                                             │
- * │  • const fmt  = require('sliccy:fmt');   — replaces the hand-rolled       │
- * │    col()/pad() helper with fmt.col(str, width) (same signature/behavior). │
- * │                                                                             │
- * │  • Tab discovery/open + in-page fetch: previously shelled out to          │
- * │    `playwright-cli tab-list` / `tab-new` / `eval` via the bare `exec()`   │
- * │    global and regex-parsed the CLI output (including a fragile           │
- * │    double-JSON-decode of the eval return value). Replaced with the        │
- * │    dedicated `sliccy:browser` bridge: `browser.findTab({ domain })`,      │
- * │    `browser.ensureTab(url)`, `browser.eval(tab, fn)`/`evalAsync`, and     │
- * │    `browser.fetch(tab, url, opts)` for the authenticated API calls        │
- * │    themselves (MusicKit tokens are read via browser.evalAsync, the        │
- * │    actual request goes through browser.fetch so it runs in-page with      │
- * │    the right Origin/credentials — no more manual shell-quoting of JS      │
- * │    source or exec() at all, so `sliccy:exec` isn't needed by this file).  │
- * │                                                                             │
- * │  • const cli = require('sliccy:cli'); — every `console.error(msg) +       │
- * │    process.exit(1)` pair (usage errors, auth errors, API errors) is       │
- * │    replaced 1:1 with `cli.die(msg, { prefix: '' })`. `cli.die` defaults   │
- * │    to prepending "Error: " to the message; `{ prefix: '' }` suppresses    │
- * │    that so stderr text stays byte-for-byte identical to the original      │
- * │    bare `console.error(...)` output. The top-level `--help`/`-h`/         │
- * │    no-args path uses `cli.help(text)` instead of `console.log(text);      │
- * │    process.exit(0)` — same text, same exit code 0. The final `default:`   │
- * │    branch (unknown subcommand) still prints the usage dump via            │
- * │    printUsage() *before* the die(), matching the original ordering        │
- * │    (usage on stdout, then the error on stderr, then exit 1).              │
- * │                                                                             │
- * │  • Flag parsing uses the runtime-provided `process.argv.parseFlags()`     │
- * │    global; the former hand-rolled parseFlags() helper was removed.        │
- * │                                                                             │
- * │ No subcommands, flags, output formatting, or behavior were changed.       │
- * └─────────────────────────────────────────────────────────────────────────────┘
  */
 
 const browser = require('sliccy:browser');
