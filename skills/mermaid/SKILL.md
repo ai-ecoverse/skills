@@ -3,41 +3,45 @@ name: mermaid
 description: >
   Render Mermaid diagrams to SVG from the shell. Reads a .mmd file or stdin
   (flowchart, sequence, class, state, er, gantt, mindmap, and the other
-  diagram types Mermaid supports) and writes an SVG, using the leader browser
-  for layout because Mermaid measures text in a real DOM. Use when the user
-  asks to render a mermaid diagram, turn a flowchart into an image, make an
-  SVG from a sequence diagram, preview a .mmd file, or says "mermaid",
-  "flowchart LR", "sequenceDiagram", or "render this diagram".
+  diagram types Mermaid supports) and writes an SVG, laid out in a new
+  browser tab that is closed afterwards. Use when the user asks to render a
+  mermaid diagram, turn a flowchart into an image, make an SVG from a
+  sequence diagram, preview a .mmd file, or says "mermaid", "flowchart LR",
+  "sequenceDiagram", or "render this diagram".
 allowed-tools: bash
-command: mermaid
-script: scripts/mermaid.jsh
 ---
 
 # Mermaid
 
-`mermaid` renders a diagram to SVG. Layout happens in the leader browser,
-because Mermaid measures label text with `getBBox`. A DOM shim in the
-worker produces a broken picture. The command opens a tab, reads the SVG
-back, and closes the tab.
+`mermaid` renders a diagram to SVG. It opens a new `about:blank` tab through
+`sliccy:browser`, writes a page into it that runs Mermaid, reads the SVG
+back, and closes the tab. No page file or cache is written.
 
-## Install
+## Install (SLICC 7)
 
-```bash
-ipk add -g mermaid esbuild-wasm
+This skill is an npm package: `package.json` `bin` maps `mermaid` to the
+`#!/usr/bin/env jsh` script `scripts/mermaid.jsh`. Its dependencies are
+`@ai-ecoverse/sliccy-browser`, which provides `sliccy:browser`, and the
+`mermaid` npm package, whose prebuilt `dist/mermaid.min.js` is the script the
+page runs. Nothing is bundled at render time.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which mermaid
 ```
 
-`mermaid` is the diagram library. `esbuild-wasm` is the built-in bundler
-that turns it into one script the page can run. The first render writes
-that bundle to `/shared/cache/mermaid-<version>.iife.js` (about 13 MB for
-mermaid 12) and reuses it, so only the first render waits for the build.
+On a host, `npm install -g` this folder and run `mermaid` with
+[slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh); `sliccy:browser` then
+drives Chrome over the DevTools Protocol (`SLICC_CDP_URL`, else the Chrome
+it finds).
 
 ## Commands
 
 ```bash
-mermaid render diagram.mmd -o /shared/diagram.svg
-mermaid diagram.mmd -o /shared/diagram.svg
-cat diagram.mmd | mermaid render -o /shared/diagram.svg
-mermaid render --theme dark -o /shared/diagram.svg <<'EOF'
+mermaid render diagram.mmd -o diagram.svg
+mermaid diagram.mmd -o diagram.svg
+cat diagram.mmd | mermaid render -o diagram.svg
+mermaid render --theme dark -o diagram.svg <<'EOF'
 sequenceDiagram
   Alice->>Bob: hello
 EOF
@@ -47,8 +51,6 @@ A bare path is the same as `mermaid render <path>`. `-` or a `render`
 with no path reads stdin. With no `-o`, the SVG is printed.
 
 Themes: `default`, `neutral`, `dark`, `forest`, `base`.
-
-Open the result with `open /shared/diagram.svg`.
 
 ## What this does not do
 
@@ -65,5 +67,5 @@ Open the result with `open /shared/diagram.svg`.
 | Code | Meaning |
 | --- | --- |
 | 0 | SVG written or printed |
-| 1 | Missing package, missing file, parse error, or the browser returned nothing |
+| 1 | Missing package, missing file, no reachable browser, parse error, or the browser returned nothing |
 | 2 | Bad flags, unknown theme, or too many arguments |

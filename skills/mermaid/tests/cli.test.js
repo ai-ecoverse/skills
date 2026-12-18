@@ -1,304 +1,125 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import test, { is, ok } from 'tst';
-import * as pageMod from '../scripts/render-page.js';
+import { BUNDLE, BUNDLE_PATH, leader, mermaid } from './run.js';
 
-// Runs the real mermaid.jsh with the runtime's I/O surface supplied: an
-// in-memory fs with Node semantics (as slicc-jsh and current SLICC 6 have
-// them), sliccy:cli, an exec for esbuild/open/tab-close, and a sliccy:browser
-// whose evalAsync runs the real in-page awaitRender against the page the
-// command wrote. The skill root is the cwd when tst runs from the skill dir.
-const page = pageMod.default || pageMod;
-const SCRIPT_DIR = path.join(process.cwd(), 'scripts');
-const source = fs.readFileSync(path.join(SCRIPT_DIR, 'mermaid.jsh'), 'utf8');
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const LOCAL_PKG = '/workspace/node_modules/mermaid/package.json';
-const GLOBAL_PKG = '/shared/lib/node_modules/mermaid/package.json';
-const BUNDLE = 'globalThis.__sliccMermaid = {};';
-
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
-
-// The diagram text the page was given, from the JSON island pageHtml writes.
-function pageSource(html) {
-  const m = /<script type="application\/json" id="src">([\s\S]*?)<\/script>/.exec(html);
-  return JSON.parse(m[1]);
-}
-
-// A leader browser. `render(src)` is what Mermaid makes of the diagram:
-// { status, text }, or null for a page that never finishes.
-function leader({
-  render = (src) => ({ status: 'ok', text: `<svg><text>${src}</text></svg>` }),
-  esbuild,
-} = {}) {
-  const calls = [];
-  const opened = new Map();
-  const spawn = async (argv, vfs) => {
-    calls.push(argv);
-    const ok = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
-    if (argv[0] === 'esbuild') {
-      if (esbuild) return esbuild(argv, vfs);
-      vfs[argv[argv.indexOf('--outfile') + 1]] = BUNDLE;
-      return ok();
-    }
-    if (argv[0] === 'open') {
-      opened.set('T1', vfs[argv[1]]);
-      return ok(`opened ${argv[1]} (targetId: T1)\n`);
-    }
-    if (argv[0] === 'playwright-cli' && argv[1] === 'tab-close') return ok();
-    throw new Error(`unexpected spawn ${argv.join(' ')}`);
-  };
-  const browser = {
-    evalAsync: async (tab, fn) => {
-      calls.push(['evalAsync', tab.targetId]);
-      const rendered = render(pageSource(opened.get(tab.targetId)));
-      const saved = globalThis.document;
-      const realNow = Date.now;
-      // A page that never finishes: let the clock run past the timeout after one wait.
-      if (!rendered) {
-        let reads = 0;
-        Date.now = () => realNow() + (reads++ ? page.RENDER_TIMEOUT_MS + 1000 : 0);
-      }
-      globalThis.document = {
-        body: { dataset: rendered ? { ready: rendered.status } : {} },
-        getElementById: () => ({ textContent: rendered ? rendered.text : '' }),
-      };
-      try {
-        return await fn();
-      } finally {
-        globalThis.document = saved;
-        Date.now = realNow;
-      }
-    },
-  };
-  return { calls, spawn, browser };
-}
-
-async function mermaid(argv, { files = {}, stdin = '', browser = leader() } = {}) {
-  const vfs = { ...files };
-  const stdout = [];
-  const stderr = [];
-  const enoent = (f) => Object.assign(new Error(`ENOENT: ${f}`), { code: 'ENOENT' });
-  const fsStub = {
-    existsSync: (f) => Object.hasOwn(vfs, f),
-    promises: {
-      readFile: async (f, enc) => {
-        if (!Object.hasOwn(vfs, f)) throw enoent(f);
-        const bytes = new TextEncoder().encode(vfs[f]);
-        return enc === 'utf8' ? new TextDecoder().decode(bytes) : bytes;
-      },
-      writeFile: async (f, data) => {
-        vfs[f] = String(data);
-      },
-      mkdir: async () => {},
-      rm: async (f) => {
-        delete vfs[f];
-      },
-    },
-  };
-  const cli = {
-    die(msg, opts = {}) {
-      const prefix = opts.prefix === undefined ? 'Error' : opts.prefix;
-      stderr.push(prefix === '' ? String(msg) : `${prefix}: ${msg}`);
-      throw new NodeExitError(opts.exitCode === undefined ? 1 : opts.exitCode);
-    },
-    help(text) {
-      stdout.push(text);
-      throw new NodeExitError(0);
-    },
-  };
-  const modules = {
-    fs: fsStub,
-    path,
-    'sliccy:exec': { spawn: (a) => browser.spawn(a, vfs) },
-    'sliccy:browser': browser.browser,
-    'sliccy:cli': cli,
-    './render-page.js': page,
-  };
-  const req = (name) => {
-    if (Object.hasOwn(modules, name)) return modules[name];
-    throw new Error(`unsupported require(${name})`);
-  };
-  const proc = {
-    argv: ['node', path.join(SCRIPT_DIR, 'mermaid.jsh'), ...argv],
-    env: {},
-    cwd: () => '/workspace',
-    exit(code = 0) {
-      throw new NodeExitError(code);
-    },
-    stdin: { read: async () => stdin },
-  };
-  const cons = {
-    log: (...a) => stdout.push(a.join(' ')),
-    info: (...a) => stdout.push(a.join(' ')),
-    warn: (...a) => stderr.push(a.join(' ')),
-    error: (...a) => stderr.push(a.join(' ')),
-  };
-  let exitCode = 0;
-  try {
-    await new AsyncFunction('require', 'process', 'console', '__dirname', source)(
-      req,
-      proc,
-      cons,
-      SCRIPT_DIR
-    );
-  } catch (err) {
-    if (err?.name !== 'NodeExitError') throw err;
-    exitCode = err.code;
-  }
-  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), vfs };
-}
-
-const installed = { [LOCAL_PKG]: '{"version":"11.17.2"}' };
 const DIAGRAM = 'flowchart LR\n  A[Start] --> B[End]\n';
-const pages = (vfs) => Object.keys(vfs).filter((k) => k.endsWith('.html'));
+const kinds = (b) => b.events.map((e) => e[0]);
 
 test('--help, `help`, and --help after a usage error all print help', async () => {
   for (const argv of [['--help'], ['help'], ['a.mmd', 'b.mmd', '--help']]) {
-    const r = await mermaid(argv);
+    const b = leader();
+    const r = await mermaid(argv, { browser: b });
     is(r.exitCode, 0, argv.join(' '));
-    ok(r.stdout.includes('ipk add -g mermaid esbuild-wasm'));
+    ok(r.stdout.includes('A browser that sliccy:browser reaches'));
+    ok(!r.stdout.includes('ipk'), 'no SLICC 6 install line');
+    is(b.events, []);
   }
 });
 
 test('bare mermaid with nothing piped prints help; with -o it is an error, not success', async () => {
-  const bare = await mermaid([]);
-  is(bare.exitCode, 0);
-  ok(bare.stdout.includes('USAGE'));
-  const withOut = await mermaid(['-o', '/shared/out.svg']);
+  const tty = await mermaid([], { tty: true });
+  is(tty.exitCode, 0);
+  ok(tty.stdout.includes('USAGE'));
+  const empty = await mermaid([], { stdin: '' });
+  is(empty.exitCode, 0);
+  ok(empty.stdout.includes('USAGE'));
+  const withOut = await mermaid(['-o', '/w/out.svg'], { tty: true });
   is(withOut.exitCode, 1);
   ok(withOut.stderr.includes('no diagram'));
 });
 
-test('a diagram piped with no subcommand is rendered (cat d.mmd | mermaid -o out.svg)', async () => {
+test('a piped diagram renders in a new about:blank tab that is closed afterwards', async () => {
   const b = leader();
-  const r = await mermaid(['-o', '/shared/out.svg'], {
-    files: installed,
-    stdin: DIAGRAM,
-    browser: b,
-  });
+  const r = await mermaid(['-o', '/w/out.svg'], { stdin: DIAGRAM, browser: b });
   is(r.exitCode, 0, r.stderr);
-  is(r.vfs['/shared/out.svg'], `<svg><text>${DIAGRAM}</text></svg>`);
-  is(r.stdout, '/shared/out.svg');
-  ok(
-    b.calls.some((a) => a[0] === 'playwright-cli' && a[1] === 'tab-close'),
-    'tab closed'
-  );
-  is(pages(r.vfs), [], 'page file removed');
+  is(r.vfs['/w/out.svg'], `<svg><text>${DIAGRAM}</text></svg>`);
+  is(r.stdout, '/w/out.svg');
+  is(kinds(b), ['ensureTab', 'write', 'evalAsync', 'close']);
+  const [, url, matchUrl] = b.events[0];
+  is(url, 'about:blank');
+  ok(matchUrl instanceof RegExp, 'matchUrl is a RegExp');
+  for (const existing of ['about:blank', '', 'https://example.com/', 'file:///x.html'])
+    ok(!matchUrl.test(existing), `an open ${existing || 'empty'} tab is never reused`);
+  ok(b.html.includes(BUNDLE), 'the installed mermaid.min.js is the page script');
+  ok(b.html.includes("securityLevel: 'strict'"));
+  is(r.afterExit, []);
 });
 
 test('a UTF-8 diagram file reaches the page as text, labels intact', async () => {
   const text = 'flowchart LR\n  A[Café — ✓] --> B[日本]\n';
-  const r = await mermaid(['/shared/d.mmd'], { files: { ...installed, '/shared/d.mmd': text } });
+  const r = await mermaid(['/w/d.mmd'], { files: { '/w/d.mmd': text } });
   is(r.exitCode, 0, r.stderr);
   is(r.stdout, `<svg><text>${text}</text></svg>`);
 });
 
-test("a diagram Mermaid rejects exits 1 with Mermaid's message and closes the tab", async () => {
+test("a diagram Mermaid rejects exits 1 with Mermaid's message after the tab is closed", async () => {
   const b = leader({ render: () => ({ status: 'err', text: 'Parse error on line 2' }) });
-  const r = await mermaid(['render', '-'], {
-    files: installed,
-    stdin: 'flowchart LR\n  ][\n',
-    browser: b,
-  });
+  const r = await mermaid(['render', '-'], { stdin: 'flowchart LR\n  ][\n', browser: b });
   is(r.exitCode, 1);
-  ok(r.stderr.includes('Parse error on line 2'), r.stderr);
-  ok(b.calls.some((a) => a[1] === 'tab-close'));
+  is(r.stderr, 'mermaid: Parse error on line 2');
+  is(kinds(b), ['ensureTab', 'write', 'evalAsync', 'close']);
+  is(r.afterExit, []);
 });
 
 test('a page that never finishes is a timeout error, and anything but a whole SVG is refused', async () => {
-  const hung = await mermaid(['render', '-'], {
-    files: installed,
-    stdin: DIAGRAM,
-    browser: leader({ render: () => null }),
-  });
+  const hb = leader({ render: () => null });
+  const hung = await mermaid(['render', '-'], { stdin: DIAGRAM, browser: hb });
   is(hung.exitCode, 1);
-  ok(hung.stderr.includes('did not finish rendering'), hung.stderr);
-  const cut = await mermaid(['render', '-', '-o', '/shared/x.svg'], {
-    files: installed,
+  ok(hung.stderr.includes('did not finish rendering within 20s'), hung.stderr);
+  is(kinds(hb).at(-1), 'close');
+  is(hung.afterExit, []);
+  const cut = await mermaid(['render', '-', '-o', '/w/x.svg'], {
     stdin: DIAGRAM,
     browser: leader({ render: () => ({ status: 'ok', text: '<svg><g>' }) }),
   });
   is(cut.exitCode, 1);
   ok(cut.stderr.includes('no complete SVG'));
-  ok(!Object.hasOwn(cut.vfs, '/shared/x.svg'), 'no output file');
+  ok(!Object.hasOwn(cut.vfs, '/w/x.svg'), 'no output file');
 });
 
-test('a global ipk install is bundled from its own directory', async () => {
-  let entry = '';
-  const b = leader({
-    esbuild: (argv, vfs) => {
-      entry = vfs[argv[1]];
-      vfs[argv[argv.indexOf('--outfile') + 1]] = BUNDLE;
-      return { exitCode: 0, stdout: '', stderr: '' };
-    },
-  });
-  const r = await mermaid(['render', '-'], {
-    files: { [GLOBAL_PKG]: '{"version":"12.2.0","module":"./dist/mermaid.core.mjs"}' },
-    stdin: DIAGRAM,
-    browser: b,
-  });
-  is(r.exitCode, 0, r.stderr);
-  ok(entry.includes('from "/shared/lib/node_modules/mermaid/dist/mermaid.core.mjs"'), entry);
-  is(r.vfs['/shared/cache/mermaid-12.2.0.iife.js'], BUNDLE);
+test('a browser that refuses the page still has its tab closed before the command fails', async () => {
+  const b = leader({ writeFails: 'surface.protected' });
+  const r = await mermaid(['render', '-'], { stdin: DIAGRAM, browser: b });
+  is(r.exitCode, 1);
+  is(r.stderr, 'mermaid: surface.protected');
+  is(kinds(b), ['ensureTab', 'write', 'close']);
+  is(r.afterExit, []);
 });
 
-test('a failed build leaves no cache; a broken cache is rebuilt; a good one is reused', async () => {
-  const failing = leader({
-    esbuild: () => ({ exitCode: 1, stdout: '', stderr: 'Could not resolve "mermaid"' }),
-  });
-  const failed = await mermaid(['render', '-'], {
-    files: installed,
-    stdin: DIAGRAM,
-    browser: failing,
-  });
-  is(failed.exitCode, 1);
-  ok(failed.stderr.includes('Could not resolve'));
+test('no reachable browser exits 1 and says so', async () => {
+  const b = leader({ openFails: 'no Chrome DevTools endpoint found' });
+  const r = await mermaid(['render', '-'], { stdin: DIAGRAM, browser: b });
+  is(r.exitCode, 1);
+  is(r.stderr, 'mermaid: could not open a browser tab: no Chrome DevTools endpoint found');
+  is(kinds(b), ['ensureTab']);
+});
+
+test('the bundle is mermaid/dist/mermaid.min.js from the package; missing, it opens no tab', async () => {
+  const b = leader();
+  const r = await mermaid(['render', '-'], { stdin: DIAGRAM, bundle: null, browser: b });
+  is(r.exitCode, 1);
   is(
-    Object.keys(failed.vfs).filter((k) => k.startsWith('/shared/cache/')),
-    []
+    r.stderr,
+    "mermaid: mermaid/dist/mermaid.min.js is missing. Reinstall this skill's package with pnpm add."
   );
-
-  const cache = '/shared/cache/mermaid-11.17.2.iife.js';
-  const rebuilt = leader();
-  const r1 = await mermaid(['render', '-'], {
-    files: { ...installed, [cache]: 'var half = ' },
-    stdin: DIAGRAM,
-    browser: rebuilt,
-  });
-  is(r1.exitCode, 0, r1.stderr);
-  ok(
-    rebuilt.calls.some((a) => a[0] === 'esbuild'),
-    'rebuilt'
-  );
-  is(r1.vfs[cache], BUNDLE);
-
-  const reused = leader();
-  const r2 = await mermaid(['render', '-'], {
-    files: { ...installed, [cache]: BUNDLE },
-    stdin: DIAGRAM,
-    browser: reused,
-  });
-  is(r2.exitCode, 0, r2.stderr);
-  ok(!reused.calls.some((a) => a[0] === 'esbuild'), 'reused');
+  is(b.events, []);
+  ok(!BUNDLE_PATH.includes('/shared/'));
 });
 
-test('usage errors: unknown or empty theme exits 2; missing file and missing install exit 1', async () => {
+test('nothing is written outside the -o path: no page file, no bundle cache', async () => {
+  const r = await mermaid(['render', '-', '-o', '/w/o.svg'], { stdin: DIAGRAM });
+  is(r.exitCode, 0, r.stderr);
+  is(Object.keys(r.vfs).sort(), [BUNDLE_PATH, '/w/o.svg'].sort());
+});
+
+test('usage errors: unknown or empty theme exits 2; a missing file exits 1', async () => {
   const d = { '/w/d.mmd': DIAGRAM };
   const theme = await mermaid(['/w/d.mmd', '--theme', 'neon'], { files: d });
   is(theme.exitCode, 2);
   ok(theme.stderr.includes('unknown theme: neon'));
   is((await mermaid(['/w/d.mmd', '--theme='], { files: d })).exitCode, 2);
   is((await mermaid(['/w/d.mmd', '--output='], { files: d })).exitCode, 2);
+  is((await mermaid(['a', 'b'])).exitCode, 2);
   const missing = await mermaid(['missing.mmd']);
   is(missing.exitCode, 1);
-  ok(missing.stderr.includes('no such file: missing.mmd'));
-  const notInstalled = await mermaid(['/w/d.mmd'], { files: d });
-  is(notInstalled.exitCode, 1);
-  ok(notInstalled.stderr.includes('ipk add -g mermaid esbuild-wasm'));
+  is(missing.stderr, 'mermaid: no such file: missing.mmd');
 });

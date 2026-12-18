@@ -6,10 +6,10 @@ const {
   THEMES,
   RENDER_TIMEOUT_MS,
   awaitRender,
-  entrySource,
+  closeTab,
   parseArgs,
   pageHtml,
-  targetIdFrom,
+  writePage,
   checkSvg,
 } = page;
 
@@ -38,7 +38,8 @@ test('pageHtml keeps diagram text inside JSON and escapes a script closer', () =
     bundle: 'var x = "</script>";',
   });
   ok(html.includes("securityLevel: 'strict'"));
-  ok(html.includes('globalThis.__sliccMermaid'));
+  ok(html.includes('var api = globalThis.mermaid;'));
+  ok(!html.includes('__sliccMermaid'));
   ok(!html.includes('</script><b>'));
   ok(html.includes('\\u003c/script'));
   ok(html.includes('<\\/script'));
@@ -46,12 +47,34 @@ test('pageHtml keeps diagram text inside JSON and escapes a script closer', () =
   ok(THEMES.includes('neutral'));
 });
 
-test('targetIdFrom reads the open command suffix', () => {
-  is(
-    targetIdFrom('opened /tmp/x.html → https://preview.example/x (targetId: ABC_123)\n'),
-    'ABC_123'
-  );
-  is(targetIdFrom('opened /tmp/x.html\n'), null);
+test('writePage is one expression that writes exactly the page into the document', () => {
+  const html = pageHtml({
+    source: 'flowchart LR\n  A["it\'s \u2028 </script>"] --> B',
+    theme: 'dark',
+    bundle: 'var q = "`x`\\n";',
+  });
+  const expr = writePage(html);
+  ok(expr.startsWith('(() =>') && expr.endsWith(')()'), 'an invoked IIFE');
+  const calls = [];
+  const doc = {
+    open: () => calls.push('open'),
+    write: (h) => calls.push(h),
+    close: () => calls.push('close'),
+  };
+  is(new Function('document', `return ${expr}`)(doc), true);
+  is(calls, ['open', html, 'close']);
+});
+
+test('closeTab closes the window it runs in', () => {
+  let closed = 0;
+  const saved = globalThis.window;
+  globalThis.window = { close: () => closed++ };
+  try {
+    is(closeTab(), true);
+  } finally {
+    globalThis.window = saved;
+  }
+  is(closed, 1);
 });
 
 test('checkSvg accepts only a whole SVG document', () => {
@@ -66,16 +89,6 @@ test('awaitRender stands alone (it runs in the page) and waits RENDER_TIMEOUT_MS
   const src = awaitRender.toString();
   ok(src.includes(`Date.now() + ${RENDER_TIMEOUT_MS}`), 'the literal timeout matches the constant');
   ok(src.includes('dataset') && src.includes('getElementById'));
-});
-
-test("entrySource imports the package's own ESM entry file and publishes it", () => {
-  const s = entrySource('/shared/lib/node_modules/mermaid', { module: './dist/mermaid.core.mjs' });
-  ok(
-    s.includes('import mermaid from "/shared/lib/node_modules/mermaid/dist/mermaid.core.mjs";'),
-    s
-  );
-  ok(entrySource('/m', { main: 'index.js' }).includes('from "/m/index.js"'));
-  ok(s.includes('globalThis.__sliccMermaid = mermaid;'));
 });
 
 test('parseArgs refuses empty --theme= and --output=', () => {
