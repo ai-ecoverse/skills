@@ -14,8 +14,6 @@ description: >
   Cookie auth from an open browser tab, no API key. Read paths are unguarded; the
   one write path (send, a thread reply) requires an explicit --confirm.
 allowed-tools: bash
-command: immobilienscout24
-script: scripts/immobilienscout24.jsh
 ---
 
 # Immobilienscout24 (ImmoScout24)
@@ -23,6 +21,17 @@ script: scripts/immobilienscout24.jsh
 Landlord/seeker client using the **browser session cookies** from an open
 `immobilienscout24.de` tab. No API keys, no stored tokens. Everything is read-only
 except `send`, which replies in a message thread and requires `--confirm`.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `immobilienscout24` to the
+`#!/usr/bin/env jsh` script `scripts/immobilienscout24.jsh`, and its one dependency,
+`@ai-ecoverse/sliccy-browser`, provides `sliccy:browser`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which immobilienscout24
+```
 
 ## Auth model
 
@@ -79,8 +88,7 @@ immobilienscout24 send 166323126 <conversationId> --file ./einladung.txt --confi
   would issue (URL, conversation id, JSON payload, full message text) and exits 0.
 - **`--file <path>` is the reliable way to pass a multi-line body** (German viewing
   invitations usually are): the body is read from the file, CRLF is normalised and
-  trailing whitespace trimmed. stdin is not readable in this runtime, so there is no
-  pipe form. Inline text stays available for one-liners; passing both is an error.
+  trailing whitespace trimmed. There is no pipe form. Inline text stays available for one-liners; passing both is an error.
 - `--json` works in both modes: the preview returns `{ dryRun: true, method, url,
   payload, … }`, the confirmed send returns the API response.
 - `--tags a,b` sets the `tags` array. Default is `replied,inbox`, the value in the
