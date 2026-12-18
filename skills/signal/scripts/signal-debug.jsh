@@ -1,41 +1,37 @@
-const { exec } = require('sliccy:exec');
-const fs = require('fs');
+#!/usr/bin/env jsh
+const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
 
-function escapeShellArg(value) {
-  return "'" + String(value).replace(/'/g, "'\\''") + "'";
+const { flags } = process.argv.parseFlags();
+
+if (flags.help || flags.h) {
+  cli.help(`signal-debug — probe the live Signal Desktop DOM
+
+Prints the Signal tab's target id, URL and title, and how many conversation
+rows and messages are rendered, to compare against references/dom-surface.md.
+Requires SLICC_CDP_URL set to Signal Desktop's DevTools URL.`);
 }
 
-(async () => {
-  const list = await exec('playwright-cli tab-list');
-  console.log('tab-list exit', list.exitCode, 'len', (list.stdout||'').length);
-  const line = (list.stdout||'').split('\n').find(l => /Signal\.app|background\.html/i.test(l));
-  console.log('line', line);
-  const m = line && line.match(/^\[([^\]]+)\]/);
-  const tabId = m && m[1];
-  console.log('tabId', tabId);
+const PROBE = `(() => JSON.stringify({
+  title: document.title,
+  rows: document.querySelectorAll('button.module-conversation-list__item--contact-or-conversation').length,
+  messages: document.querySelectorAll('.module-message').length,
+  composer: !!document.querySelector('.ql-editor'),
+}))()`;
 
-  const tmp = '/shared/.signal_dbg_' + Date.now() + '.js';
-  const code = "(() => JSON.stringify({title: document.title, n: document.querySelectorAll('button.module-conversation-list__item--contact-or-conversation').length}))()";
-  try {
-    await fs.promises.writeFile(tmp, code);
-    console.log('wrote', tmp);
-    const r = await exec('playwright-cli eval-file ' + escapeShellArg(tmp) + ' --tab=' + escapeShellArg(tabId));
-    console.log('eval-file exit', r.exitCode);
-    console.log('stdout', r.stdout);
-    console.log('stderr', r.stderr);
-  } catch (e) {
-    console.error('ERR', e && e.message ? e.message : e);
-    console.error(e);
-  } finally {
-    try { await fs.promises.rm(tmp); } catch (e) { console.error('rm err', e.message); }
-  }
+let tab = null;
+try {
+  tab = await browser.findTab({ urlMatch: /background\.html|Signal\.app/i });
+} catch (e) {
+  cli.die('could not reach a browser over CDP: ' + String((e && e.message) || e).trim(), { prefix: 'signal-debug' });
+}
+if (!tab) cli.die('No Signal Desktop tab found. Check SLICC_CDP_URL, then: signal tabs', { prefix: 'signal-debug' });
 
-  // Also try plain eval
-  try {
-    const r2 = await exec('playwright-cli eval --tab=' + escapeShellArg(tabId) + ' ' + escapeShellArg('document.title'));
-    console.log('eval exit', r2.exitCode, 'out', r2.stdout, 'err', r2.stderr);
-  } catch (e) {
-    console.error('eval ERR', e.message);
-  }
-})();
+console.log('tab   ' + tab.targetId);
+console.log('url   ' + (tab.url || ''));
+console.log('title ' + (tab.title || ''));
+const raw = await browser.evalAsync(tab, PROBE);
+const probe = typeof raw === 'string' ? JSON.parse(raw) : raw;
+console.log('rows     ' + probe.rows);
+console.log('messages ' + probe.messages);
+console.log('composer ' + (probe.composer ? 'yes' : 'no'));

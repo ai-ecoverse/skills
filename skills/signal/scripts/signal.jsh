@@ -1,31 +1,4 @@
-// signal.jsh — Signal Desktop CLI for SLICC
-//
-// Automates the Signal Desktop Electron app via its CDP target
-// (file:///.../Signal.app/.../background.html). There is no public HTTP API
-// for personal Signal Desktop; all operations go through playwright-cli
-// against the live app tab (DOM + a11y). Internals (Redux / ConversationController
-// / sqlcipher) are not exposed on window.
-//
-// Usage:
-//   signal tabs | status
-//   signal chats | list [--json] [--unread]
-//   signal search <query> [--json]
-//   signal open <name|id>
-//   signal read [name|id] [--limit=N] [--json]
-//   signal send <name|id> <text> --yes          # refuses without --yes
-//   signal send <name|id> <text> --draft        # fill composer only, do not send
-//   signal watch <name|id> --scoop=<name>       # lick a scoop only on change (poller)
-//   signal watches | unwatch <id|all> | watch-poll | reinject
-//   signal help
-//
-// Setup: the `signal` command is auto-discovered from this skill script. If a
-// fresh catalog is needed, touch the script (never /usr/bin/signal — an empty
-// file there shadows the command and breaks it):
-//   touch /workspace/skills/signal/scripts/signal.jsh; hash -r
-//
-// Safety: send requires --yes. Never auto-send. Do not dump full histories into
-// scoop notifications — summarize.
-
+#!/usr/bin/env jsh
 const { exec } = require('sliccy:exec');
 const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
@@ -40,12 +13,6 @@ const positional = _pos.slice(1);
 
 if (!subcommand || subcommand === 'help' || flags.help || flags.h) {
   cli.help(usageText());
-}
-
-// ─── Shell helpers ───────────────────────────────────────────────────────────
-
-function escapeShellArg(value) {
-  return "'" + String(value).replace(/'/g, "'\\''") + "'";
 }
 
 function sleep(ms) {
@@ -63,75 +30,32 @@ function cleanText(s) {
 }
 
 // ─── Tab discovery ───────────────────────────────────────────────────────────
-//
-// Signal Desktop appears as a tray remote CDP target:
-//   [runtimeId:pageId] file:///Applications/Signal.app/.../background.html "Signal (N)" [remote:runtimeId]
-// The composite id (runtimeId:pageId) is what playwright-cli --tab= expects.
 
-let _tabId = null;
+const SIGNAL_TAB = /background\.html|Signal\.app/i;
+const SETUP_HINT =
+  'Start Signal Desktop with remote debugging (slicc launch --browser <its id from slicc browsers> --kill)\n' +
+  'and set SLICC_CDP_URL to the DevTools URL it prints, then retry: signal tabs';
 
-async function tabListRaw() {
-  const r = await exec('playwright-cli tab-list');
-  if (r.exitCode !== 0) {
-    throw new Error('playwright-cli tab-list failed: ' + (r.stderr || r.stdout || ''));
-  }
-  return r.stdout || '';
-}
-
-function parseSignalTabs(stdout) {
-  const lines = stdout.split('\n');
-  const found = [];
-  for (const line of lines) {
-    // Match composite or bare ids; prefer Signal.app / background.html / title Signal
-    const idMatch = line.match(/^\[([^\]]+)\]\s+(\S+)\s+"(.*)"/);
-    if (!idMatch) continue;
-    const id = idMatch[1];
-    const url = idMatch[2];
-    const title = idMatch[3] || '';
-    const remoteMatch = line.match(/\[remote:([^\]]+)\]/);
-    const isSignal =
-      /Signal\.app/i.test(url) ||
-      /background\.html/i.test(url) ||
-      /^Signal(\s|\(|$)/i.test(title) ||
-      /\/Signal\.app\//i.test(line);
-    if (!isSignal) continue;
-    found.push({
-      id,
-      url,
-      title,
-      remote: remoteMatch ? remoteMatch[1] : null,
-      line: line.trim(),
-    });
-  }
-  return found;
-}
+let _tab = null;
 
 async function findSignalTab({ fatal = true } = {}) {
-  if (_tabId) return _tabId;
-  let _t = null;
-  try { _t = await browser.findTab({ urlMatch: /background\.html|Signal\.app/i }); } catch (e) { _t = null; }
-  if (_t && _t.targetId) { _tabId = _t.targetId; return _tabId; }
-  const raw = await tabListRaw();
-  const tabs = parseSignalTabs(raw);
-  if (!tabs.length) {
+  if (_tab) return _tab;
+  let found = null;
+  try {
+    found = await browser.findTab({ urlMatch: SIGNAL_TAB });
+  } catch (e) {
     if (!fatal) return null;
-    cli.die(
-      'No Signal Desktop tab found.\n' +
-        'Open Signal Desktop on the host (tray remote must expose CDP).\n' +
-        'Re-check with: playwright-cli tab-list | rg -i signal',
-      { prefix: 'signal' }
-    );
+    cli.die('could not reach a browser over CDP: ' + String((e && e.message) || e).trim() + '\n' + SETUP_HINT, {
+      prefix: 'signal',
+    });
   }
-  // Prefer a tab whose title still says Signal (app is alive)
-  const preferred =
-    tabs.find((t) => /^Signal/i.test(t.title)) || tabs[0];
-  _tabId = preferred.id;
-  return _tabId;
+  if (!found) {
+    if (!fatal) return null;
+    cli.die('No Signal Desktop tab found.\n' + SETUP_HINT, { prefix: 'signal' });
+  }
+  _tab = found;
+  return _tab;
 }
-
-// ─── playwright-cli wrappers with CDP retry ──────────────────────────────────
-// Remote Electron CDP occasionally times out on Runtime.enable. Retry a few
-// times before giving up.
 
 async function withRetry(fn, { attempts = 5, delayMs = 1500, label = 'op' } = {}) {
   let lastErr;
@@ -149,62 +73,10 @@ async function withRetry(fn, { attempts = 5, delayMs = 1500, label = 'op' } = {}
   throw lastErr;
 }
 
-async function pw(argsArray) {
-  const tabId = await findSignalTab();
-  const cmd =
-    'playwright-cli ' +
-    argsArray
-      .map((a) => escapeShellArg(a))
-      .join(' ') +
-    ' --tab=' +
-    escapeShellArg(tabId);
-  const r = await exec(cmd);
-  if (r.exitCode !== 0) {
-    const err = (r.stderr || r.stdout || 'playwright-cli failed').trim();
-    const e = new Error(err);
-    e.stdout = r.stdout;
-    e.stderr = r.stderr;
-    e.exitCode = r.exitCode;
-    throw e;
-  }
-  return (r.stdout || '').replace(/\n$/, '');
-}
-
-// Evaluate JS in the Signal tab. Prefer sliccy:browser (no temp files / no
-// shell-quoting). Fall back to playwright-cli eval for large expressions if
-// the browser bridge rejects the composite remote id.
 async function pwEval(expression) {
-  return withRetry(async () => {
-    const tabId = await findSignalTab();
-    const expr = String(expression).trim();
-
-    // 1) browser.evalAsync — accepts bare targetId strings
-    try {
-      const raw = await browser.evalAsync(tabId, expr);
-      if (raw !== undefined && raw !== null) {
-        return typeof raw === 'string' ? raw : JSON.stringify(raw);
-      }
-    } catch (e) {
-      const msg = String(e && e.message ? e.message : e);
-      // Fall through to playwright-cli on bridge/tab mismatch
-      if (!/not found|unknown tab|no tab|ENOTDIR|timed out|Runtime\.enable/i.test(msg)) {
-        // still try playwright path below
-      }
-    }
-
-    // 2) playwright-cli eval (inline). Collapse newlines so the shell arg is one line.
-    const collapsed = expr.replace(/\s*\n\s*/g, ' ');
-    const r = await exec(
-      'playwright-cli eval --tab=' +
-        escapeShellArg(tabId) +
-        ' ' +
-        escapeShellArg(collapsed)
-    );
-    if (r.exitCode !== 0) {
-      throw new Error((r.stderr || r.stdout || 'eval failed').trim());
-    }
-    return (r.stdout || '').replace(/\n$/, '');
-  }, { label: 'eval' });
+  const tab = await findSignalTab();
+  const expr = String(expression).trim();
+  return withRetry(() => browser.evalAsync(tab, expr), { label: 'eval' });
 }
 
 async function pwEvalJson(expression) {
@@ -223,27 +95,11 @@ async function pwEvalJson(expression) {
       break;
     }
   }
-  if (typeof data === 'string') {
+  if (typeof data === 'string' || data == null) {
     // Last resort: expression forgot to JSON.stringify
     throw new Error('Failed to parse eval JSON: ' + String(raw).slice(0, 300));
   }
   return data;
-}
-
-async function pwClick(ref) {
-  return withRetry(() => pw(['click', ref]), { label: 'click' });
-}
-
-async function pwType(text) {
-  return withRetry(() => pw(['type', text]), { label: 'type' });
-}
-
-async function pwPress(key) {
-  return withRetry(() => pw(['press', key]), { label: 'press' });
-}
-
-async function pwSnapshot() {
-  return withRetry(() => pw(['snapshot']), { label: 'snapshot' });
 }
 
 // ─── In-page scrapers (injected as source strings) ───────────────────────────
@@ -683,15 +539,12 @@ function printMessages(data) {
 function usageText() {
   return `signal — Signal Desktop CLI (CDP / DOM automation)
 
-Setup: auto-discovered from the skill script. For a catalog refresh only:
-  touch /workspace/skills/signal/scripts/signal.jsh; hash -r
-  (never touch /usr/bin/signal — an empty file there shadows the command)
-
-Requires Signal Desktop running on a tray host with CDP exposed.
+Requires Signal Desktop running with remote debugging, and SLICC_CDP_URL set
+to its DevTools URL (slicc launch --browser <its id from slicc browsers> --kill).
 Find the tab:  signal tabs
 
 Commands:
-  signal tabs | status              Find live Signal CDP tab(s)
+  signal tabs | status              Find the live Signal CDP tab
   signal chats | list [--json] [--unread]
                                     List conversations in the left pane
   signal search <query> [--json]    Filter chats by name/preview
@@ -702,12 +555,12 @@ Commands:
                                     Send a message (REFUSES without --yes)
   signal send <name|id> <text> --draft
                                     Fill the composer only; do not press Send/Enter
-  signal watch <name|id> --scoop=<name> [--every=<minutes>] [--force]
-                                    Lick a scoop when (and only when) a chat changes
+  signal watch <name|id> [--every=<minutes>] [--force] [--json]
+                                    Wake the cone when (and only when) a chat changes
   signal watches [--json]           List active watches
   signal unwatch <watch-id|all>     Stop watching
-  signal watch-poll [--json]        Run one poll pass (invoked by the poller scoop)
-  signal reinject                   Re-ensure the poll crontask for stored watches
+  signal watch-poll [--json]        Run one poll pass (run by the crontab job)
+  signal reinject                   Re-install the crontab job and webhook for stored watches
   signal help                       This help
 
 Safety:
@@ -716,52 +569,49 @@ Safety:
   - Do not exfiltrate full message history into notifications; summarize.
   - Do not change Signal account settings.
 
-Watching:
+Watching (SLICC 7):
   Signal has no push and no readable socket (E2E), so change detection polls.
-  One crontask licks the poller scoop "signal-watch" at the SMALLEST --every of
-  all watches; it runs \`signal watch-poll\`, which reads the left-pane chat LIST
-  once (reliable browser bridge — no chat switching, no leader attach), skips any
-  watch not yet due for its own --every, and calls a watch's webhook ONLY when
-  its row changed. A row missing from the virtualized pane is skipped, not
-  reported. Setup once: a scoop named "signal-watch" that runs
-  \`signal watch-poll\` on each "signal-watch-poll" lick. Fingerprint (unread +
-  last-message preview) stays local; the lick payload is metadata only (plus the
-  conversation id, so the woken scoop reads the right chat).
-  Reads the list, so it observes background chats regardless of what is open.
+  \`signal watch\` installs one crontab job, "signal-watch-poll", at the SMALLEST
+  --every of all watches; it runs \`signal watch-poll\`, which reads the left-pane
+  chat LIST once (no chat switching), skips any watch not yet due for its own
+  --every, and only when a watched row changed runs
+  \`agent send cone --lick=webhook --source signal-watch\` with the event. The
+  webhook is ~/.slicc/webhooks/signal-watch.json, which \`signal watch\` creates.
+  A row missing from the virtualized pane is skipped, not reported. The
+  fingerprint (unread + last-message preview) stays in the local state directory
+  ($XDG_STATE_HOME/signal, else ~/.local/state/signal); the lick carries metadata
+  only, plus the conversation id. The job's output is in
+  /var/log/cron/<user>/signal-watch-poll.log.
 
 Notes:
   - Only chats currently rendered in the virtualized left pane are listed
     (typically the most recent ~15-30). Scroll the pane in the UI for older ones,
     or use search once a UI search path is driven.
-  - Remote CDP can time out; the CLI retries Runtime.enable failures.
-  - Refresh a dead tab id: playwright-cli tab-list | rg -i signal
+  - CDP can time out; the CLI retries Runtime.enable failures.
 `;
 }
 
 // ─── Subcommands ─────────────────────────────────────────────────────────────
 
 async function cmdTabs() {
-  const raw = await tabListRaw();
-  const tabs = parseSignalTabs(raw);
+  const tab = await findSignalTab({ fatal: false });
+  const tabs = tab ? [{ id: tab.targetId, url: tab.url || '', title: tab.title || '' }] : [];
   if (flags.json) {
     cli.out({ ok: true, count: tabs.length, tabs });
     return;
   }
   if (!tabs.length) {
     console.log('No Signal Desktop tabs found.');
-    console.log('Open Signal.app on the tray host and retry.');
+    console.log(SETUP_HINT);
     process.exit(1);
   }
   for (const t of tabs) {
     console.log(t.id);
     console.log('  url:    ' + t.url);
     console.log('  title:  ' + t.title);
-    if (t.remote) console.log('  remote: ' + t.remote);
   }
-  // Also probe liveness
-  _tabId = tabs[0].id;
   try {
-    const title = await withRetry(() => pw(['eval', 'document.title']), { attempts: 3 });
+    const title = await withRetry(() => browser.evalAsync(tab, 'document.title'), { attempts: 3 });
     console.log('  live:   yes (' + title + ')');
   } catch (e) {
     console.log('  live:   no (' + String(e.message || e).slice(0, 120) + ')');
@@ -918,8 +768,6 @@ async function cmdSend() {
   await sleep(150);
   await pwEvalJson(SRC_FOCUS_COMPOSER);
 
-  // Insert via browser bridge (playwright-cli subprocess conflicts with the
-  // browser CDP connection on the same remote target and hangs).
   const ins = await pwEvalJson(SRC_INSERT_TEXT(text));
   if (!ins.ok) cli.die('Composer insert failed', { prefix: 'signal' });
 
@@ -973,36 +821,41 @@ async function cmdSend() {
   }
 }
 
-// ─── Main ────────────────────────────────────────────────────────────────────
-
-// ─── Watch (CLI-bridge poller) ───────────────────────────────────────────────
-//
-// One crontask licks the shared poller scoop at the smallest interval any watch
-// asks for (each watch is then gated to its own --every); that scoop runs
-// `signal watch-poll`, which reads the chat LIST once through the reliable
-// browser bridge — no leader CDP attach, no chat switching, and it works
-// regardless of which conversation is open — fingerprints each watched chat's
-// left-pane row, and POSTs that watch's webhook (licking its target scoop)
-// only when the row changed.
-//
-// Why the list row and not the open timeline: Signal renders only the active
-// conversation, so reading a specific chat used to require opening it — a
-// leader CDP attach that wedged the tray remote's single page-level session,
-// or a disruptive view switch. The left pane instead carries every
-// conversation's stable id, unread count and last-message preview without
-// opening anything, and a chat with new activity surfaces to the top of the
-// list. Fingerprint = unread + preview; the preview (message text) stays LOCAL
-// in the state file and is never placed in a lick payload.
-//
-// Cost: one cheap scoop tick per interval (a single `signal chats`); the target
-// scoop is licked only on change.
-
-const WATCH_DIR = '/shared/signal-watch';
-const WATCH_POLLER_SCOOP = 'signal-watch';
 const WATCH_CRON_NAME = 'signal-watch-poll';
+const WATCH_SOURCE = 'signal-watch';
+const WATCH_EVENT = 'signal.activity';
+const WATCH_FILE = /^watch-([a-z0-9][a-z0-9-]*)\.json$/;
+const WATCH_ID = /^[a-z0-9][a-z0-9-]*$/;
+const CRON_NAME_LINE = /^#\s*name:\s*(.*?)\s*$/;
+
+function homeDir() {
+  return process.env.HOME || require('os').homedir();
+}
+
+function stateDir() {
+  if (process.env.XDG_STATE_HOME) return process.env.XDG_STATE_HOME + '/signal';
+  return homeDir() + '/.local/state/signal';
+}
+
+function webhookPath() {
+  return homeDir() + '/.slicc/webhooks/' + WATCH_SOURCE + '.json';
+}
+
+function webhookConfig() {
+  return {
+    target: 'cone',
+    message: 'A watched Signal chat has new activity. The body names the chat and holds a hint (signal read <id>) to read it.',
+  };
+}
 
 function watchStatePath(id) {
-  return WATCH_DIR + '/.watch-' + id + '.json';
+  return stateDir() + '/watch-' + id + '.json';
+}
+
+function hashOf(seed) {
+  let h = 5381;
+  for (let i = 0; i < seed.length; i++) h = ((h * 33) ^ seed.charCodeAt(i)) >>> 0;
+  return h.toString(36);
 }
 
 /** Slugify a chat name into a filesystem-safe watch id, made collision-proof
@@ -1016,38 +869,42 @@ function watchIdFor(chat, stableId) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40) || 'open-chat';
-  const seed = String(stableId || chat || '');
-  let h = 5381;
-  for (let i = 0; i < seed.length; i++) h = ((h * 33) ^ seed.charCodeAt(i)) >>> 0;
-  return slug + '-' + h.toString(36);
+  return slug + '-' + hashOf(String(stableId || chat || ''));
 }
 
 async function readWatchState(id) {
+  if (!WATCH_ID.test(String(id))) return null;
   try {
-    return JSON.parse(await fs.promises.readFile(watchStatePath(id), 'utf8'));
-  } catch (e) {
-    if (e && e.name === 'NodeExitError') throw e;
+    return { ...JSON.parse(await fs.promises.readFile(watchStatePath(id), 'utf8')), watchId: id };
+  } catch {
     return null;
   }
 }
 
 async function writeWatchState(id, state) {
-  await exec('mkdir -p ' + escapeShellArg(WATCH_DIR));
-  await fs.promises.writeFile(watchStatePath(id), JSON.stringify(state, null, 2));
+  const dir = stateDir();
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+  const file = watchStatePath(id);
+  const tmp = file + '.' + crypto.randomUUID() + '.tmp';
+  await fs.promises.writeFile(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  await fs.promises.rename(tmp, file);
 }
 
 async function listWatchStates() {
-  const res = await exec('ls ' + escapeShellArg(WATCH_DIR) + '/.watch-*.json 2>/dev/null');
-  const files = String(res.stdout || '')
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  let names;
+  try {
+    names = await fs.promises.readdir(stateDir());
+  } catch {
+    return [];
+  }
   const out = [];
-  for (const file of files) {
+  for (const name of [...names].sort()) {
+    const m = WATCH_FILE.exec(name);
+    if (!m) continue;
     try {
-      out.push(JSON.parse(await fs.promises.readFile(file, 'utf8')));
-    } catch (e) {
-      if (e && e.name === 'NodeExitError') throw e;
+      out.push({ ...JSON.parse(await fs.promises.readFile(stateDir() + '/' + name, 'utf8')), watchId: m[1] });
+    } catch {
       // Skip corrupt state rather than failing the whole listing.
     }
   }
@@ -1076,86 +933,125 @@ function findWatchRow(chats, state) {
   return chats.find((c) => cleanText(c.name) === want) || null;
 }
 
-/** Create the shared poll crontask, or reconfigure it so it ticks at the
- * SMALLEST interval any stored watch asks for. A single crontask serves every
- * watch, so a slower task would starve a later `--every=1` watch and a faster
- * one would wake the poller scoop more often than anybody asked; per-watch
- * cadence is then honoured by the due-time gate in cmdWatchPoll(). crontask has
- * no update verb, so a change means delete + create. */
+async function readCrontab() {
+  const r = await exec.spawn(['crontab', '-l']);
+  if (r.exitCode === 0) return String(r.stdout || '');
+  if (/no crontab/i.test(String(r.stderr || ''))) return '';
+  throw new Error('crontab -l: ' + String(r.stderr || r.stdout || 'exit ' + r.exitCode).trim());
+}
+
+function watchJobEvery(table) {
+  const lines = String(table).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const named = CRON_NAME_LINE.exec(lines[i].trim());
+    if (!named || named[1] !== WATCH_CRON_NAME) continue;
+    const m = /^\*\/(\d+)\s+\*\s+\*\s+\*\s+\*\s/.exec(String(lines[i + 1] || '').trim());
+    return m ? parseInt(m[1], 10) : 0;
+  }
+  return null;
+}
+
+function withoutWatchJob(table) {
+  const lines = String(table).split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const named = CRON_NAME_LINE.exec(lines[i].trim());
+    if (named && named[1] === WATCH_CRON_NAME) {
+      i++;
+      continue;
+    }
+    out.push(lines[i]);
+  }
+  while (out.length && out[out.length - 1].trim() === '') out.pop();
+  return out;
+}
+
+async function installCrontab(lines) {
+  const child = exec.start(['crontab', '-']);
+  child.stdin.write(lines.length ? lines.join('\n') + '\n' : '');
+  child.stdin.end();
+  const r = await child.done;
+  if (r.exitCode !== 0) {
+    throw new Error('crontab -: ' + String(r.stderr || r.stdout || 'exit ' + r.exitCode).trim());
+  }
+}
+
 async function ensureWatchCron(everyMinutes) {
   const requested = Math.max(1, Math.min(59, parseInt(everyMinutes, 10) || 2));
   const stored = (await listWatchStates())
     .map((s) => parseInt(s.everyMinutes, 10))
     .filter((n) => n > 0 && n < 60);
   const every = Math.max(1, Math.min(59, Math.min.apply(null, [requested].concat(stored))));
-  const list = await exec('crontask list').catch(() => ({ stdout: '' }));
-  const line = String(list.stdout || '').split('\n').find((l) => l.indexOf(WATCH_CRON_NAME) !== -1);
-  let reconfigured = false;
-  if (line) {
-    const m = line.match(/\*\/(\d+)\s+\*\s+\*\s+\*\s+\*/);
-    const current = m ? parseInt(m[1], 10) : null;
-    if (current === every) {
-      return { ok: true, existed: true, everyMinutes: current };
-    }
-    // Wrong cadence for the current set of watches (or an expression we cannot
-    // read) — replace it, since crontask cannot edit a task in place.
-    const id = line.trim().split(/\s+/)[0];
-    if (id) await exec('crontask delete ' + escapeShellArg(id)).catch(() => {});
-    reconfigured = true;
+  try {
+    const table = await readCrontab();
+    const current = watchJobEvery(table);
+    if (current === every) return { ok: true, existed: true, everyMinutes: current };
+    await installCrontab(
+      withoutWatchJob(table).concat(['# name: ' + WATCH_CRON_NAME, '*/' + every + ' * * * * signal watch-poll'])
+    );
+    return { ok: true, existed: false, reconfigured: current !== null, everyMinutes: every };
+  } catch (e) {
+    return { ok: false, existed: false, reconfigured: false, everyMinutes: every, out: String((e && e.message) || e) };
   }
-  const r = await exec(
-    'crontask create --name ' + escapeShellArg(WATCH_CRON_NAME) +
-      ' --scoop ' + escapeShellArg(WATCH_POLLER_SCOOP) +
-      ' --cron ' + escapeShellArg('*/' + every + ' * * * *')
-  );
-  return {
-    ok: r.exitCode === 0,
-    existed: false,
-    reconfigured,
-    everyMinutes: every,
-    out: String(r.stdout || r.stderr || '').trim(),
-  };
 }
 
-/** After a watch is removed: delete the poll crontask once none remain, else
- * relax it to the slowest cadence the remaining watches still need. */
+async function ensureWebhook() {
+  const file = webhookPath();
+  if (fs.existsSync(file)) return { existed: true, path: file };
+  await fs.promises.mkdir(file.slice(0, file.lastIndexOf('/')), { recursive: true });
+  await fs.promises.writeFile(file, JSON.stringify(webhookConfig(), null, 2) + '\n');
+  return { existed: false, path: file };
+}
+
+async function removeOwnWebhook() {
+  const file = webhookPath();
+  let text;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch {
+    return;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (JSON.stringify(parsed) === JSON.stringify(webhookConfig())) await fs.promises.rm(file, { force: true });
+}
+
 async function pruneWatchCron() {
   const states = await listWatchStates();
   if (states.length) {
-    await ensureWatchCron(
-      Math.min.apply(null, states.map((s) => parseInt(s.everyMinutes, 10) || 2))
-    );
-    return;
+    return ensureWatchCron(Math.min.apply(null, states.map((s) => parseInt(s.everyMinutes, 10) || 2)));
   }
-  const list = await exec('crontask list').catch(() => ({ stdout: '' }));
-  const line = String(list.stdout || '').split('\n').find((l) => l.indexOf(WATCH_CRON_NAME) !== -1);
-  if (line) {
-    const id = line.trim().split(/\s+/)[0];
-    if (id) await exec('crontask delete ' + escapeShellArg(id)).catch(() => {});
+  try {
+    const table = await readCrontab();
+    if (watchJobEvery(table) !== null) await installCrontab(withoutWatchJob(table));
+  } catch (e) {
+    return { ok: false, out: String((e && e.message) || e) };
   }
+  await removeOwnWebhook();
+  return { ok: true };
 }
 
 async function cmdWatch() {
   const chat = positional.join(' ').trim();
-  const scoop = flags.scoop;
   const every = Math.max(1, parseInt(flags.every || '2', 10) || 2); // MINUTES
-  if (!scoop) {
-    cli.die('usage: signal watch <name|id> --scoop=<name> [--every=<minutes>] [--force]', {
-      prefix: 'signal',
-    });
-  }
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(scoop))) {
-    cli.die('invalid scoop name: ' + scoop, { prefix: 'signal' });
+  if (flags.scoop !== undefined) {
+    cli.die(
+      '--scoop is gone: a watch wakes the cone through ~/.slicc/webhooks/' + WATCH_SOURCE + '.json. Drop --scoop and retry.',
+      { prefix: 'signal' }
+    );
   }
   if (!chat) {
-    cli.die('usage: signal watch <name|id> --scoop=<name> [--every=<minutes>]', { prefix: 'signal' });
+    cli.die('usage: signal watch <name|id> [--every=<minutes>] [--force]', { prefix: 'signal' });
   }
 
-  // Resolve the chat against the left-pane list — no view switch, no attach.
   const data = await listChats();
   const chats = data.chats || [];
   if (!chats.length) {
-    cli.die('no chats visible — is Signal Desktop open on a tray host?', { prefix: 'signal' });
+    cli.die('no chats visible — is Signal Desktop open and its chat list showing?', { prefix: 'signal' });
   }
   let row =
     chats.find((c) => c.id === chat || c.serviceId === chat) ||
@@ -1177,22 +1073,9 @@ async function cmdWatch() {
 
   const existing = await readWatchState(id);
   if (existing && !flags.force) {
-    console.error('Already watching "' + chatName + '" (scoop: ' + existing.scoop + ').');
+    console.error('Already watching "' + chatName + '".');
     console.error('Use --force to replace, or: signal unwatch ' + id);
     process.exit(1);
-  }
-  if (existing && existing.webhookId) {
-    await exec('webhook delete ' + escapeShellArg(existing.webhookId)).catch(() => {});
-  }
-
-  const whResult = await exec('webhook create --scoop ' + escapeShellArg(scoop));
-  const idMatch = String(whResult.stdout || '').match(/ID:\s*(\S+)/i);
-  const urlMatch = String(whResult.stdout || '').match(/URL:\s*(\S+)/i);
-  if (!idMatch || !urlMatch) {
-    cli.die(
-      'could not create webhook: ' + String(whResult.stderr || whResult.stdout || '').slice(0, 200),
-      { prefix: 'signal' }
-    );
   }
 
   const state = {
@@ -1200,35 +1083,30 @@ async function cmdWatch() {
     chat: chatName,
     chatTitle: cleanText(chatName),
     convId: convId,
-    scoop: scoop,
     everyMinutes: every,
-    webhookId: idMatch[1],
-    webhookUrl: urlMatch[1],
     lastFingerprint: rowFingerprint(row), // seed so the current backlog is not reported
     lastPollAt: new Date().toISOString(),
     fires: 0,
     createdAt: new Date().toISOString(),
   };
   await writeWatchState(id, state);
+  const hook = await ensureWebhook();
   const cron = await ensureWatchCron(every);
 
-  if (flags.json) return cli.out({ ...state, cron });
-  console.log('Watching "' + chatName + '" -> scoop "' + scoop + '"');
+  if (flags.json) return cli.out({ ...state, webhook: hook.path, cron });
+  console.log('Watching "' + chatName + '" -> cone (webhook "' + WATCH_SOURCE + '")');
   console.log('  Watch ID: ' + id);
   console.log(
-    '  Poll:     this watch every ' + every + ' min (shared crontask "' + WATCH_CRON_NAME +
-      '" ticks every ' + (cron.everyMinutes || every) + ' min -> scoop "' + WATCH_POLLER_SCOOP + '")'
+    '  Poll:     this watch every ' + every + ' min (crontab job "' + WATCH_CRON_NAME +
+      '" runs `signal watch-poll` every ' + (cron.everyMinutes || every) + ' min)'
   );
-  console.log('  Webhook:  ' + state.webhookId);
+  console.log('  Webhook:  ' + hook.path);
   console.log('  Stop:     signal unwatch ' + id);
   if (!cron.ok) {
-    console.error('  NOTE: could not create the poll crontask automatically: ' + (cron.out || ''));
+    console.error('  NOTE: could not install the crontab job automatically: ' + (cron.out || ''));
   }
-  console.error('  Setup: a scoop named "' + WATCH_POLLER_SCOOP + '" must run `signal watch-poll` on each "' + WATCH_CRON_NAME + '" lick.');
 }
 
-// Run one poll pass over every stored watch. Invoked by the poller scoop on
-// each cron lick (`signal watch-poll`).
 async function cmdWatchPoll() {
   const states = await listWatchStates();
   if (!states.length) {
@@ -1243,9 +1121,6 @@ async function cmdWatchPoll() {
   const fired = [];
   const skipped = [];
   for (const state of states) {
-    // Honour this watch's own interval. One shared crontask ticks at the
-    // fastest watch's rate, so a slower watch must skip the ticks that are not
-    // yet due for it. Small slack so a tick landing a hair early still counts.
     const everyMs = Math.max(1, parseInt(state.everyMinutes, 10) || 2) * 60000;
     const lastMs = Date.parse(state.lastPollAt || '');
     if (Number.isFinite(lastMs) && nowMs - lastMs < everyMs - 15000) {
@@ -1274,39 +1149,32 @@ async function cmdWatchPoll() {
       await writeWatchState(state.watchId, state);
       continue;
     }
-    // Change detected. Deliver first; commit lastFingerprint/fires only on a
-    // confirmed 2xx so a failed webhook is retried next poll, not swallowed.
-    // Use curl via exec — the jsh runtime's fetch() is unreliable for external
-    // https here, whereas curl returns deterministically.
     let delivered = false;
-    const payload = JSON.stringify({
-      source: 'signal-watch',
-      watchId: state.watchId,
-      chat: state.chat,
-      // Stable conversation id, so the woken scoop reads the chat this watch is
-      // pinned to even when another conversation shares its display name.
-      convId: state.convId || null,
-      // Metadata only — message text never leaves Signal.
-      unread: row.unread || 0,
-      at: now,
-      hint: 'New activity in Signal chat "' + state.chat + '". Run: signal read ' +
-        JSON.stringify(state.convId || state.chat),
-    });
+    const event = {
+      eventId: 'signal-' + state.watchId + '-' + ((state.fires || 0) + 1) + '-' + hashOf(fp),
+      name: WATCH_EVENT,
+      data: {
+        watchId: state.watchId,
+        chat: state.chat,
+        convId: state.convId || null,
+        // Metadata only — message text never leaves Signal.
+        unread: row.unread || 0,
+        at: now,
+        hint: 'New activity in Signal chat "' + state.chat + '". Run: signal read ' +
+          JSON.stringify(state.convId || state.chat),
+      },
+    };
     try {
-      const r = await exec(
-        'curl -sS -o /dev/null -w ' + escapeShellArg('%{http_code}') +
-          ' -X POST -H ' + escapeShellArg('content-type: application/json') +
-          ' -d ' + escapeShellArg(payload) +
-          ' ' + escapeShellArg(state.webhookUrl)
-      );
-      const code = parseInt(String(r.stdout || '').trim(), 10);
-      delivered = code >= 200 && code < 300;
+      const r = await exec.spawn([
+        'agent', 'send', 'cone', '--lick=webhook', '--source', WATCH_SOURCE, JSON.stringify(event),
+      ]);
+      delivered = r.exitCode === 0;
       if (!delivered) {
-        state.lastError = 'webhook HTTP ' + (String(r.stdout || '').trim() || '?') +
-          (r.stderr ? ' ' + String(r.stderr).slice(0, 80) : '');
+        state.lastError = 'agent send exit ' + r.exitCode + ': ' +
+          String(r.stderr || r.stdout || '').trim().slice(0, 120);
       }
     } catch (e) {
-      state.lastError = 'webhook: ' + String((e && e.message) || e).slice(0, 120);
+      state.lastError = 'agent send: ' + String((e && e.message) || e).slice(0, 120);
     }
     if (delivered) {
       state.lastFingerprint = fp;
@@ -1330,17 +1198,16 @@ async function cmdWatches() {
     return;
   }
   const rows = [
-    ['ID', 'CHAT', 'SCOOP', 'EVERY', 'FIRES', 'LAST POLL'],
+    ['ID', 'CHAT', 'EVERY', 'FIRES', 'LAST POLL'],
     ...states.map((s) => [
       s.watchId || '',
       (s.chat || '').slice(0, 24),
-      s.scoop || '',
       (s.everyMinutes || '?') + 'm',
       String(s.fires || 0),
       (s.lastPollAt || '').slice(11, 19) || '-',
     ]),
   ];
-  console.log(fmt.table(rows, [24, 24, 16, 6, 6, 10]));
+  console.log(fmt.table(rows, [24, 24, 6, 6, 10]));
 }
 
 async function cmdUnwatch() {
@@ -1353,35 +1220,32 @@ async function cmdUnwatch() {
     return;
   }
   for (const state of targets) {
-    if (state.webhookId) {
-      await exec('webhook delete ' + escapeShellArg(state.webhookId)).catch(() => {});
-    }
-    await exec('rm -f ' + escapeShellArg(watchStatePath(state.watchId))).catch(() => {});
+    await fs.promises.rm(watchStatePath(state.watchId), { force: true });
     console.log('Stopped watching "' + state.chat + '" (' + state.watchId + ')');
   }
-  await pruneWatchCron();
+  const pruned = await pruneWatchCron();
+  if (!pruned.ok) console.error('  NOTE: could not update the crontab: ' + (pruned.out || ''));
 }
 
-// With the CLI-bridge poller there is no page state to lose on a leader reload;
-// reinject just re-ensures the poll crontask exists for the stored watches.
 async function cmdReinject() {
   const states = await listWatchStates();
   if (!states.length) {
     console.log('(no stored watches to reinject)');
     return;
   }
+  const hook = await ensureWebhook();
   const every = Math.min.apply(null, states.map((s) => s.everyMinutes || 2));
   const cron = await ensureWatchCron(every);
   console.log(
     (cron.existed
-      ? 'poll crontask already active (every ' + cron.everyMinutes + ' min)'
+      ? 'crontab job already active (every ' + cron.everyMinutes + ' min)'
       : cron.ok
-        ? (cron.reconfigured ? 'poll crontask reconfigured' : 'poll crontask (re)created') +
+        ? (cron.reconfigured ? 'crontab job rescheduled' : 'crontab job installed') +
           ' to every ' + cron.everyMinutes + ' min'
-        : 'FAILED to create poll crontask') +
+        : 'FAILED to install the crontab job (' + (cron.out || '') + ')') +
       ' for ' + states.length + ' watch(es)'
   );
-  console.error('Ensure a scoop named "' + WATCH_POLLER_SCOOP + '" runs `signal watch-poll` on each "' + WATCH_CRON_NAME + '" lick.');
+  console.log('webhook ' + hook.path + (hook.existed ? ' present' : ' created'));
 }
 
 async function main() {
@@ -1421,7 +1285,7 @@ async function main() {
   }
 }
 
-main().catch((e) => {
+await main().catch((e) => {
   console.error('signal: ' + (e && e.message ? e.message : String(e)));
   process.exit(1);
 });
