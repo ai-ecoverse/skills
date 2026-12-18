@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // wunderflats.jsh — landlord dashboard client (browser session)
 // Wire surface from /recordings/rec-1786282427974-u69xjx/ + live checks 2026-08-09.
 // AUTH: session cookies only via sliccy:browser fetch inside a wunderflats.com tab.
@@ -492,8 +493,7 @@ async function cmdListing(tab, positional, flags) {
   try {
     const rest = await apiFetch(tab, `/api/listings/${id}`);
     listing = (rest && rest.listing) || rest;
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
+  } catch {
     const data = await gql(tab, Q_LISTING, { listingId: id });
     listing = data && data.activeListing;
   }
@@ -816,7 +816,6 @@ async function main() {
     else if (cmd === 'banks' || cmd === 'bank' || cmd === 'bank-accounts') await cmdBanks(tab, flags);
     else cli.die(`unknown command: ${cmd}\nRun 'wunderflats --help' for usage.`, { prefix: PREFIX });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message || String(err), { prefix: PREFIX });
   }
 }

@@ -13,8 +13,6 @@ description: >
   requests", "my Wunderflats listing", "landlord dashboard", "block the apartment",
   "unblock dates", "Wunderflats bank account".
 allowed-tools: bash
-command: wunderflats
-script: scripts/wunderflats.jsh
 ---
 
 # Wunderflats Skill
@@ -25,6 +23,17 @@ Landlord-side Wunderflats client using **browser session cookies** from an open
 
 Reverse-engineered from a landlord dashboard HAR (availability / blocks / requests
 flows). See `references/endpoints.md` for the wire surface.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `wunderflats` to the
+`#!/usr/bin/env jsh` script `scripts/wunderflats.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which wunderflats
+```
 
 ## Requirements
 
