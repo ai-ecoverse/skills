@@ -18,10 +18,21 @@ authenticated browser tab at `https://www.icloud.com/calendar/` — the Calendar
 app, not the iCloud marketing/home page. Session validate returns 421 from a
 signed-out landing page.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `icloud` to the
+`#!/usr/bin/env jsh` script `scripts/icloud.jsh`, and its one dependency,
+`@ai-ecoverse/sliccy-browser`, provides `sliccy:browser`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which icloud
+```
+
 ## Prerequisites
 
 - A signed-in tab at `https://www.icloud.com/calendar/`
-- The tab is detected automatically via `playwright-cli` / `sliccy:browser`
+- The tab is found automatically through `sliccy:browser`
 
 ## Commands
 
@@ -122,8 +133,7 @@ and re-run with `--dry-run` to inspect the payload before retrying.
 
 ## Architecture
 
-- Uses `playwright-cli eval` / `sliccy:browser` to execute `fetch()` in the
-  iCloud page context
+- Uses `sliccy:browser` to execute `fetch()` in the iCloud page context
 - Authentication is handled by the browser session cookies (no tokens needed)
 - Session info (dsid, API URLs) discovered via `/setup/ws/1/validate`
 - Calendar API: `pXX-calendarws.icloud.com/ca/events`
