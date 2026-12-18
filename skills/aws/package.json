@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/aws",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The aws and aws-ext CLIs for jsh: STS and Cost Explorer with a SigV4 signer verified against AWS's test vectors, plus cost analysis the AWS CLI has no command for. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `aws` and `aws-ext` on PATH.",
+  "bin": {
+    "aws": "scripts/aws.jsh",
+    "aws-ext": "scripts/aws-ext.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -7,14 +7,12 @@ description: >-
   analysis the upstream CLI has no command for — gross-vs-net discount breakouts (EDP, Private
   Rate Card), regime-break detection in a monthly series, per-service usage-quantity drilldown,
   and linked-account discovery. The reusable signer in `scripts/lib/sigv4.js` is verified against
-  AWS's official SigV4 test vectors; copy it into any skill that must sign an AWS request, because
-  `crypto.createHmac` does not exist in this runtime. Use when the user mentions AWS cost, an AWS
+  AWS's official SigV4 test vectors and needs no SDK; copy it into any skill that must sign an AWS
+  request. Use when the user mentions AWS cost, an AWS
   bill or invoice, Cost Explorer, EDP or Enterprise Discount Program, AWS spend for a service, an
   AWS account id or ARN, STS session credentials, or SigV4 signing. Not Azure, not GCP, not
   Fastly. Cost and credential focus — NOT a general EC2/S3/IAM management CLI.
 allowed-tools: bash
-command: aws
-script: scripts/aws.jsh
 ---
 
 # AWS (cost + SigV4)
@@ -26,9 +24,22 @@ memory transfer. **`aws-ext`** holds what upstream does not have: cost analysis,
 and an offline self-test for the signer.
 
 There is no `aws` binary in SLICC and no SDK. The value here is
-**`scripts/lib/sigv4.js`**: a Signature Version 4 signer that works in this
-runtime, verified against AWS's own test vectors. Copy it into any skill that
+**`scripts/lib/sigv4.js`**: a Signature Version 4 signer with no dependencies,
+verified against AWS's own test vectors. Copy it into any skill that
 needs to call an AWS API.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `aws` and `aws-ext` to
+the `#!/usr/bin/env jsh` scripts `scripts/aws.jsh` and `scripts/aws-ext.jsh`,
+which load the signer from `scripts/lib/` next to them.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which aws aws-ext
+```
+
+`aws-ext` runs `aws` for every Cost Explorer call, so both must be on `PATH`.
 
 ## Quick start
 
@@ -95,9 +106,9 @@ Four cost questions look like one question and are not. Ask them in this order:
 ## Reference
 
 - [`references/COMMANDS.md`](references/COMMANDS.md) — every command and flag.
-- [`references/sigv4.md`](references/sigv4.md) — the signer: why WebCrypto and
-  not `crypto.createHmac` (which does not exist here), the canonical-request
-  rules, the test-vector results, and how to reuse it in another skill.
+- [`references/sigv4.md`](references/sigv4.md) — the signer: HMAC through
+  WebCrypto, the canonical-request rules, the test-vector results, and how to
+  reuse it in another skill.
 - [`references/cost-explorer-gotchas.md`](references/cost-explorer-gotchas.md) —
   the 14-month limit, exclusive `End`, the `Estimated` flag, negative/`NoRegion`
   discount rows, and what each `RECORD_TYPE` means.
