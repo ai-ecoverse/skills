@@ -1,16 +1,18 @@
 import test, { is, ok } from 'tst';
-import { runHelp } from './help.js';
+import { run } from './run.js';
 
-const cases = [
-  ['scripts/swarm.jsh', ['checkins', '--help'], 'swarm — Foursquare/Swarm check-in history'],
-  ['scripts/swarm.jsh', ['venue', '-h'], 'swarm — Foursquare/Swarm check-in history'],
-];
+const noTab = {
+  findTab: async () => {
+    throw new Error('help must not look for a tab');
+  },
+};
 
-for (const [script, words, usage] of cases) {
-  test(`${script} ${words.join(' ')} prints usage and exits 0`, async () => {
-    const r = await runHelp(script, words);
+for (const words of [[], ['--help'], ['checkins', '--help'], ['venue', '-h']]) {
+  test(`swarm ${words.join(' ')} prints usage and exits 0 without a tab`, async () => {
+    const r = await run('scripts/swarm.jsh', words, { modules: { 'sliccy:browser': noTab } });
     is(r.exitCode, 0);
-    ok(r.stdout.includes(usage), 'usage on stdout');
+    ok(r.stdout.startsWith('swarm — Foursquare/Swarm check-in history'));
+    ok(r.stdout.includes('swarm search <query> --near=<lat,lng>'));
     is(r.stderr, '');
   });
 }
