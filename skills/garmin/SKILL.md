@@ -10,19 +10,30 @@ description: >
   activities", "my Garmin devices", or anything requesting health metrics, running stats,
   cycling data, step counts, heart rate zones, or device information.
 allowed-tools: bash
-command: garmin
-script: scripts/garmin.jsh
 ---
 
 # Garmin Connect Skill
 
-CLI access to Garmin Connect via the DI OAuth2 Bearer token flow against
+CLI access to Garmin Connect with a DI OAuth2 Bearer token against
 `connectapi.garmin.com`. Bypasses the Cloudflare-protected `gc-api` endpoint entirely.
+The token comes from [jerk](https://github.com/ai-ecoverse/slicc-jerk)'s `garmin`
+provider through `skill.token('garmin')`; `GARMIN_TOKEN` wins when it is set.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `garmin` to the
+`#!/usr/bin/env jsh` script `scripts/garmin.jsh`. It needs no other package;
+`skill.token('garmin')` runs `jerk garmin get --reveal`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which garmin
+```
 
 ## Usage
 
 ```
-garmin login                                         Authenticate via SSO intercept
+garmin login                                         Sign in via Garmin SSO (jerk garmin create)
 garmin activities [--limit N] [--start N] [--json]   List recent activities
 garmin activity <id> [--json]                        Single activity detail
 garmin devices [--json]                              List registered devices
@@ -30,23 +41,20 @@ garmin profile [--json]                              Show user profile
 garmin --help                                        Show help
 ```
 
-## Requirements
+## Sign in
 
-Run `garmin login` once. A browser tab opens for Garmin SSO — sign in, and the
-session ticket is captured automatically. Tokens are stored in skill config and
-auto-refreshed:
+1. Run `garmin login`. It runs `jerk garmin create`, which opens Garmin SSO in a
+   browser tab; sign in there. jerk captures `?ticket=ST-...` from the
+   `connect.garmin.com/modern` redirect, exchanges it at
+   `diauth.garmin.com/di-oauth2-service/oauth/token` and keeps the grant.
+2. Check it: `garmin profile` should print your display name. If it says
+   `Not logged in. Run: garmin login`, the sign-in did not complete; run step 1 again.
+3. Use any command. Each one gets a Bearer token from `skill.token('garmin')` and calls
+   `connectapi.garmin.com` directly (no Cloudflare). Tokens are never printed.
 
-- Access token: ~26 hours
-- Refresh token: 30 days
-
-If the refresh token expires, run `garmin login` again.
-
-## Auth Flow
-
-1. `garmin login` opens Garmin SSO via `oauth-token --intercept`
-2. User signs in → redirect captured with `?ticket=ST-...`
-3. Ticket exchanged for Bearer token at `diauth.garmin.com/di-oauth2-service/oauth/token`
-4. Token stored; API calls go directly to `connectapi.garmin.com` (no Cloudflare)
+jerk refreshes the access token (~26 hours) from the refresh token (about 30 days).
+When the refresh token runs out, commands print `Not logged in. Run: garmin login`;
+repeat step 1. A `GARMIN_TOKEN` you set is used as is and is not refreshed.
 
 ## Flags
 
