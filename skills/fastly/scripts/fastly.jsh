@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // fastly.jsh — a working subset of the official `fastly` CLI
 // (https://github.com/fastly/cli), implemented directly against the Fastly API
 // at https://api.fastly.com.
@@ -359,8 +360,7 @@ async function cmdAuthStatus(flags) {
   let valid = true;
   try {
     self = await api('/tokens/self', { flags });
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
+  } catch {
     valid = false;
   }
   const expired = cfg.token_expires_at ? new Date(cfg.token_expires_at) < new Date() : false;
@@ -392,9 +392,7 @@ async function cmdWhoami(flags) {
   let self = null;
   try {
     self = await api('/tokens/self', { flags });
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
-  }
+  } catch {}
   if (flags.json) {
     cli.out({ user, token: self ? { ...self, id: self.id } : null });
     return;
@@ -1086,7 +1084,6 @@ async function main() {
 
     cli.die(`unknown command: ${s}\nRun 'fastly --help' for usage.`, { prefix: 'fastly' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err.message, { prefix: 'fastly' });
   }
 }

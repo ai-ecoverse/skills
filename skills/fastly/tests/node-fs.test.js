@@ -3,10 +3,8 @@ import path from 'node:path';
 import test, { is, ok } from 'tst';
 import { nodeFs } from './node-fs.js';
 
-// purge --file reads the surrogate keys with Node's fs.promises, which works
-// on SLICC 6 and on slicc-jsh (SLICC 7); the SLICC 6 promise dialect fails
-// under Node semantics (ai-ecoverse/skills#487). This runs the shipped command
-// without --confirm, so nothing is sent.
+// purge --file reads the surrogate keys with Node's fs.promises. This runs the
+// shipped command without --confirm, so nothing is sent.
 const SOURCE = fs.readFileSync(path.join(process.cwd(), 'scripts/fastly.jsh'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 

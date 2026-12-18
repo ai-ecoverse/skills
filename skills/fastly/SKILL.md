@@ -2,8 +2,6 @@
 name: fastly
 description: Manage Fastly CDN from the command line, mirroring the official `fastly` CLI (github.com/fastly/cli) against the Fastly API — `whoami`, `service list/describe/search`, service versions, `domain list`, `service purge` (URL, surrogate key, or purge-all), `stats` (historical, aggregate, usage, regions), `pops`, `ip-list`, plus `fastly api` as an authenticated raw passthrough to any endpoint (VCL, ACLs, TLS, KV stores, Compute, products). Authenticates with a long-lived Fastly API token, or by harvesting the session token from a logged-in `manage.fastly.com` tab. Billing does NOT live here — the upstream CLI has no billing command group, so invoices, month-to-date spend, unpaid-invoice checks and a backtested month-end forecast live in the sibling binary `fastly-ext billing`. Use when the user mentions Fastly, Fastly CLI, CDN cache purge/invalidation, surrogate keys, edge/POPs, VCL services, Fastly stats or bandwidth, `manage.fastly.com`, or a Fastly invoice or bill. Not Cloudflare, not AWS CloudFront.
 allowed-tools: bash
-command: fastly
-script: scripts/fastly.jsh
 ---
 
 # Fastly
@@ -13,6 +11,21 @@ same flag names (`fastly service list`, `--service-id`, `--per-page`, `--by`) �
 implemented directly against `https://api.fastly.com`, so copied docs and muscle
 memory transfer. **`fastly-ext`** holds the one thing upstream does not have:
 billing.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `fastly` and
+`fastly-ext` to the `#!/usr/bin/env jsh` scripts `scripts/fastly.jsh` and
+`scripts/fastly-ext.jsh`. It depends on `@ai-ecoverse/sliccy-browser`, which
+`fastly` uses to read the session token from a `manage.fastly.com` tab when no
+API token is stored.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which fastly fastly-ext
+```
+
+`fastly-ext` runs `fastly api` for every request, so both must be on `PATH`.
 
 ## Quick start
 
