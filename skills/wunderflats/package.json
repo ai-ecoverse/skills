@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/wunderflats",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The wunderflats CLI for jsh: the Wunderflats landlord dashboard (listings, availability, calendar blocks, bookings, tenant requests, bank accounts) on the session of a logged-in wunderflats.com tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `wunderflats` on PATH.",
+  "bin": {
+    "wunderflats": "scripts/wunderflats.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
