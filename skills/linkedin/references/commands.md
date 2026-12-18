@@ -1,16 +1,30 @@
 # linkedin command reference
 
-All commands are `linkedin <command> ...` (the skill's `scripts/linkedin.jsh`).
+All commands are `linkedin <command> ...` (the package's `scripts/linkedin.jsh`).
 Output is JSON on stdout, except for the three messaging reads noted below.
 
 ## Setup and auth
 
+Settings go to `config.json` in `$XDG_STATE_HOME/linkedin` (else
+`~/.local/state/linkedin`): the folder is 0700 and the file 0600. A `.config`
+left in the skill folder by an older version is moved there on the first run,
+without its old OAuth tokens (jerk holds the token now). The page commands
+(`post`, `image`, `video`, `list`, `comments`, `comment`, `reactions`, `monday`,
+`watch`, `watch-poll`) exit 1 until `setup` has stored a page; there is no default
+company.
+
 - `setup <companyId> [--name="<Page name>"]` — store the page to manage
-  (company URN, id and name) in the skill's `.config`.
-- `auth status` — `{ mode, oauth }`; `mode` is `session` (Voyager, the default) or `oauth`.
-- `auth setup --client-id=<id> --client-secret=<secret>` and `auth login` —
-  configure and run the official OAuth flow. Posting as an organization needs the
-  `w_organization_social` scope on an approved developer app.
+  (company URN, id and name).
+- `auth status` — `{ mode, oauth }`; `mode` is `session` (Voyager, the default) or
+  `oauth`. `oauth.hasToken`, `tokenExpiry` and `scopes` come from
+  `jerk linkedin get --json`; the token itself is never printed.
+- `auth setup --client-id=<id> --client-secret=<secret>` — keep the developer
+  app's client ID and secret in the private `config.json`.
+- `auth login [--force]` — sign in with `jerk linkedin create` (jerk's built-in
+  `linkedin` provider, which catches the OAuth redirect in the browser). jerk keeps
+  the token; in SLICC 7 it goes into the vault. Exits 4 when jerk is not
+  installed. Posting as an organization needs the `w_organization_social` scope on
+  an approved developer app.
 
 ## Posting
 
@@ -68,10 +82,18 @@ that word as its value, so `messages --json <urn>` would swallow the URN.
 
 ## Monitoring
 
-- `watch --scoop=<name> [--interval="<cron>"]` — poll for new comments (every 5
-  minutes by default) and send each one to the scoop as a `linkedin-comment`
-  webhook (payload in SKILL.md).
-- `unwatch` — stop polling. `watches` — show the watch configuration and last check.
+- `watch [--interval="<cron>"] [--force]` — add the `linkedin-comment-poll` job
+  (`linkedin watch-poll`, every 5 minutes by default) to your crontab and write
+  `~/.slicc/webhooks/linkedin-comments.json`. `--interval` is five cron fields or
+  an `@` schedule such as `@hourly`. `--force` replaces an existing watch.
+- `watch-poll` — what the job runs: one check of the 10 latest posts. Each new
+  comment goes to the cone with `agent send cone --lick=webhook --source
+  linkedin-comments`, as `{ eventId, name: "new-comment", data }` (payload in
+  SKILL.md). A post whose comments could not be fetched or delivered is checked
+  again on the next run; the event ID drops repeats. Exits 1 when a fetch or
+  delivery failed.
+- `unwatch` — remove the crontab job, the webhook file and the watch state.
+  `watches` — show the watch configuration and last check.
 - `monday [--limit N] [--date Nd|Nw|Nh]` — JSON inbox items for the monday
   dispatcher: posts with new engagement and comments that need a response.
 
@@ -79,9 +101,9 @@ that word as its value, so `messages --json <urn>` would swallow the URN.
 
 ```bash
 linkedin setup 122314561 --name="AI Ecoverse"
-linkedin post "$(cat /shared/drafts/post.md)"
-linkedin post "Demo of the new speck skill" --video=/shared/clips/speck-demo.mp4
-linkedin image /shared/media/hero.jpg "Meet gh-reaper" --alt="gh-reaper hero banner"
+linkedin post "$(cat drafts/post.md)"
+linkedin post "Demo of the new speck skill" --video=clips/speck-demo.mp4
+linkedin image media/hero.jpg "Meet gh-reaper" --alt="gh-reaper hero banner"
 linkedin list --limit 5
 linkedin comments 7463311119181312000
 linkedin comment 7463311119181312000 "Thanks for the feedback!"

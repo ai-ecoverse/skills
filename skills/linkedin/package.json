@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/linkedin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The linkedin CLI for jsh: manage a LinkedIn company page from a logged-in LinkedIn tab (posts, comments, reactions, profiles, messaging, comment watch, monday items). Every Voyager request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `linkedin` on PATH.",
+  "bin": {
+    "linkedin": "scripts/linkedin.jsh"
+  },
+  "files": [
+    "scripts",
+    "brand",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

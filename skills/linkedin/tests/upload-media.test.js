@@ -14,8 +14,10 @@
 // InvalidCharacterError on the decoded text); reading bytes passes.
 
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { is, ok } from 'tst';
+import { stripShebang } from './script.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/linkedin.jsh', import.meta.url));
 const DISPATCH_MARKER = '// ─── CLI Dispatch';
@@ -32,18 +34,17 @@ function sampleBytes(n) {
 }
 
 async function load(bytes) {
-  const src = readFileSync(SCRIPT, 'utf8');
+  const src = stripShebang(readFileSync(SCRIPT, 'utf8'));
   const cut = src.indexOf(DISPATCH_MARKER);
   if (cut < 0) throw new Error('CLI Dispatch marker not found in linkedin.jsh');
   const evals = [];
   const reads = [];
-  // Node's fs (slicc-jsh, SLICC 7; SLICC 6 serves it too): fs.promises.readFile
-  // gives bytes without an encoding and DECODED text with one; the SLICC 6-only
-  // readFileBinary is absent (ai-ecoverse/skills#487).
   const fsMock = {
     existsSync: () => false,
     promises: {
       readFile: async (p, encoding) => {
+        if (p.endsWith('/config.json') || p.endsWith('/.config'))
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         reads.push([encoding ? 'text' : 'bytes', p]);
         return encoding ? new TextDecoder('utf-8').decode(bytes) : Buffer.from(bytes);
       },
@@ -61,6 +62,8 @@ async function load(bytes) {
   const color = new Proxy({}, { get: () => (s) => s });
   const req = (name) => {
     if (name === 'fs') return fsMock;
+    if (name === 'os') return { homedir: () => '/home/tester' };
+    if (name === 'path') return path;
     if (name === 'sliccy:browser') return browser;
     if (name === 'sliccy:exec') return exec;
     if (name === 'sliccy:color') return color;
