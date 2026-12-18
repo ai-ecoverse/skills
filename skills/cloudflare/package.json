@@ -14,7 +14,7 @@
   ],
   "dependencies": {
     "@ai-ecoverse/sliccy-browser": "0.2.10",
-    "cf": "1.0.0"
+    "cf": "1.1.0"
   },
   "license": "Apache-2.0",
   "engines": {
