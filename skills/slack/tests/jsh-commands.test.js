@@ -111,6 +111,7 @@ async function slack(argv, o = {}) {
 
   const calls = [];
   const spawns = [];
+  const execSpawns = [];
   const fetches = [];
   const signals = {};
   const killed = [];
@@ -234,8 +235,11 @@ async function slack(argv, o = {}) {
       exec: async () => {
         throw new Error('jsh paths must not shell out through sliccy:exec');
       },
-      spawn: async () => {
-        throw new Error('jsh paths must not shell out through sliccy:exec');
+      spawn: async (cmd) => {
+        if (!Array.isArray(cmd) || cmd[0] !== 'curl')
+          throw new Error('jsh paths must not shell out through sliccy:exec');
+        execSpawns.push(cmd);
+        return o.curl || { exitCode: 0, stdout: 'OK - 3', stderr: '' };
       },
     },
     fs,
@@ -329,6 +333,7 @@ async function slack(argv, o = {}) {
     exitCode,
     calls,
     spawns,
+    execSpawns,
     fetches,
     writes,
     mkdirs,
@@ -920,6 +925,71 @@ test('an entry whose heartbeat is stale is not a watch, even when its pid is ali
 
 const fileInfo = (name, url = 'https://files.slack.com/files-pri/T1-F1/download/x') => ({
   'files.info': { ok: true, file: { id: 'F1', name, url_private_download: url } },
+});
+
+test('upload posts the bytes to the reserved URL with curl and completes the upload', async () => {
+  const r = await slack(
+    ['--ws', WS, 'upload', 'C0TEST', '/tmp/x.png', '--comment=hi', '--thread_ts', ROOT],
+    {
+      files: { '/tmp/x.png': new Uint8Array([1, 2, 3]) },
+      api: {
+        'files.getUploadURLExternal': {
+          ok: true,
+          upload_url: 'https://files.slack.com/upload/v1/abc',
+          file_id: 'F9',
+        },
+        'files.completeUploadExternal': { ok: true, files: [{ id: 'F9' }] },
+      },
+    }
+  );
+  is(r.err, '');
+  is(r.exitCode, 0);
+  is(r.execSpawns, [
+    [
+      'curl',
+      '-s',
+      '-X',
+      'POST',
+      'https://files.slack.com/upload/v1/abc',
+      '--data-binary',
+      '@/tmp/x.png',
+    ],
+  ]);
+  is(
+    r.calls.filter((c) => c.method.startsWith('files.')),
+    [
+      { method: 'files.getUploadURLExternal', params: { filename: 'x.png', length: '3' } },
+      {
+        method: 'files.completeUploadExternal',
+        params: {
+          files: JSON.stringify([{ id: 'F9', title: 'x.png' }]),
+          channel_id: 'C0TEST',
+          thread_ts: ROOT,
+          initial_comment: 'hi',
+        },
+      },
+    ]
+  );
+  ok(r.out.includes('Uploaded x.png (3 bytes) to C0TEST (in thread).'), r.out);
+});
+
+test('upload stops before completing when curl does not answer OK', async () => {
+  const r = await slack(['--ws', WS, 'upload', 'C0TEST', '/tmp/x.png'], {
+    files: { '/tmp/x.png': new Uint8Array([1, 2, 3]) },
+    api: {
+      'files.getUploadURLExternal': {
+        ok: true,
+        upload_url: 'https://files.slack.com/upload/v1/abc',
+        file_id: 'F9',
+      },
+      'files.completeUploadExternal': { ok: true, files: [{ id: 'F9' }] },
+    },
+    curl: { exitCode: 0, stdout: 'internal error: s3_upload', stderr: '' },
+  });
+  is(r.exitCode, 1);
+  is(r.execSpawns.length, 1);
+  ok(!r.calls.some((c) => c.method === 'files.completeUploadExternal'));
+  ok(r.err.includes('internal error: s3_upload'), r.err);
 });
 
 test('download sends the session cookie to files.slack.com and writes the bytes', async () => {

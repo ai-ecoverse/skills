@@ -10,6 +10,7 @@ const SLACK_DOMAIN = 'app.slack.com';
 const fs = require('fs');
 
 const browser = require('sliccy:browser');
+const exec = require('sliccy:exec');
 
 // On a host, sliccy-browser finds Chrome itself when SLICC_CDP_URL is unset:
 // `slicc browsers --json`, then DevToolsActivePort under SLICC's profile dirs
