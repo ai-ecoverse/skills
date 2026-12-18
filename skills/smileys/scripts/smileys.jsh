@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // smileys.jsh — Smiley's Pizza shop API (browser session)
 //
 // AUTH: cookies on shop.smileys.de / mein.smileys.de via sliccy:browser.
@@ -95,13 +96,17 @@ function isHtmlBody(body) {
   return s.startsWith('<!doctype') || s.startsWith('<html');
 }
 
-function authExpired() {
-  cli.die('session expired — log in to shop.smileys.de, then retry', { prefix: PREFIX });
+function withHint(msg, hint) {
+  return hint ? `${msg}\n${hint}` : msg;
 }
 
-function dieHttp(res, url) {
+function authExpired(hint) {
+  cli.die(withHint('session expired — log in to shop.smileys.de, then retry', hint), { prefix: PREFIX });
+}
+
+function dieHttp(res, url, hint) {
   const path = String(url).replace(/^https?:\/\/[^/]+/, '');
-  cli.die(`Smiley's returned ${res.status} for ${path}`, { prefix: PREFIX });
+  cli.die(withHint(`Smiley's returned ${res.status} for ${path}`, hint), { prefix: PREFIX });
 }
 
 function unwrap(body) {
@@ -128,10 +133,7 @@ async function apiGet(tab, path) {
   return res.body;
 }
 
-async function apiWrite(tab, path, { method, body, contentType }) {
-  if (typeof browser.evalAsync !== 'function') {
-    throw new Error('browser.evalAsync is required for non-GET Smiley\'s calls');
-  }
+async function apiWrite(tab, path, { method, body, contentType, hint }) {
   const url = path.startsWith('http') ? path : `${API}${path}`;
   const ct = contentType || 'application/json';
   const bodyStr = body == null ? null : typeof body === 'string' ? body : JSON.stringify(body);
@@ -162,11 +164,11 @@ async function apiWrite(tab, path, { method, body, contentType }) {
   // A rejected fetch here is almost always a redirect to the mein.smileys.de
   // login, which a credentialed cross-origin request cannot follow.
   if (out.failed) {
-    cli.die(`${method} ${path} failed in the page (${out.failed}) — the session may have expired; log in to shop.smileys.de and retry`, { prefix: PREFIX });
+    cli.die(withHint(`${method} ${path} failed in the page (${out.failed}) — the session may have expired; log in to shop.smileys.de and retry`, hint), { prefix: PREFIX });
   }
-  if (out.status === 401 || out.status === 403) authExpired();
-  if (!out.ok) dieHttp(out, url);
-  if (isHtmlBody(out.body)) authExpired();
+  if (out.status === 401 || out.status === 403) authExpired(hint);
+  if (!out.ok) dieHttp(out, url, hint);
+  if (isHtmlBody(out.body)) authExpired(hint);
   return out.body;
 }
 
@@ -340,19 +342,11 @@ async function cmdCheckout(flags) {
       body: { customer: {}, shipping_time: null, message: null },
     });
   }
-  let body;
-  try {
-    body = await apiWrite(tab, path, {
-      method: 'PUT',
-      body: { customer, shipping_time: null, message: null },
-    });
-  } catch (err) {
-    if (err?.name !== 'NodeExitError') throw err;
-    console.error(
-      'smileys: checkout was started but the customer was not saved. Fix the flags, then re-run with --resume --confirm (PUT only, no second checkout).'
-    );
-    throw err;
-  }
+  const body = await apiWrite(tab, path, {
+    method: 'PUT',
+    body: { customer, shipping_time: null, message: null },
+    hint: 'smileys: checkout was started but the customer was not saved. Fix the flags, then re-run with --resume --confirm (PUT only, no second checkout).',
+  });
   if (flags.json) { cli.out(body); return; }
   console.log(`  checkout started and customer saved for store ${store} — verify with: smileys delivery`);
 }
@@ -371,7 +365,6 @@ async function main() {
     else if (subcommand === 'checkout') await cmdCheckout(flags);
     else cli.die(`unknown command: ${subcommand}\nRun 'smileys --help' for usage.`, { prefix: PREFIX });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: PREFIX });
   }
 }

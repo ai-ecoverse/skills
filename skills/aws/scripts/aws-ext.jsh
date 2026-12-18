@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // aws-ext.jsh — SLICC-only extensions to the `aws` skill.
 //
 // The real AWS CLI has no cost-ANALYSIS command: `aws ce get-cost-and-usage`
@@ -30,8 +31,6 @@
 const cli = require('sliccy:cli');
 const exec = require('sliccy:exec');
 const c = require('sliccy:color');
-// Literal requires: this runtime resolves a VFS module only when its path
-// appears as a literal string in the calling source.
 const sigv4 = require('./lib/sigv4.js');
 const vectors = require('./lib/sigv4-vectors.js');
 
@@ -873,7 +872,7 @@ async function cmdSigv4Verify(flags) {
     }
   }
   out.push('');
-  out.push(`  ${hmacOk ? c.green('PASS') : c.red('FAIL')}  HMAC-SHA256 primitive via WebCrypto subtle (crypto.createHmac does not exist here)`);
+  out.push(`  ${hmacOk ? c.green('PASS') : c.red('FAIL')}  HMAC-SHA256 primitive via WebCrypto subtle`);
   out.push(`  ${keyOk ? c.green('PASS') : c.red('FAIL')}  signing-key derivation AWS4→date→region→service→aws4_request`);
   if (sessionVector) out.push(c.dim('  (post-sts-header-before covers a signed x-amz-security-token, i.e. STS session credentials)'));
   out.push('');
@@ -919,6 +918,5 @@ try {
     );
   }
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw
   cli.die(err.message, { prefix: 'aws-ext' });
 }

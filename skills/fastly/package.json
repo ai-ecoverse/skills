@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/fastly",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The fastly and fastly-ext CLIs for jsh: a subset of the official Fastly CLI against api.fastly.com, plus billing (invoices, month-to-date, forecast) that the upstream CLI has no command for. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `fastly` and `fastly-ext` on PATH.",
+  "bin": {
+    "fastly": "scripts/fastly.jsh",
+    "fastly-ext": "scripts/fastly-ext.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

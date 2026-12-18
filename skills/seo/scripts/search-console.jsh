@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // search-console.jsh — SLICC CLI that reads Google Search Console performance
 // data for a property by parsing the inline AF_initDataCallback blocks from the
 // logged-in Search Console HTML page. No OAuth credential needed — the request
@@ -532,7 +533,6 @@ async function main() {
   try {
     return await command.run(flags);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: 'search-console' });
   }
 }

@@ -11,8 +11,6 @@ description: >
   doing", "show the agent transcript", "read the session messages", "which experts do I
   have", "list my Cosmos environments", "create a session from the PR Author expert".
 allowed-tools: bash
-command: cosmos
-script: scripts/cosmos.jsh
 ---
 
 # Cosmos Skill
@@ -27,14 +25,26 @@ Wire format was captured with the `secret-sauce` skill (HAR) and re-checked agai
 logged-in tab. The durable record, including request and response fields, is
 `references/api.md`.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `cosmos` to the
+`#!/usr/bin/env jsh` script `scripts/cosmos.jsh`, and installs
+`@ai-ecoverse/sliccy-browser` with it.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>   # or on a host: npm install -g <this skill's folder>
+which cosmos
+```
+
 ## Requirements
 
 **A `https://cosmos.augmentcode.com` tab open and logged in.** Cosmos sends no
-Authorization header and no API key: auth is the session cookie. SLICC's realm
-`fetch()` strips cookie headers and cannot set Origin, so every request runs inside
-the page context of that tab through `sliccy:browser`. No token is read, stored or
-printed. If a call comes back 401/403, or an HTML login wall arrives where JSON was
-expected, the script says to reload and log in.
+Authorization header and no API key: auth is the session cookie. A `fetch()` from
+the script carries none of the tab's cookies and cannot set Origin, so every request
+runs inside the page context of that tab through `sliccy:browser`, which drives the
+browser over Chrome DevTools. No token is read, stored or printed. If a call comes
+back 401/403, or an HTML login wall arrives where JSON was expected, the script says
+to reload and log in.
 
 ## Usage
 

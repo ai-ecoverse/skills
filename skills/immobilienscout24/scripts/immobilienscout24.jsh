@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // immobilienscout24.jsh — ImmoScout24 browser-session client
 //
 // AUTH: cookie session in an open immobilienscout24.de tab via sliccy:browser.
@@ -71,7 +72,7 @@ SEND FLAGS (write path — guarded)
                       send prints the exact request and exits without
                       touching the network.
   --file <path>       read the message body from a file (use this for
-                      multi-line German text; stdin is not readable here)
+                      multi-line German text)
   --tags a,b          tags array to send with the message (default: none)
 
 REQUIRES
@@ -368,9 +369,6 @@ async function apiFetch(tab, url, opts = {}) {
       }
       return { ok: r.ok, status: r.status, url: r.url, headers: hdrs, body };
     })()`;
-    if (typeof browser.evalAsync !== 'function') {
-      throw new Error('browser.evalAsync is required for non-GET ImmoScout calls');
-    }
     const out = await browser.evalAsync(targetTab, expr);
     if (!out || typeof out !== 'object') {
       throw new Error('in-page fetch returned no result');
@@ -576,8 +574,7 @@ async function cmdDashboard(tab, flags) {
   const soft = async (url) => {
     try {
       return await apiFetch(tab, url);
-    } catch (err) {
-      if (err?.name === 'NodeExitError') throw err;
+    } catch {
       return null;
     }
   };
@@ -681,8 +678,7 @@ async function cmdListings(tab, flags) {
     const softPost = async (path, b) => {
       try {
         return await apiFetch(tab, path, { method: 'POST', body: b });
-      } catch (err) {
-        if (err?.name === 'NodeExitError') throw err;
+      } catch {
         return [];
       }
     };
@@ -918,9 +914,6 @@ function resolveSsoId(raw) {
  * some runtimes, but XHR matches the SPA and is reliable here.
  */
 async function xhrGetJson(tab, url) {
-  if (typeof browser.evalAsync !== 'function') {
-    throw new Error('browser.evalAsync is required for rent-profile XHR');
-  }
   const expr = `(async () => {
     return await new Promise((resolve) => {
       const x = new XMLHttpRequest();
@@ -1687,7 +1680,6 @@ async function main() {
       );
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message || String(err), { prefix: 'immobilienscout24' });
   }
 }

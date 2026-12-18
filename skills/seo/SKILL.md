@@ -2,8 +2,6 @@
 name: seo
 description: SEO measurement and reporting for a site you own. Reads Google Search Console performance data — property totals (clicks, impressions, CTR, average position), daily time series, per-query and per-page breakdowns, including which URL earns a given query's impressions — from a logged-in Search Console browser tab, with no OAuth credential. Includes a verify command that cross-checks the parsed numbers against what the page itself displays, to catch silent breakage from a UI change. Use whenever the user mentions SEO, search performance, search rankings, keywords a site ranks for, which page ranks for a term, landing pages, organic traffic, Search Console, GSC, clicks, impressions, CTR, or average position, or wants to pull search analytics for a verified property. Activate on "seo", "search console", "GSC", "search performance", "what do we rank for", "top pages", "landing pages", "which url earns a query", "search queries", "organic clicks", "impressions", "average position".
 allowed-tools: bash
-command: search-console
-script: scripts/search-console.jsh
 ---
 
 # SEO
@@ -15,6 +13,19 @@ not authenticate `googleapis.com`. See
 [references/data-format.md](references/data-format.md) for that dead end in full.
 
 To change a site so the numbers move, see [Related skills](#related-skills).
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `search-console` to the
+`#!/usr/bin/env jsh` script `scripts/search-console.jsh`, which loads
+`scripts/gsc-parse.js` next to it. Its dependency `@ai-ecoverse/sliccy-browser`
+provides `sliccy:browser`; the page itself is fetched with `curlwright` from
+slicc-cdp.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which search-console
+```
 
 ## Commands
 
@@ -107,6 +118,7 @@ explicitly — details and the measurements behind them in
 - `tests/gsc-parse.test.js` — `tst`, 48 tests / 128 assertions. Fixture shapes are
   copied from a live report, not invented, and every assertion was proven red
   against a deliberately broken parser.
+- `tests/package.test.js` — the package manifest, and `--help` of the bin target.
 - `references/data-format.md` — block layout, dimension and metric type ids, the
   filter echo, and the three HTTP-200 failure modes.
 

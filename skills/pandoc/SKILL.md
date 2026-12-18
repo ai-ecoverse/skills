@@ -10,8 +10,6 @@ description: >-
   for PowerPoint (.pptx) generation (use pptx skill) or built-in pdftk merge/split
   (use pdf skill).
 allowed-tools: bash
-command: pandoc
-script: scripts/pandoc.jsh
 ---
 
 # pandoc — document conversion + PDF (pandoc-wasm + typst-wasm)
@@ -20,13 +18,24 @@ Single skill bundling **pandoc-wasm** (format conversion) and **typst-wasm** (PD
 backend). Pandoc-wasm cannot emit PDF directly; `pandoc pdf` and `convert --to pdf`
 route markdown (or other inputs) through typst-wasm.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `pandoc` to the
+`#!/usr/bin/env jsh` script `scripts/pandoc.jsh`, which loads the prebuilt
+`scripts/pandoc-core.cjs` next to it.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which pandoc
+```
+
 ## First-time setup
 
 Runtime WASM packages (~90MB total) are installed on demand:
 
 ```bash
 pandoc install
-# equivalent: ipk add pandoc-wasm@1.1.0 typst-wasm @typst-wasm/fonts
+# equivalent: ipk add pandoc-wasm@1.2.0 typst-wasm @typst-wasm/fonts
 ```
 
 ## Commands
@@ -103,5 +112,8 @@ pandoc query version
 ## Maintainers
 
 Rebuild `scripts/pandoc-core.cjs` from `pandoc-wasm/src/core.js` via
-`npm run build` in `scripts/`. `pandoc.jsh` is hand-authored from `pandoc.src.js`
-(no esbuild bundle of the CLI — only the pandoc core glue is prebuilt).
+`npm run build` in `scripts/`, and keep `PANDOC_WASM_VERSION` in
+`scripts/pandoc.jsh` (the `pandoc-wasm` that `pandoc install` fetches) equal to
+the `pandoc-wasm` version in `scripts/package.json`; `tests/pin.test.js` fails
+when they or the docs disagree. `pandoc.jsh` is the CLI itself (no esbuild bundle
+of the CLI — only the pandoc core glue is prebuilt).

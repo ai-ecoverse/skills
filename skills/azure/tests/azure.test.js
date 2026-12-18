@@ -4,12 +4,15 @@ import path from 'node:path';
 import test, { is, ok } from 'tst';
 import * as commonMod from '../scripts/arm-common.js';
 import { nodeFs } from './node-fs.js';
+import { stripShebang } from './script.js';
 
 // Runs the real az.jsh / az-ext.jsh. Their own test seams (AZ_NO_MAIN /
 // AZ_EXT_NO_MAIN) expose the helpers; a command run goes through main() with
 // the runtime's surface supplied: skill.config, a portal tab, fetch.
 const common = commonMod.default || commonMod;
-const read = (f) => fs.readFileSync(path.join(process.cwd(), 'scripts', f), 'utf8');
+const read = (f) => stripShebang(fs.readFileSync(path.join(process.cwd(), 'scripts', f), 'utf8'));
+const skillFile = (f) => fs.readFileSync(path.join(process.cwd(), f), 'utf8');
+const pkg = () => JSON.parse(skillFile('package.json'));
 const AZ = read('az.jsh');
 const AZ_EXT = read('az-ext.jsh');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -41,18 +44,24 @@ async function load(
   source,
   { args = [], env = {}, config = {}, fetchImpl, evalAsync, fsImpl } = {}
 ) {
-  const out = [];
-  const err = [];
+  const lines = { out: [], err: [] };
+  let ended = null;
+  const out = { push: (v) => ended === null && lines.out.push(v) };
+  const err = { push: (v) => ended === null && lines.err.push(v) };
+  const exit = (code) => {
+    if (ended === null) ended = code;
+    throw new NodeExitError(code);
+  };
   const fetches = [];
   let cfg = { ...config };
   const cli = {
     die(msg, o = {}) {
       err.push(String(msg));
-      throw new NodeExitError(o.exitCode ?? 1);
+      exit(o.exitCode ?? 1);
     },
     help(t) {
       out.push(t);
-      throw new NodeExitError(0);
+      exit(0);
     },
     out: (v) => out.push(typeof v === 'string' ? v : JSON.stringify(v)),
     warn: (m) => err.push(String(m)),
@@ -91,16 +100,13 @@ async function load(
   const proc = {
     argv,
     env: { HOME: '/home/t', ...env },
-    exit: (code) => {
-      throw new NodeExitError(code);
-    },
+    exit,
   };
   const doFetch = async (url, init) => {
     fetches.push({ url, init });
     if (!fetchImpl) throw new Error(`unexpected fetch ${url}`);
     return fetchImpl(url, init);
   };
-  let code = 0;
   try {
     await new AsyncFunction('require', 'process', 'console', 'module', 'fetch', 'Buffer', source)(
       (n) => {
@@ -115,13 +121,12 @@ async function load(
     );
   } catch (e) {
     if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
   }
   return {
-    code,
+    code: ended ?? 0,
     exports: module.exports,
-    stdout: out.join('\n'),
-    stderr: err.join('\n'),
+    stdout: lines.out.join('\n'),
+    stderr: lines.err.join('\n'),
     fetches,
     config: () => cfg,
   };
@@ -339,4 +344,69 @@ test('az rest --body @file reads the body through Node fs', async () => {
   is(r.fetches.length, 1);
   is(r.fetches[0].init.body, '{"properties":{"tags":{"env":"prd"}}}');
   is(r.fetches[0].url, 'https://management.azure.com/subscriptions/s1/tagNames');
+});
+
+test('package.json installs az and az-ext from shipped jsh scripts', () => {
+  const manifest = pkg();
+  is(manifest.name, '@ai-ecoverse/azure');
+  is(manifest.bin, { az: 'scripts/az.jsh', 'az-ext': 'scripts/az-ext.jsh' });
+  is(manifest.files, ['scripts', 'references', 'SKILL.md']);
+  is(manifest.private, true);
+  is(Object.keys(manifest.dependencies), ['@ai-ecoverse/sliccy-browser']);
+});
+
+test('every bin target starts with the jsh hashbang', () => {
+  for (const target of Object.values(pkg().bin)) {
+    ok(skillFile(target).startsWith('#!/usr/bin/env jsh\n'), target);
+  }
+});
+
+test('SKILL.md drops the SLICC 6 command and script keys', () => {
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(skillFile('SKILL.md'))[1];
+  ok(!/^command:/m.test(front));
+  ok(!/^script:/m.test(front));
+  ok(skillFile('SKILL.md').includes('## Install (SLICC 7)'));
+});
+
+test('az --help and az-ext --help print usage and exit 0', async () => {
+  const az = await load(AZ, { args: ['--help'] });
+  is(az.code, 0);
+  ok(az.stdout.startsWith('az — Azure Resource Manager from the CLI'), az.stdout);
+  is(az.stderr, '');
+  const azExt = await load(AZ_EXT, { args: ['--help'] });
+  is(azExt.code, 0);
+  ok(azExt.stdout.startsWith('az-ext — SLICC-only Azure Cost Management analysis'), azExt.stdout);
+  is(azExt.stderr, '');
+});
+
+test('a die inside dispatch is reported once, with its own exit code', async () => {
+  const r = await load(AZ, { args: ['login'] });
+  is(r.code, 2);
+  is(
+    r.stderr.split('\n')[0],
+    'az login needs --from-tab: the only login this skill has borrows the ARM token from a'
+  );
+  is(r.stderr.split('\n').length, 3);
+  const ext = await load(AZ_EXT, { args: ['cost', 'nope'] });
+  is(ext.code, 1);
+  is(
+    ext.stderr,
+    'unknown cost subcommand: nope\nTry: summary | marketplace | sku | services | mtd | dimensions | cache'
+  );
+});
+
+test('any absolute --cache-dir is accepted, a relative one is refused', async () => {
+  const { resolveCacheDir } = (await ext({ env: { HOME: '/home/t' } })).exports;
+  is(
+    await resolveCacheDir({ 'cache-dir': '/workspace/skills/azure/cache' }),
+    '/workspace/skills/azure/cache'
+  );
+  const refused = await ext({ env: { HOME: '/home/t' } });
+  let err = null;
+  try {
+    await refused.exports.resolveCacheDir({ 'cache-dir': 'cache' });
+  } catch (e) {
+    err = e;
+  }
+  is(err?.name, 'NodeExitError');
 });

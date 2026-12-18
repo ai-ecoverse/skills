@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/printful",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The printful CLI for jsh: the Printful REST API (private-token auth, file-library uploads, catalog lookup, store/sync products, draft and confirmed orders, mockups). `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `printful` on PATH.",
+  "bin": {
+    "printful": "scripts/printful.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

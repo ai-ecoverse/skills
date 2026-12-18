@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // strava.jsh — Strava browser-session client
 
 const browser = require('sliccy:browser');
@@ -276,7 +277,6 @@ async function main() {
 
   if (flags.help || flags.h || cmd === '--help' || cmd === 'help' || !cmd) {
     cli.help(HELP);
-    process.exit(0);
   }
 
   const tab = await getTab();

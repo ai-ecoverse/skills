@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/immobilienscout24",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The immobilienscout24 CLI for jsh: ImmoScout24 from a logged-in immobilienscout24.de tab — profile, dashboard, ScoutManager listings, Nachrichten-Manager conversations and threads, applicant profiles, search, geocoding, and a confirm-gated thread reply. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `immobilienscout24` on PATH.",
+  "bin": {
+    "immobilienscout24": "scripts/immobilienscout24.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

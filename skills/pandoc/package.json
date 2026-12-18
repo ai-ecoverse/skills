@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/pandoc",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The pandoc CLI for jsh: document conversion with pandoc-wasm and PDF output through typst-wasm. `pnpm add` it in /opt/user on SLICC 7 to get `pandoc`, or `npm install -g` this folder to put it on PATH.",
+  "bin": {
+    "pandoc": "scripts/pandoc.jsh"
+  },
+  "files": [
+    "scripts/pandoc.jsh",
+    "scripts/pandoc-core.cjs",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0 AND GPL-2.0-or-later",
+  "engines": {
+    "node": ">=22.22"
+  }
+}

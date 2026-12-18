@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/seo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The search-console CLI for jsh: Google Search Console performance data (property totals, daily series, per-query and per-page breakdowns, and a verify cross-check) read from a signed-in search.google.com tab, with no OAuth credential. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `search-console` on PATH.",
+  "bin": {
+    "search-console": "scripts/search-console.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
