@@ -13,7 +13,7 @@
     "SKILL.md"
   ],
   "dependencies": {
-    "@ai-ecoverse/sliccy-browser": "0.2.9",
+    "@ai-ecoverse/sliccy-browser": "0.2.10",
     "cf": "1.0.0"
   },
   "license": "Apache-2.0",
