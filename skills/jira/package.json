@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/jira",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The jira CLI for jsh: issues, JQL search, comments, project components, types and labels, and issue creation with required-field discovery, all through the SSO session of a Jira tab open in the browser. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `jira` on PATH.",
+  "bin": {
+    "jira": "jira.jsh"
+  },
+  "files": [
+    "jira.jsh",
+    "lib",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.10"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

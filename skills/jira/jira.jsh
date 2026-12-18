@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // jira.jsh — Jira CLI via browser SSO session
 // Usage: jira <command> [args]
 //   jira detect
@@ -7,13 +8,11 @@
 //   jira comments <issue-key>
 //   jira create --project <key> --type <type> --summary <text> [--description <text>] [--assignee <name>]
 
-// Runtime bridges: former bare globals are now require('sliccy:<name>') (issue #168).
 const cli = require('sliccy:cli');
 const browser = require('sliccy:browser');
-const c = require('sliccy:color'); // former bare `c` color global
+const c = require('sliccy:color');
 
-// Pure field-shaping helper, shared with tests/coerce-field.test.js. Written as a literal
-// specifier because this runtime pre-registers modules by scanning literal require strings.
+// Pure field-shaping helper, shared with tests/coerce-field.test.js.
 const { coerceFieldValue } = require('./lib/field-values.js');
 
 // --- Tab management ---

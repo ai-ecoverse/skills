@@ -14,6 +14,17 @@ allowed-tools: bash
 Direct API access to any Jira instance via the browser's SSO session. Uses the
 Jira tab open in the browser for auth — no token setup needed.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `jira` to the
+`#!/usr/bin/env jsh` script `jira.jsh`, which loads `lib/field-values.js` next to
+it, and it depends on `@ai-ecoverse/sliccy-browser` for the tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which jira
+```
+
 ## Quick start
 
 ```bash
