@@ -1,155 +1,179 @@
 ---
 name: v86
 description: >-
-  Boot and drive x86 virtual machines inside SLICC with the built-in `v86`
-  shell command (v86 wasm engine — no KVM, no server). Use when the user asks
-  to "run a VM", "boot Linux/Alpine/FreeDOS/KolibriOS/Arch", "start a virtual
-  machine", "run an ISO / disk image / floppy", "emulate x86 / DOS", "install
-  an OS", "test something in a VM", or wants an isolated guest OS with a
-  screen they can watch. Covers installing the engine and BIOS blobs,
-  downloading guest images, attaching devices (-cdrom, -hda, -fda, -kernel,
-  -state, -fs9p, -net), the type/key/mouse/screenshot/text interaction loop,
-  guest networking through the fetch relay, live screen streaming, and
-  state snapshots. Triggers on "v86", "qemu", "virtual machine", "boot an
-  ISO", "DOS game", "retro OS", "Alpine VM".
+  Boot and drive 32-bit x86 virtual machines in SLICC with `v86`, the v86 PC
+  emulator compiled to WebAssembly, from the @ai-ecoverse/js-v86 package. Each
+  VM runs in the background; boot it from an ISO, a hard disk or floppy image,
+  a Linux kernel or a saved state, then type into it, press keys, move the
+  mouse, read its text screen or serial console, take PNG screenshots and save
+  its state. SeaBIOS is bundled, no guest image is: the user supplies one or
+  you download it. Use when the user asks to "run a VM", "start a virtual
+  machine", "boot an ISO", "boot Alpine or FreeDOS", "run a disk image or
+  floppy", "emulate x86", "play a DOS game", "run a retro OS",
+  "install an OS", or wants a guest OS with a screen to watch. Triggers on
+  "v86", "qemu", "virtual machine", "VM", "Alpine VM", "DOS game", "retro OS",
+  "boot an ISO", "install an OS". Guests are i386/i686 only, never x86_64;
+  guest network is plain HTTP through `-net ne2k,relay=fetch`. For a Linux
+  shell or RISC-V Linux, use vpod.
 allowed-tools: bash
 ---
 
-# v86 — x86 virtual machines in SLICC
+# v86: x86 virtual machines in the browser
 
-The `v86` shell command boots x86 guests (ISO, raw disk, floppy, saved state, or a direct Linux kernel) on the [v86](https://github.com/copy/v86) wasm engine, entirely in the browser. VMs run as named background units — `ps` shows them, `kill <pid>` powers them off — and every subcommand accepts `-n <name>` (default `vm0`).
+`v86` boots a 32-bit x86 PC inside the tab: Linux, DOS, KolibriOS and other
+small systems, from an ISO, a disk or floppy image, a Linux kernel or a saved
+state. The command comes from the
+[`@ai-ecoverse/js-v86`](https://www.npmjs.com/package/@ai-ecoverse/js-v86)
+package, which homescoop builds around upstream
+[v86](https://github.com/copy/v86). This skill says when and how to use it;
+the package's `README.md` and `v86 --help` are the reference.
 
-**v86 emulates a 32-bit x86 CPU.** Use i686/x86 guest images, never x86_64. No KVM: expect a fraction of native speed — small guests (Alpine, FreeDOS, Buildroot, KolibriOS) work best, and slow boots need patience.
+v86 emulates a **32-bit x86 CPU**: use i386/i686 builds of a system (Alpine
+`x86`, not `x86_64`), never x86_64 ones. There is no hardware virtualisation,
+so expect a fraction of native speed; small guests (Buildroot, Alpine,
+FreeDOS, KolibriOS) work best. When the user needs a Linux shell rather than
+an x86 PC, or an x86_64-only system, use the vpod skill instead: it runs an
+Alpine Linux guest on RISC-V.
 
-## 1. Install the engine and BIOS
-
-Nothing is bundled and there is no CDN fallback. One-time setup:
-
-```bash
-ipk add v86@0.5.424
-mkdir -p /workspace/.v86
-curl -o /workspace/.v86/seabios.bin https://raw.githubusercontent.com/copy/v86/master/bios/seabios.bin
-curl -o /workspace/.v86/vgabios.bin https://raw.githubusercontent.com/copy/v86/master/bios/vgabios.bin
-```
-
-`/workspace/.v86/{seabios,vgabios}.bin` is the default BIOS location; override with `-bios` / `-vgabios`. Missing pieces produce an actionable error containing these exact commands.
-
-**Where BIOS blobs come from:** [copy/v86's `bios/` directory](https://github.com/copy/v86/tree/master/bios) is the canonical source — prebuilt SeaBIOS + Bochs VGABIOS, exactly what the emulator is tested against (the curl lines above). The same directory has debug variants; upstream [SeaBIOS](https://www.seabios.org/) and Bochs builds also work, but there is no reason to stray.
-
-## 2. Get a guest image
-
-Download images into the VFS with `curl` (SLICC's fetch proxy bypasses CORS):
+## Install (SLICC 7)
 
 ```bash
-# Alpine Linux — 32-bit "virt" ISO (~60 MB), boots to login: root, no password
-curl -o /workspace/alpine.iso https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86/alpine-virt-3.22.2-x86.iso
-
-# Pre-booted Arch Linux state from copy.sh (~15 MB) — resumes straight into a root shell
-curl -o /tmp/arch_state.bin.zst https://i.copy.sh/arch_state-v3.bin.zst
+pnpm add -g @ai-ecoverse/js-v86
+v86 --version                             # the v86, package and SeaBIOS versions
+v86 --help                                # every subcommand and option
 ```
 
-FreeDOS floppy/disk images and KolibriOS (`kolibri.img`) also work well. For the newest Alpine instead of the pinned one above, list https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86/ and pick the current `alpine-virt-*-x86.iso` filename.
+## Get a guest image
 
-### Finding compatible software
+The package ships the BIOS (SeaBIOS and the VGA BIOS) but no guest. Use an
+image the user gives you, or download one. The v86 demo's images are good
+first guests:
 
-- **Start with the tested list.** copy/v86's README ["Compatibility" section](https://github.com/copy/v86#compatibility) enumerates OSes known to boot (Alpine, Arch, Damn Small Linux, Buildroot, FreeDOS, KolibriOS, ReactOS, Haiku, 9front, Windows 9x/2000/XP-era, BSDs…), and the [copy.sh/v86 demo page](https://copy.sh/v86/) links the exact images it runs — the ones hosted at `https://i.copy.sh/` (e.g. the Arch state above) can be curled directly.
-- **Selection rules of thumb:** 32-bit i686/x86 build (never x86_64); small footprint (≤512 MiB RAM, ideally a few hundred MB of disk); era-appropriate drivers — IDE disks, NE2000 or virtio NIC, VGA/VESA graphics. Anything needing modern ACPI-heavy kernels, SSE4+, or GPU acceleration will crawl or fail.
-- **Distro archives:** Alpine keeps every release series under a permanent `https://dl-cdn.alpinelinux.org/alpine/vX.Y/releases/x86/` directory; other distros that still ship an i686 port (Debian, Void, Tiny Core, Slackware) have similar archive layouts.
-- **Retro OSes and DOS software:** the [Internet Archive's software collections](https://archive.org/details/software) host bootable floppy/CD images (FreeDOS apps, Win9x-era ISOs, DOS games) — download the raw `.img`/`.iso`, not an emulator-wrapped bundle.
-- **Verify before a long boot:** check the image is 32-bit (e.g. the filename/release page says `x86`, `i686`, or `i386`) — catching an x86_64 image up front beats waiting out a hung boot.
+- `https://i.copy.sh/freedos722.img`: a FreeDOS floppy (`-fda`), boots to
+  `A:\>` with games on it
+- `https://i.copy.sh/buildroot-bzimage68.bin`: a Linux kernel with a shell on
+  the serial port (`-kernel`)
+- `https://i.copy.sh/kolibri.img`: a KolibriOS floppy (`-fda`), graphical
+- Alpine's 32-bit `alpine-virt-*-x86.iso` (`-cdrom`)
 
-## 3. Boot: devices and flags (QEMU-flavored)
+The package README downloads them with `curl`. The kernel's shell has no
+`curl`, and these hosts send no CORS headers, so a download from the tab only
+works with a SLICC transport that isn't bound by CORS (slicc-extension or a
+linked slicc-cli). Otherwise ask the user to download the image and put it in
+the workspace. Before a long boot, check the file name or release page says
+`x86`, `i386` or `i686`.
+
+## Boot
 
 ```bash
-v86 start -cdrom /workspace/alpine.iso                # ISO boot (prints pid)
-v86 start -n dos -fda freedos.img -m 64               # named VM, floppy, 64 MiB RAM
-v86 start -hda disk.img -boot c                       # raw hard disk image
-v86 start -kernel bzImage -initrd rootfs.img -append "console=ttyS0" -nographic
-v86 ls                                                # list running VMs
-v86 stop -n dos --force                               # power off (--force hard-kills)
+v86 start -fda freedos722.img                     # floppy; prints the VM's pid
+v86 start -n linux -kernel buildroot.bin -m 64    # a Linux kernel image
+v86 start -n alp -cdrom alpine-virt-x86.iso -m 256
+v86 start -n disk -hda disk.img -boot c           # a raw hard disk
+v86 ls                                            # running VMs; --json for JSON
+v86 stop -n linux                                 # power off; --force kills it
 ```
 
-| Flag | Meaning |
+Each `v86 start -n NAME` starts one VM in a background process, so `ps` shows
+it and `kill` powers it off. Every command takes `-n NAME` (default `vm0`;
+letters, digits, `.`, `_` and `-`), and a name already running is refused.
+`start` returns once the VM is up, or fails after 120 s. It needs at least
+one of `-cdrom`, `-hda`, `-fda`, `-kernel` or `-state`.
+
+| Option | Meaning |
 |---|---|
-| `-n <name>` | VM name (default `vm0`) |
-| `-m <MiB>` | Guest RAM — default 128, max 512 |
-| `-cdrom` / `-hda` / `-fda` | ISO / raw disk / floppy (VFS paths) |
-| `-boot a\|c\|d` | Boot order: floppy / disk / CD |
-| `-kernel -initrd -append` | Direct Linux boot |
-| `-state <file>` | Resume a saved snapshot (`.zst` decompresses in-engine) |
-| `-fs9p <url>` | Network-backed 9p filesystem (guest root=host9p) |
-| `-net <ne2k\|virtio>[,relay=fetch]` | Guest NIC — must match a `-state` snapshot's NIC |
-| `-vga <MiB>` | SVGA/VBE video memory — default 8 (≤1600x1200x32), max 64 |
-| `-nographic` | Serial-only guest, skip VGA |
+| `-m MiB` | guest RAM, 8 to 512, default 128 |
+| `-cdrom ISO`, `-hda IMG`, `-hdb IMG`, `-fda IMG` | CD, hard disks, floppy |
+| `-boot a\|c\|d` | boot from floppy, disk or CD |
+| `-kernel BZIMAGE [-initrd FILE] [-append CMDLINE]` | boot a Linux kernel directly |
+| `-state FILE` | resume a state saved with `v86 state save` |
+| `-net ne2k\|virtio[,relay=fetch]` | network card, with the HTTP relay |
+| `-vga MiB` | video memory, 1 to 64, default 8 |
+| `-acpi` | turn ACPI on |
+| `-bios FILE`, `-vgabios FILE` | another BIOS than the bundled SeaBIOS |
 
-### Fastest full Linux: the copy.sh Arch snapshot
+## Look, then act
 
-```bash
-v86 start -n arch -state /tmp/arch_state.bin.zst -fs9p https://i.copy.sh/arch/ -net virtio -m 512
-v86 text -n arch                    # → root@localhost prompt, no boot wait
-```
-
-`-fs9p` fetches the guest's files on demand; `-net virtio` matches the NIC the snapshot was saved with.
-
-## 4. Interaction loop: look, then act
-
-The VM is not an interactive foreground process. Poll the screen between actions:
+The VM doesn't take keyboard focus. Read the screen, act, read it again:
 
 ```bash
-v86 text                          # text-mode screen as plain text — prefer this
-v86 screenshot /tmp/vm.png        # VGA framebuffer → PNG (graphical guests)
-v86 type "root\n"                 # type on the keyboard ('\n' = Enter)
-v86 key ctrl-alt-del enter f2     # named chords: enter, tab, esc, f1..f12, ctrl-c, alt-tab, ...
-v86 mouse move 20 -5              # relative pointer move
-v86 mouse click right --double    # left|middle|right, optional --double
-v86 mouse --to 320,240            # best-effort absolute positioning
-v86 serial --send "ls\n"          # write to the guest serial console
-v86 serial --tail 25              # read buffered serial output
+v86 text --wait 'login:' -t 120         # the text screen, once REGEX matches
+v86 type 'root\n'                       # type text; \n is Enter
+v86 key ctrl-alt-del                    # named keys and chords
+v86 mouse move 20 -5                    # relative move
+v86 mouse click right --double          # left, middle or right
+v86 mouse --to 320,240                  # homes the pointer, then moves there
+v86 screenshot screen.png               # the screen as a PNG
 ```
 
-- `v86 text` is cheaper and machine-readable — use `screenshot` only for graphical guests.
-- For `-nographic` guests, use the `serial` subcommands.
-- Mouse positioning without guest absolute-pointer support: home the cursor first with a huge relative move (`v86 mouse -n <name> move -2000 -2000`), then move by known deltas.
+- `v86 text` prints the text-mode screen. It is cheaper than a screenshot and
+  greppable. In graphics mode it prints nothing and says to use `screenshot`.
+- `--wait REGEX` polls until the screen matches; `-t` is the timeout in
+  seconds (default 60). On a timeout it prints the screen and exits 1.
+- `type` and `serial --send` understand `\n`, `\r`, `\t`, `\e`, `\xHH` and
+  `\\`. `type --delay MS` slows typing for guests that drop keys.
+- Keys: `enter`, `tab`, `esc`, `backspace`, `space`, `delete`, `insert`,
+  `home`, `end`, `pgup`, `pgdn`, the arrows, `f1` to `f12`, a letter or
+  digit, with `ctrl-`, `alt-`, `shift-` or `super-` in front.
+- `screenshot` writes a PNG of graphics or text mode. It needs a browser: on
+  slicc-kernel's Node entry it refuses, so use `v86 text` there.
+- Don't type right after `start`: wait for the prompt with `--wait`.
 
-## 5. Guest networking (fetch relay)
+## Serial console
 
-`-net <model>,relay=fetch` gives the guest outbound HTTP with no gateway: the relay answers guest DNS in-engine and turns guest port-80 connections into host fetches through SLICC's CORS-bypassing proxy. Plain-http requests to external hosts are upgraded to https upstream (`http://localhost` stays local); the guest itself only ever speaks HTTP on port 80.
+Linux guests with `console=ttyS0`, or one like Buildroot, talk on the serial
+port:
 
 ```bash
-v86 start -n kolibri -fda kolibri.img -net ne2k,relay=fetch -m 128
+v86 serial -n linux --wait '% $' -t 300           # wait for the shell prompt
+v86 serial -n linux --send 'uname -m\n' --wait '% $'   # i686
+v86 serial -n linux --tail 50                     # the last lines it wrote
 ```
 
-Inside the guest, configure a static IP on the relay subnet — VM `192.168.86.100`, router/DNS `192.168.86.1` (e.g. `ip addr add` on Linux, NETCFG on KolibriOS). Then the guest can browse `http://example.com/...`.
+With `--send`, `serial` prints only what the guest wrote after the send.
+Without it, `--tail LINES` (default 25) shows the end of everything written.
 
-## 6. Live screen streaming (watchable by the human)
-
-`v86 serve` pumps the screen into `/tmp/v86-serve-<name>/` (self-refreshing `index.html`, live `frame.png` / `screen.txt` / `state.json`). Mint an iframe-able URL with the regular `serve` command:
+## Saved states
 
 ```bash
-v86 serve -n arch --fps 4        # 1-10 fps, default 2
-serve /tmp/v86-serve-arch        # → worker-hosted preview URL to share/iframe
-v86 serve -n arch --stop         # stop the pump (directory stays)
+v86 state save ready.bin                # the whole machine: RAM, devices, disks
+v86 state load ready.bin                # back into the running VM
+v86 start -n again -state ready.bin     # a new VM from it
 ```
 
-## 7. State snapshots
+Save a state after a slow boot or an install, and start later runs from it.
+Resume a state with the same `-net` card it was saved with.
 
-```bash
-v86 state -n arch save /workspace/arch-ready.bin    # full VM state
-v86 state -n arch load /workspace/arch-ready.bin
-```
+## Network
 
-Save a snapshot right after a slow boot or login, then future runs resume instantly with `v86 start -state <file>` — remember to pass the same `-net` model the snapshot was saved with.
+`-net ne2k,relay=fetch` (or `virtio,relay=fetch`) gives the guest plain HTTP
+on port 80. The VM is 192.168.86.100, its router and DNS 192.168.86.1; a
+Linux guest gets them with `udhcpc`, other guests need them set by hand. Each
+request goes through slicc-kernel's `fetch`, upgraded to https except for
+localhost, so it reaches what the page's network reaches. There is no raw TCP
+or UDP, no other port and no inbound connection.
 
-## Pitfalls
+## Where state lives
 
-- ❌ x86_64 images — v86 is 32-bit only. ✅ i686/x86 builds (Alpine `x86`, not `x86_64`).
-- ❌ Screenshotting a text-mode guest. ✅ `v86 text` — cheaper, greppable.
-- ❌ Typing immediately after `v86 start`. ✅ Poll `v86 text` until the prompt appears; wasm emulation is slow.
-- ❌ Resuming a `-state` snapshot with a different `-net` model than it was saved with.
-- ❌ Assuming guest DNS/DHCP just works. ✅ With `relay=fetch`, set the static IP (`192.168.86.100`, gw `192.168.86.1`) inside the guest.
-- ❌ Expecting https or non-80 ports from the guest. ✅ Guest speaks port-80 HTTP; the relay upgrades to https upstream.
-- High-res VESA modes need more video memory — boot with `-vga 16` before blaming the guest.
+The records of running VMs are in `~/.local/state/v86/run`, or
+`$XDG_RUNTIME_DIR/v86` when that is set. v86 refuses those directories
+unless they are yours and only you can write them.
 
-## Reference
+## What doesn't work
 
-`v86 --help` prints the full flag surface. Engine: [copy/v86](https://github.com/copy/v86), pinned at `0.5.424` via `ipk`.
+- **Disks don't persist.** Writes to `-hda` or a floppy stay in the VM's
+  memory; `v86 state save` keeps everything.
+- **No `serve`.** Nothing streams the screen to a person yet; `v86
+  screenshot` and `v86 text` show it.
+- **No `-fs9p`.** v86's 9p filesystem loads over `XMLHttpRequest`, which
+  slicc-kernel programs don't have.
+- **No sound.** The speaker is off.
+- **A reload ends every VM.** Save a state first to come back.
+- **No x86_64.** A 64-bit kernel or ISO doesn't boot.
+
+## Licence
+
+v86 is by Fabian Hemmer and its contributors, BSD-2-Clause. The bundled BIOS
+is v86's build of SeaBIOS 1.16.2, LGPL-3.0, shipped with its source. The
+package's `THIRD-PARTY-NOTICES.md`, in `$(pnpm root -g)/@ai-ecoverse/js-v86/`,
+lists every licence.
