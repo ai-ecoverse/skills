@@ -25,7 +25,10 @@ function bytesOf(v) {
 
 export function nodeFs(files = {}) {
   const vfs = {};
+  const modes = {};
+  const ops = [];
   for (const [k, v] of Object.entries(files)) vfs[k] = bytesOf(v);
+  const modeOf = (o) => (o && typeof o === 'object' && typeof o.mode === 'number' ? o.mode : null);
   const isDir = (p) => Object.keys(vfs).some((k) => k.startsWith(`${p.replace(/\/$/, '')}/`));
   const callbackOnly = (...a) => {
     if (typeof a[a.length - 1] !== 'function') throw cbError();
@@ -52,6 +55,7 @@ export function nodeFs(files = {}) {
   const rm = (p, o = {}) => {
     if (p in vfs) {
       delete vfs[p];
+      delete modes[p];
       return;
     }
     if (isDir(p)) {
@@ -63,6 +67,8 @@ export function nodeFs(files = {}) {
   };
   return {
     files: vfs,
+    modes,
+    ops,
     text: (p) => (p in vfs ? new TextDecoder().decode(vfs[p]) : undefined),
     readFile: callbackOnly,
     writeFile: callbackOnly,
@@ -90,7 +96,9 @@ export function nodeFs(files = {}) {
         if (!(p in vfs)) throw enoent('open', p);
         return text(vfs[p], encOf(o));
       },
-      writeFile: async (p, d) => {
+      writeFile: async (p, d, o) => {
+        ops.push(['writeFile', p]);
+        if (!(p in vfs) && modeOf(o) !== null) modes[p] = modeOf(o);
         vfs[p] = bytesOf(d);
       },
       appendFile: async (p, d) => {
@@ -101,15 +109,30 @@ export function nodeFs(files = {}) {
         both.set(add, old.length);
         vfs[p] = both;
       },
-      mkdir: async () => {},
+      mkdir: async (p, o) => {
+        ops.push(['mkdir', p]);
+        if (!(p in modes) && !isDir(p) && modeOf(o) !== null) modes[p] = modeOf(o);
+      },
+      chmod: async (p, m) => {
+        ops.push(['chmod', p, m]);
+        if (!(p in vfs) && !isDir(p) && !(p in modes)) throw enoent('chmod', p);
+        modes[p] = m;
+      },
       stat: async (p) => stat(p),
       readdir: async (d) => readdir(d),
-      rm: async (p, o) => rm(p, o),
+      rm: async (p, o) => {
+        ops.push(['rm', p]);
+        rm(p, o);
+      },
       unlink: async (p) => rm(p),
       rename: async (a, b) => {
+        ops.push(['rename', a, b]);
         if (!(a in vfs)) throw enoent('rename', a);
         vfs[b] = vfs[a];
         delete vfs[a];
+        if (a in modes) modes[b] = modes[a];
+        else delete modes[b];
+        delete modes[a];
       },
     },
   };

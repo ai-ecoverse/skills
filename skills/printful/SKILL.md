@@ -60,7 +60,11 @@ and exit 0.
 Preferred: a **store-level private token** from
 <https://developers.printful.com/tokens> (scopes `orders`, `file_library`,
 `sync_products`), stored with `printful auth login --token <tok>`. The token is
-validated against `GET /stores` before being saved, and no command an agent
+validated against `GET /stores` before being saved to
+`$XDG_STATE_HOME/printful/auth.json` (default `~/.local/state/printful/`,
+directory 0700, file 0600), outside the package folder, so reinstalling or
+updating the package keeps you logged in. A token an older version saved with
+`skill.config()` moves there on first use. No command an agent
 needs prints it — `printful auth status` shows only the last four characters.
 `printful auth token` is the one exception: it prints the stored, unexpired
 token for token brokers such as `jerk` (exit 3 when there is none or it has
