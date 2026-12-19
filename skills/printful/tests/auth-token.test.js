@@ -1,7 +1,8 @@
 import test, { is, ok } from 'tst';
+import { nodeFs } from './node-fs.js';
 import { run } from './run.js';
 
-// Runs the real printful.jsh with a stored config (sliccy:skill.config) and
+// Runs the real printful.jsh with a token stored in ~/.local/state/printful and
 // the runtime's output surface. No network: `auth token` must not need one,
 // and any fetch here fails the test.
 const TOKEN = 'pf_live_abcdefghijklmnopqrstuvwxyz0123456789';
@@ -9,10 +10,10 @@ const TOKEN = 'pf_live_abcdefghijklmnopqrstuvwxyz0123456789';
 async function printful(args, config) {
   const r = await run('scripts/printful.jsh', args, {
     modules: {
-      'sliccy:skill': { config: async () => config },
+      'sliccy:skill': { config: async () => null },
       'sliccy:browser': {},
       'sliccy:exec': async () => ({ exitCode: 1 }),
-      fs: {},
+      fs: nodeFs({ '/home/tester/.local/state/printful/auth.json': JSON.stringify(config) }),
     },
   });
   return { code: r.exitCode, stdout: r.stdout.replace(/\n$/, ''), stderr: r.stderr };

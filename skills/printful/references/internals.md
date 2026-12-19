@@ -39,8 +39,18 @@ Docs: <https://developers.printful.com/docs/>
 
 ## Token handling
 
-Resolution order: `--token` flag → stored config → GraphQL mint from a
+Resolution order: `--token` flag → stored token → GraphQL mint from a
 logged-in dashboard tab (only on `auth login` without `--token`).
+
+The stored token lives in `$XDG_STATE_HOME/printful/auth.json` (default
+`~/.local/state/printful/auth.json`): `token`, `token_source`,
+`token_expires_at`, `token_id`, `store_id`. The directory is 0700; the file is
+written 0600 to a temp file and renamed into place. Before #984 it lived in
+`skill.config()`, which on a package install is `scripts/.config` inside
+`node_modules` and is replaced by an update. When `auth.json` does not exist
+yet, the first read copies a token found there into it and sets those keys to
+`null` in the old store. An `auth.json` that is not JSON stops the command
+instead of falling back to the old store.
 
 The token leaves the script in one place only: `auth token` prints the stored
 credential (never a `--token` override, never an expired one; exit 3 instead)

@@ -27,6 +27,7 @@ const DASHBOARD_RE = /(?:www\.)?printful\.com/;
 const TOKEN_UI = 'https://developers.printful.com/tokens';
 const SKILL_VERSION = '1.0.0';
 const DEFAULT_SCOPES = ['orders', 'file_library', 'sync_products'];
+const AUTH_KEYS = ['token', 'token_source', 'token_expires_at', 'token_id', 'store_id'];
 
 const MINT_MUTATION = `mutation devPortalCreateTokenMutation($input: DevPortalTokenInput!) {
   devPortal {
@@ -121,14 +122,81 @@ function isoZulu(days) {
 // ─── config ──────────────────────────────────────────────────────────────────
 
 async function loadConfig() {
-  return (await skill.config()) || {};
+  if (loadedConfig) return loadedConfig;
+  const file = stateFile();
+  let text;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      cli.die(`cannot read ${file}: ${err.message}`, { prefix: 'printful' });
+    }
+    loadedConfig = await migrateLegacyConfig();
+    return loadedConfig;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    loadedConfig = parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    cli.die(`${file} is not valid JSON. Delete it and run: printful auth login --token <tok>`, {
+      prefix: 'printful',
+    });
+  }
+  return loadedConfig;
+}
+
+async function migrateLegacyConfig() {
+  let legacy;
+  try {
+    legacy = (await skill.config()) || {};
+  } catch {
+    return {};
+  }
+  if (!legacy.token) return {};
+  const moved = {};
+  for (const key of AUTH_KEYS) moved[key] = legacy[key] ?? null;
+  await writeState(moved);
+  try {
+    await skill.config(Object.fromEntries(AUTH_KEYS.map((key) => [key, null])));
+  } catch (err) {
+    cli.warn(`moved the token to ${stateFile()} but could not clear the old skill config: ${err.message}`, {
+      prefix: 'printful',
+    });
+  }
+  return moved;
+}
+
+function stateDir() {
+  if (process.env.XDG_STATE_HOME) return `${process.env.XDG_STATE_HOME}/printful`;
+  return `${process.env.HOME || require('os').homedir()}/.local/state/printful`;
+}
+
+function stateFile() {
+  return `${stateDir()}/auth.json`;
+}
+
+async function writeState(state) {
+  const dir = stateDir();
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+  const file = stateFile();
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  loadedConfig = state;
 }
 
 async function saveConfig(updates) {
   const cur = await loadConfig();
-  await skill.config({ ...cur, ...updates });
+  await writeState({ ...cur, ...updates });
 }
 
+let loadedConfig;
 let cachedToken;
 let activeToken;
 
@@ -436,9 +504,7 @@ async function cmdAuthToken(flags) {
 }
 
 async function cmdAuthLogout() {
-  const cfg = await loadConfig();
-  await skill.config({
-    ...cfg,
+  await saveConfig({
     token: null,
     token_source: null,
     token_expires_at: null,
@@ -1298,6 +1364,7 @@ async function main() {
 
     cli.die(`unknown command: ${s}\nRun 'printful --help' for usage.`, { prefix: 'printful' });
   } catch (err) {
+    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: 'printful' });
   }
 }

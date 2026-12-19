@@ -31,6 +31,8 @@ function printfulApi(routes) {
 async function printful(words, { config = STORED, routes = {}, fetch, fs = nodeFs(), env } = {}) {
   const site = printfulApi(routes);
   const saved = [];
+  const home = env?.HOME || '/home/tester';
+  if (config) fs.writeFileSync(`${home}/.local/state/printful/auth.json`, JSON.stringify(config));
   const r = await run('scripts/printful.jsh', words, {
     env,
     fetch: fetch || site.fetch,
@@ -38,7 +40,7 @@ async function printful(words, { config = STORED, routes = {}, fetch, fs = nodeF
       'sliccy:skill': {
         config: async (updates) => {
           if (updates) saved.push(updates);
-          return config;
+          return null;
         },
       },
       'sliccy:browser': {},
