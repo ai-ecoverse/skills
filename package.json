@@ -28,7 +28,7 @@
     "conventional-changelog-conventionalcommits": "10.4.1",
     "js-yaml": "5.6.0",
     "lefthook": "2.3.2",
-    "minimatch": "11.0.12",
+    "minimatch": "11.0.13",
     "monocart-coverage-reports": "3.3.1",
     "semantic-release": "26.0.2",
     "tst": "9.5.0"
