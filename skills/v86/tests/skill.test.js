@@ -209,6 +209,7 @@ test('the network relay, runtime records and licence are stated', () => {
   ok(text.includes('-net ne2k,relay=fetch'), 'no relay=fetch network');
   ok(/upgraded to https except for\s+localhost/.test(text), 'the https upgrade is not stated');
   ok(text.includes('~/.local/state/v86/run'), 'the run directory is not stated');
+  ok(text.includes('$XDG_STATE_HOME/v86/run'), 'the XDG_STATE_HOME directory is not stated');
   ok(text.includes('$XDG_RUNTIME_DIR/v86'), 'the XDG_RUNTIME_DIR directory is not stated');
   const licence = sections(SKILL).find(({ title }) => title === 'Licence');
   ok(licence, 'no licence section');

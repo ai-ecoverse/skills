@@ -155,8 +155,9 @@ or UDP, no other port and no inbound connection.
 
 ## Where state lives
 
-The records of running VMs are in `~/.local/state/v86/run`, or
-`$XDG_RUNTIME_DIR/v86` when that is set. v86 refuses those directories
+The records of running VMs are in `~/.local/state/v86/run`
+(`$XDG_STATE_HOME/v86/run` when that is set), or in `$XDG_RUNTIME_DIR/v86`
+when that is set. v86 refuses those directories
 unless they are yours and only you can write them.
 
 ## What doesn't work
