@@ -20,7 +20,7 @@ test('the bin target starts with the jsh hashbang', () => {
 test('the modules gh requires next to it ship in scripts/', () => {
   const source = read('scripts/gh.jsh');
   const local = [...source.matchAll(/require\('\.\/([^']+)'\)/g)].map((m) => m[1]).sort();
-  is(local, ['assign-field.js', 'pr-edit.js', 'pr-watch-filter.js']);
+  is(local, ['assign-field.js', 'pr-edit.js', 'pr-watch-filter.js', 'pr-watch-ntfy.js']);
   for (const name of local) ok(read(`scripts/${name}`).length > 0, name);
 });
 

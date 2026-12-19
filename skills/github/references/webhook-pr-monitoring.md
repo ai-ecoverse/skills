@@ -1,158 +1,176 @@
-# Recipe: keeping a scoop in the loop on a PR until merged
+# Recipe: keeping the cone in the loop on a PR until it merges
 
-## Primary path: `gh pr watch`
+## `gh pr watch`
 
-`gh.jsh` (this skill's CLI) has a first-class `pr watch`/`pr unwatch` pair that automates everything in this recipe — wiring up a SLICC webhook, registering it as a real GitHub repository webhook, and tearing both down again. Prefer this over doing it by hand:
+`gh pr watch` turns a PR's GitHub events into webhook licks for the cone, pushed through
+SLICC's ntfy gateway (`https://ntfy.sliccy.ai`). Nothing polls. It needs SLICC 7: its
+`slicc` command (for the gateway hook), the `ntfy` package, and a GitHub token that may manage
+the repository's webhooks (admin rights on the repo).
 
 ```bash
-gh pr watch 151 --scoop <your-scoop-name>
-# -> Watching PR #151 in owner/repo
-#    SLICC webhook:  <id> (pr-owner-repo-151-watch) → <your-scoop-name>
-#    GitHub hook:    <id>
-#    Events:         pull_request, pull_request_review, pull_request_review_comment,
-#                     issue_comment, check_run, check_suite, status
-#    Stop watching:  gh pr unwatch 151 owner/repo
+gh pr watch 151 -R owner/repo
+# ✓ Watching PR #151 in owner/repo
+# Hook:           pr-owner-repo-151 on https://ntfy.sliccy.ai (new, signed)
+# GitHub hook:    650597302
+# Events:         pull_request, pull_request_review, pull_request_review_comment,
+#                 issue_comment, check_run, check_suite, status
+# Filter:         this PR
+# Licks:          cone, through ~/.slicc/webhooks/pr-owner-repo-151.json
+# Subscriber:     ntfy sub --from-config, started (pid 412, log ~/.local/state/gh/ntfy.log)
+# After reload:   @reboot ntfy sub --from-config in your crontab (added)
+# Stop watching:  gh pr unwatch 151 owner/repo
 
-gh pr watch 151 --filter "e => e.body.action !== 'synchronize'" --scoop <your-scoop-name>
-# same, but drops noisy `synchronize` events before they reach the scoop
-# (ANDed with the automatic PR-scoped filter)
+gh pr watch 151 --filter "e => e.body.action !== 'synchronize'" -R owner/repo
+# the same watch, now also dropping `synchronize` events
 
-gh pr unwatch 151
-# -> Stopped watching PR #151 in owner/repo
-#    Removed SLICC webhook:  <id>
-#    Removed GitHub hook:    <id>
+gh pr unwatch 151 -R owner/repo
 ```
 
-All three accept `-R owner/repo` as well as the trailing positional `owner/repo`, and
-`gh pr watch --help` / `gh pr unwatch --help` print their usage (help is intercepted before
-argument validation, so it works even though these commands demand a PR number).
+`gh pr checks <num> --watch` prints the check table and then installs the same watch, because
+polling until the checks finish (upstream's `--watch`) is the wrong shape for an agent. It exits
+`0`; the outcome arrives as licks. `pr create` prints a `gh pr watch <num>` tip with the new PR's
+number.
 
-`gh pr checks <num> --watch` is the same thing by another name: upstream's `--watch` polls
-until the checks finish, which is the wrong shape for a SLICC agent, so it prints the current
-check table and then installs this event-driven watch instead. It mutates the repo exactly as
-`pr watch` does, and `gh pr unwatch <num>` tears it down.
+Webhooks always go to the cone, so `--scoop` is refused. The cone can hand the PR to a scoop.
 
-`pr watch` is idempotent: running it again against a filtered watch (matched by a deterministic webhook name, `pr-<owner>-<repo>-<number>-watch`) reports the existing endpoint instead of creating a duplicate. A legacy unfiltered watch is replaced and its GitHub hook repointed automatically. New watches always include a SLICC-side predicate for the target PR number. The command resolves the PR's head commit, repository, and branch so `status` and check payloads without a PR reference can still match without confusing same-named branches from different forks. A user `--filter` is ANDed with that mandatory scope. `pr create` prints a `gh pr watch <num>` tip using the real new PR number as soon as a PR is opened, so the feature is discoverable at exactly the moment it's useful.
+### What `pr watch` sets up
 
-**Still required, and still manual:** the self-echo-detection pattern below — `pr watch` sets up delivery, but a scoop receiving the resulting licks still needs to check live PR/comment state before reacting, exactly as described in the "Self-echo-detection" section. `pr watch` doesn't (and can't) do that part for you; it lives in whatever code handles the incoming lick.
+1. `slicc ntfy setup`, so ntfy's `client.yml` has the gateway and a token for this kernel user.
+2. A gateway hook named `pr-<owner>-<repo>-<num>`, lowercased. A repo name with a dot, or a name
+   longer than 64 characters, becomes a shortened slug plus a short hash, so the name is still a
+   valid hook name and topic. It is made with `slicc ntfy hook add <name> --secret-file -` and a
+   random 32-byte secret on stdin. GitHub gets the same secret, so the gateway checks each
+   delivery's `X-Hub-Signature-256`, and unsigned posts to the URL are refused.
+3. A GitHub repo webhook (`POST /repos/<owner>/<repo>/hooks`) for the hook URL, with the seven
+   events above, `content_type: json` and that secret.
+4. The watch's state in `$XDG_STATE_HOME/gh/watch/<name>.json` (default `~/.local/state`;
+   folder `0700`, file `0600`): repo, PR number, head branch, head repo id and head commit,
+   `--filter`, the hook URL and the GitHub hook id. The secret isn't kept: GitHub and the
+   gateway hold it.
+5. `~/.slicc/webhooks/<name>.json`, `{"target": "cone", "message": …}`, which `agent send
+   --lick=webhook --source <name>` needs. An existing file is left as it is.
+6. One `subscribe:` entry in ntfy's `client.yml` for every gh watch:
 
-**Also still manual (for now):** automatically calling `pr unwatch` when a scoop detects the PR-closed stop condition. `pr watch`'s teardown half exists and works, but nothing currently wires "I noticed `action: closed` on a watched PR" to "call `gh pr unwatch` automatically" — a scoop's own lick-handling code needs to make that call explicitly. See "Stop condition" below for the exact detection logic to use when you do.
+   ```yaml
+   subscribe:
+     - topic: https://ntfy.sliccy.ai/pr-owner-repo-151,pr-owner-repo-152
+       command: gh pr watch-event
+   ```
 
-## How it works under the hood
+   Each watch adds its topic to this one entry. One entry is one stream, so any number of
+   watches uses one of the gateway's 8 streams per token. The topics are written as a URL
+   because ntfy takes a comma-separated list of topics only in a URL; a bare `a,b` is an
+   invalid topic, and one invalid entry stops `ntfy sub --from-config` for every entry. Other entries and settings in the file,
+   the token included, stay byte for byte. A layout gh can't edit safely (a one-line `[…]` list,
+   tabs, indented settings) is refused with the line to add yourself.
+7. `# name: ntfy` and `@reboot ntfy sub --from-config` in your crontab, once. An existing
+   `@reboot ntfy sub --from-config` line under any name counts, so there's never a second one.
+   The kernel runs `@reboot` jobs only at boot, so this keeps the subscriber across reloads.
+8. The subscriber now: when the topic list changed, or none is running, gh starts
+   `ntfy sub --from-config` in the background (output in `~/.local/state/gh/ntfy.log`). Then it
+   stops the `ntfy sub --from-config` processes that ran before, and only those. A
+   `ntfy sub <topic> …` of another skill keeps running. An event that arrives while the new
+   subscriber connects can be missed, so re-read the PR before acting on a watch (below).
 
-`pr watch` is a thin two-step wrapper (see `gh.jsh`'s `prWatch()`/`prUnwatch()` for the exact implementation):
+Run `pr watch` again and nothing is created twice: a signed gateway hook that GitHub's hook
+points at is reused, and so are the topic, the crontab line and the running subscriber. The
+re-run updates the stored head and replaces `--filter`, and no `--filter` removes the old one. A
+watch with its GitHub hook or gateway hook missing is repaired with a fresh secret. When the
+GitHub registration fails, the new gateway hook is deleted again.
 
-1. `webhook create --scoop <scoop> --name pr-<owner>-<repo>-<num>-watch --filter <js>` — allocates a SLICC-side webhook endpoint with a mandatory PR-scoped predicate and points it at the given scoop.
-2. `POST /repos/<owner>/<repo>/hooks` with `events: [pull_request, pull_request_review, pull_request_review_comment, issue_comment, check_run, check_suite, status]` and `config: { url: <step 1's URL>, content_type: "json" }` — registers that URL as a real GitHub repository webhook, using the same token `gh.jsh` already uses for everything else (`skill.token('github')` / `GITHUB_TOKEN` fallback). No extra OAuth scope was needed in practice for this to succeed on a repo the token's account has admin/write access to.
+### How events are filtered
 
-`pr unwatch` reverses both steps: it looks up the GitHub-side hook whose `config.url` matches the known SLICC webhook, deletes it via the Contents/Hooks API, then deletes the SLICC webhook itself.
+GitHub sends a repository's events to the hook, not just those of one PR. `ntfy sub` runs
+`gh pr watch-event` for each message, with the message as JSON in `$NTFY_RAW`. It needs no
+GitHub token. Anyone who can post to a topic chooses every `$NTFY_*` value, so `watch-event`
+treats the message as untrusted data and never runs any of it. It drops the message, with a note
+in the subscriber's log, unless:
 
-## Self-echo-detection — the important part, independent of watch vs. manual setup
+- it is an ntfy `message` on a `pr-…` topic with the watch's state file,
+- it came through that topic's own hook (`hook` is the topic) with a checked GitHub signature
+  (`verified: true`), and
+- its body is JSON. A body over ~60 KiB arrives as a gateway attachment, and is read only from
+  `https://ntfy.sliccy.ai/file/…`, up to 8 MiB.
 
-Once a webhook (however it was created) is live, *every* PR event fires a lick back to the scoop — including events the scoop itself just caused. Pushing a fix commit triggers a `pull_request` `synchronize` lick, a `check_suite`/`check_run` pair per CI job as it queues and completes, and if the scoop also replies to review comments, a `pull_request_review` + `pull_request_review_comment` pair per reply. In a real session watching PR #150 this arrived as a burst of eight-plus licks describing a batch of work the scoop had just finished doing seconds earlier.
+The event is then `{ body, headers }`: GitHub's payload, and the headers the gateway keeps
+(`x-github-event`, `x-github-delivery`, …). The PR filter matches `pull_request.number`,
+`number`, `issue.number`, the `pull_requests` of check runs and suites, the head commit, and
+the head branch of the head repo, so a same-named branch in a fork doesn't match. `--filter` must
+pass too. Only then does `watch-event` run
+`agent send cone --lick=webhook --source <name> -` with the message on stdin. The lick carries
+the event's headers and body, and slicc-agent delivers each ntfy message once.
 
-**A scoop with a live PR webhook must assume any given lick might describe its own prior action, and check before reacting** — otherwise it risks re-doing finished work, or worse, replying to its own reply in an infinite loop. The pattern that worked:
+### `pr unwatch`
 
-1. On receiving a PR-related lick, re-fetch current live state rather than acting on the payload at face value — `GET /repos/<owner>/<repo>/pulls/<number>` for the PR's current `head.sha`/`state`/`mergeable_state`, and `GET /repos/<owner>/<repo>/pulls/<number>/comments` for the current comment/reply count and their `in_reply_to_id`s. One `gh` call now covers most of this:
+`pr unwatch` deletes the GitHub hook, then the gateway hook (`slicc ntfy hook rm`), the
+webhook file and the topic. The `subscribe:` entry goes when its last topic does, and an emptied
+`subscribe:` key with it. It restarts `ntfy sub --from-config` as above, or only stops it when
+no `subscribe:` entry is left. It keeps the shared `@reboot` line. When GitHub or the gateway
+refuses a step, it keeps the state, says what failed and exits 1; run it again once that's fixed.
+
+## Self-echo detection: check before you react
+
+Once a watch is live, *every* PR event becomes a lick, including events the agent itself just
+caused. Pushing a fix commit triggers a `pull_request` `synchronize` lick and a
+`check_suite`/`check_run` pair per CI job as it queues and completes. Replying to review comments
+adds a `pull_request_review` and `pull_request_review_comment` pair per reply. In a real session
+watching PR #150 this arrived as a burst of eight-plus licks about work finished seconds earlier.
+
+**Assume any lick might describe your own last action, and check before reacting.** Otherwise you
+redo finished work, or reply to your own reply in a loop. The pattern that worked:
+
+1. On a PR lick, re-read the live state instead of trusting the payload:
 
    ```bash
    gh pr view <num> --json headRefOid,state,mergeable,mergeStateStatus,statusCheckRollup,reviews,comments
    gh pr checks <num> --json name,state,bucket        # just the CI verdict
    ```
 
-   Compare `headRefOid` against the last SHA this scoop pushed, and the `comments`/`reviews` counts against what it already posted.
-2. Compare that live state against what's already been done/reported. If the head SHA matches the last commit already pushed, and the comment count matches what was already replied to, the lick is an echo of already-completed work — no action needed, report tersely (or don't report at all if nothing changed) rather than re-triggering the same work.
-3. Only treat a lick as actionable if it describes state the scoop hasn't already accounted for (a genuinely new review comment with no reply yet, a new commit pushed by someone else, CI finishing on a commit that hasn't been evaluated yet).
+   Compare `headRefOid` with the last commit you pushed, and the `comments`/`reviews` counts with
+   what you already posted.
+2. If the head is the commit you pushed and the counts match what you replied to, the lick is an
+   echo: no action, and a terse report or none.
+3. Act only on state you haven't accounted for: a new review comment with no reply, a commit
+   someone else pushed, CI finishing on a commit you haven't evaluated.
 
-Concretely, in the session this recipe is based on: after pushing a fix commit and replying to four review comment threads on PR #150, a cascade of `pull_request` (synchronize), `check_run`/`check_suite` (×3, as CI ran), and `pull_request_review`/`pull_request_review_comment` (×4, as the replies posted) licks arrived. Each was resolved by re-fetching the PR (`state: "open"`, same `head.sha` as the commit just pushed) and the comments list (same count as just posted, all replies correctly threaded via `in_reply_to_id`) — confirming these were retrospective echoes, not new external input, and reporting "no action needed" instead of looping.
+In the session this recipe comes from, a push and four replies on PR #150 brought a `synchronize`
+lick, three check licks and four review licks. Each was settled by re-reading the PR (`state:
+"open"`, the head just pushed) and its comments (the count just posted, every reply threaded by
+`in_reply_to_id`), and reported as "no action needed".
 
-## Stop condition — detecting "done" and tearing down
+## Stop condition: the PR closed
 
-> **Not yet observed live.** This stop condition is designed from GitHub's documented `pull_request` webhook payload shape, but the PR used as the worked example (#150) was still open at the time of writing — this code path has not actually fired and been watched end-to-end yet. Treat it as reviewed-but-unverified and sanity-check against a real merge/close event before relying on it unattended.
+> **Not yet observed live.** This stop condition follows GitHub's documented `pull_request`
+> payload. Check it against a real merge or close before relying on it unattended.
 
-The `pull_request` webhook event fires with `action: "closed"` both when a PR is merged and when it's closed without merging — distinguish the two cases using `pull_request.merged`:
+`pull_request` fires with `action: "closed"` both on a merge and on a close without merge.
+`pull_request.merged` tells them apart:
 
-- `action == "closed"` and `pull_request.merged == true` → merged successfully. This is the normal terminal state.
-- `action == "closed"` and `pull_request.merged == false` → closed without merging (abandoned, superseded, or rejected). Also terminal, but worth a different report to whoever's watching (something didn't land) rather than treating it the same as a merge.
+- `merged == true`: merged, the normal end.
+- `merged == false`: closed without merging (abandoned, superseded, rejected). Also the end,
+  but report it differently: something didn't land.
 
-Either way, once the PR is closed (merged or not), stop watching — now a one-liner instead of two raw API calls:
+Either way, stop watching. Nothing does that for you, so call it from the code handling the
+lick:
 
 ```bash
 gh pr unwatch <num> <owner>/<repo>
 ```
 
-## Manual equivalent (if you need it outside `gh.jsh`)
+## By hand
 
-Everything `pr watch`/`pr unwatch` do can be done by hand with plain `webhook`/`curl` calls, which is how this recipe was originally worked out, before it was automated into `gh.jsh`.
+What `pr watch` does, without gh:
 
-**Setup:**
-
-```bash
-webhook create --scoop github-skill-migration-scoop --name pr-150-watcher
-# -> prints a callable URL, e.g.:
-# https://www.sliccy.ai/webhook/eaf5de0e-2967-4aed-8d09-1201bca45028.d3d7ca28540b61c2932ceef7408a2b93e876/qs7tes6s6dnq
-webhook list
-# qs7tes6s6dnq  pr-150-watcher  <url>  -> github-skill-migration-scoop
-
-TOKEN=$(jerk github get --reveal)
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-  https://api.github.com/repos/ai-ecoverse/skills/hooks \
-  -d '{
-    "name": "web",
-    "active": true,
-    "events": [
-      "pull_request",
-      "pull_request_review",
-      "pull_request_review_comment",
-      "issue_comment",
-      "check_run",
-      "check_suite",
-      "status"
-    ],
-    "config": {
-      "url": "https://www.sliccy.ai/webhook/eaf5de0e-2967-4aed-8d09-1201bca45028.d3d7ca28540b61c2932ceef7408a2b93e876/qs7tes6s6dnq",
-      "content_type": "json"
-    }
-  }'
+```sh
+slicc ntfy setup
+secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+url=$(printf '%s' "$secret" | slicc ntfy hook add pr-owner-repo-151 --secret-file -)
+gh api repos/owner/repo/hooks -X POST --input hook.json   # {"name":"web","active":true,"events":[…],"config":{"url":"<url>","content_type":"json","secret":"<secret>"}}
+mkdir -p ~/.slicc/webhooks
+echo '{"target":"cone","message":"GitHub event for PR #151"}' > ~/.slicc/webhooks/pr-owner-repo-151.json
+ntfy sub pr-owner-repo-151 'agent send cone --lick=webhook --source pr-owner-repo-151 "$NTFY_RAW"'
 ```
 
-GitHub returns the new hook's numeric `id` in the response — keep it, it's needed to tear the hook down later (`DELETE /repos/<owner>/<repo>/hooks/<id>`).
-
-**Teardown:**
-
-```bash
-# Stop the SLICC-side delivery first — a webhook with no live PR behind it is exactly
-# the "orphaned watcher" case the automation skill's "Don't" section warns about.
-webhook delete qs7tes6s6dnq
-
-# Remove the GitHub-side repo hook too, so it doesn't linger as a dangling
-# registration on the real repo:
-curl -X DELETE -H "Authorization: Bearer $TOKEN" \
-  https://api.github.com/repos/ai-ecoverse/skills/hooks/650597302
-```
-
-**Minimal end-to-end manual recipe, using the real IDs from the session this was worked out in:**
-
-```bash
-# 1. Wire up delivery (SLICC side)
-webhook create --scoop github-skill-migration-scoop --name pr-150-watcher
-# -> webhook id: qs7tes6s6dnq, scoop: github-skill-migration-scoop
-
-# 2. Wire up the source (GitHub side) — see the curl body above
-TOKEN=$(jerk github get --reveal)
-curl -X POST -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-  https://api.github.com/repos/ai-ecoverse/skills/hooks -d '{...}'
-# -> GitHub hook id: 650597302
-
-# 3. Do normal PR work (push commits, reply to reviews) — licks will arrive for
-#    every event, including echoes of this scoop's own actions (see above).
-
-# 4. On each lick: re-fetch live PR + comments state before deciding whether to act.
-
-# 5. On a `pull_request` lick with action=="closed": check pull_request.merged, then
-#    tear down both sides (or just run `gh pr unwatch <num> <owner>/<repo>` if the
-#    watch was set up via `gh pr watch` instead of by hand):
-webhook delete qs7tes6s6dnq
-curl -X DELETE -H "Authorization: Bearer $TOKEN" \
-  https://api.github.com/repos/ai-ecoverse/skills/hooks/650597302
-```
+This delivers every event of the repository, unfiltered, while the `ntfy sub` runs. Tear it down
+with `gh api repos/owner/repo/hooks/<id> -X DELETE`, `slicc ntfy hook rm pr-owner-repo-151` and
+`rm ~/.slicc/webhooks/pr-owner-repo-151.json`.

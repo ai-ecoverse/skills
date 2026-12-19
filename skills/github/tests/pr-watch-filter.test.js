@@ -1,7 +1,7 @@
 import test, { is } from 'tst';
 import * as _mod_0 from '../scripts/pr-watch-filter.js';
 
-const { buildPrWatchFilter, composePrWatchFilter, findWatchWebhook, } = _mod_0.default || _mod_0;
+const { buildPrWatchFilter, compileFilter, composePrWatchFilter } = _mod_0.default || _mod_0;
 const HEAD = ['trieloff/topic', 1234, 'abc123'];
 
 function compile(source) {
@@ -100,40 +100,17 @@ test('safely embeds unusual branch names', () => {
   is(filter({ body: { repository: { id: 1234 }, branches: [{ name: headRef }] } }), true);
 });
 
-test('distinguishes filtered watches from legacy endpoints', () => {
-  const output = `Active webhooks:\n  old-id  pr-owner-repo-267-watch  https://example.test/old-id  -> scoop\n  new-id  pr-owner-repo-268-watch  https://example.test/new-id  -> scoop  [filtered]\n`;
-
-  is(findWatchWebhook(output, 'pr-owner-repo-267-watch'), {
-    id: 'old-id',
-    filtered: false,
-    target: 'scoop',
-  });
-  is(findWatchWebhook(output, 'pr-owner-repo-268-watch'), {
-    id: 'new-id',
-    filtered: true,
-    target: 'scoop',
-  });
-  is(findWatchWebhook(output, 'pr-owner-repo-26-watch'), null);
-});
-
-test('reports the delivery target so a watch can be reconciled', () => {
-  const output = [
-    'Active webhooks:',
-    '  a1  pr-owner-repo-1-watch  https://example.test/a1  -> cone-helix  [filtered]',
-    '  a2  pr-owner-repo-2-watch  https://example.test/a2  -> gh-watch-scoop-scoop',
-    '  a3  pr-owner-repo-3-watch  https://example.test/a3  [filtered]',
-    '  a4  pr-owner-repo-4-watch  https://example.test/a4  ->  [filtered]',
-    '',
-  ].join('\n');
-
-  is(findWatchWebhook(output, 'pr-owner-repo-1-watch').target, 'cone-helix');
-  is(findWatchWebhook(output, 'pr-owner-repo-2-watch').target, 'gh-watch-scoop-scoop');
-  // No target column at all, and a target column with nothing in it, must both
-  // read as "unknown" rather than as a unit literally named `[filtered]`.
-  is(findWatchWebhook(output, 'pr-owner-repo-3-watch').target, null);
-  is(findWatchWebhook(output, 'pr-owner-repo-4-watch').target, null);
-  // Parsing the target must not disturb the other two fields.
-  is(findWatchWebhook(output, 'pr-owner-repo-3-watch').filtered, true);
-  is(findWatchWebhook(output, 'pr-owner-repo-2-watch').filtered, false);
-  is(findWatchWebhook(output, 'pr-owner-repo-1-watch').id, 'a1');
+test('compiles a filter source into a predicate, and refuses one that is not a function', () => {
+  const filter = compileFilter(
+    composePrWatchFilter(buildPrWatchFilter(267, ...HEAD), 'e => !!e.headers')
+  );
+  is(filter({ body: { pull_request: { number: 267 } }, headers: {} }), true);
+  is(filter({ body: { pull_request: { number: 267 } } }), false);
+  let error;
+  try {
+    compileFilter('42');
+  } catch (e) {
+    error = e;
+  }
+  is(error instanceof TypeError, true);
 });

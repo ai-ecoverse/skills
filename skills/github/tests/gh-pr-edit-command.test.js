@@ -5,6 +5,7 @@ import test, { fail, is, not, ok } from 'tst';
 import * as _assignFieldMod from '../scripts/assign-field.js';
 import * as _prEditMod from '../scripts/pr-edit.js';
 import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
+import * as _prWatchNtfyMod from '../scripts/pr-watch-ntfy.js';
 import { exitGate, readScript } from './seven.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -121,6 +122,7 @@ async function runGh(args, scenario = {}) {
   // createRequire shim resolves node: builtins but not relative VFS paths).
   const relativeModules = {
     './pr-watch-filter.js': () => _prWatchFilterMod.default || _prWatchFilterMod,
+    './pr-watch-ntfy.js': () => _prWatchNtfyMod.default || _prWatchNtfyMod,
     './assign-field.js': () => _assignFieldMod.default || _assignFieldMod,
     './pr-edit.js': () => _prEditMod.default || _prEditMod,
   };

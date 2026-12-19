@@ -41,21 +41,11 @@ function composePrWatchFilter(defaultFilter, userFilter) {
   return `(e) => (${defaultFilter})(e) && (${userFilter})(e)`;
 }
 
-function findWatchWebhook(stdout, name) {
-  const line = String(stdout)
-    .split('\n')
-    .find((candidate) => {
-      const fields = candidate.trim().split(/\s+/);
-      return fields.length > 1 && fields[1] === name;
-    });
-  if (!line) return null;
-  // `webhook list` renders the delivery target as a trailing `-> <unit>`
-  // column, after the url and before the optional `[filtered]` marker. It is
-  // the only way to tell which unit an existing watch delivers to, so surface
-  // it; `target` is null when the column is absent or unparseable.
-  const targetMatch = line.match(/\s->\s+(\S+)/);
-  const target = targetMatch && !targetMatch[1].startsWith('[') ? targetMatch[1] : null;
-  return { id: line.trim().split(/\s+/)[0], filtered: line.includes('[filtered]'), target };
+function compileFilter(source) {
+  const predicate = Function(`return (${source});`)();
+  if (typeof predicate !== 'function')
+    throw new TypeError('a filter must be a JavaScript function');
+  return predicate;
 }
 
-module.exports = { buildPrWatchFilter, composePrWatchFilter, findWatchWebhook };
+module.exports = { buildPrWatchFilter, compileFilter, composePrWatchFilter };

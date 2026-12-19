@@ -7,7 +7,11 @@ const cli = require('sliccy:cli');
 const fmt = require('sliccy:fmt');
 const color = require('sliccy:color');
 const http = require('sliccy:http');
-const { buildPrWatchFilter, composePrWatchFilter, findWatchWebhook } = require('./pr-watch-filter.js');
+const { buildPrWatchFilter, compileFilter, composePrWatchFilter } = require('./pr-watch-filter.js');
+const {
+  FROM_CONFIG, GATEWAY, Refusal, WATCH_COMMAND, WATCH_NAME,
+  watchEnvelope, watchName, watchTopics, withNtfyJob, withWatchTopic,
+} = require('./pr-watch-ntfy.js');
 const { assignField } = require('./assign-field.js');
 const { applyPrEdit, buildPrEditPlan } = require('./pr-edit.js');
 
@@ -352,6 +356,7 @@ const FLAG_SPECS = {
     scoop: { type: 'string' },
   },
   'pr unwatch': { ...REPO_FLAG },
+  'pr watch-event': {},
   'pr close': {
     ...REPO_FLAG,
     'delete-branch': { type: 'bool', short: 'd' },
@@ -1098,6 +1103,7 @@ const PR_CHECKS_FIELDS = [
 
 async function prChecks(args) {
   const { flags, positional } = parseArgs('pr checks', args, FLAG_SPECS['pr checks']);
+  if (flags.scoop !== undefined) cli.die('pr checks: ' + SCOOP_GONE, { prefix: 'gh' });
   const { values, repoArg } = distribute('pr checks', positional, ['number'], flags);
   if (!values.number) cli.die('pr checks: PR number required');
   const num = validateNum(values.number, 'PR number');
@@ -1142,20 +1148,9 @@ async function prChecks(args) {
     else console.log('\n' + color.green('All checks passing'));
   }
 
-  // Polling is the wrong shape for a SLICC agent, so `--watch` installs the
-  // event-driven webhook watch instead (same plumbing as `gh pr watch`): the
-  // scoop gets check_run/check_suite licks as they happen. Mutates the repo
-  // (installs a webhook) — call `gh pr unwatch <num>` when done.
-  // Entering watch mode is a success in itself, so it exits 0 (upstream does
-  // the same: the status code reflects the final state it watched, and here the
-  // final state arrives later as webhook licks).
   if (flags.watch) {
-    console.log(color.gray('\n--watch: installing the event-driven watch (SLICC equivalent of upstream polling)…'));
-    await prWatch([
-      String(num), repo,
-      ...(flags.filter ? ['--filter', flags.filter] : []),
-      ...(flags.scoop ? ['--scoop', flags.scoop] : []),
-    ]);
+    console.log(color.gray('\n--watch: installing the event-driven watch (ntfy push instead of upstream polling)…'));
+    await prWatch([String(num), repo, ...(flags.filter ? ['--filter', flags.filter] : [])]);
     return;
   }
 
@@ -1599,7 +1594,7 @@ async function prCreate(args) {
     console.log(sym('success') + ' Created PR ' + color.cyan('#' + res.number) + ': ' + res.title);
     console.log(color.gray('Branch:') + '  ' + res.head.ref + ' → ' + res.base.ref);
     console.log(color.gray('URL:') + '     ' + res.html_url);
-    console.log(color.gray('TIP:') + '    run `gh pr watch ' + res.number + '` to get live updates in this scoop as the PR changes.');
+    console.log(color.gray('TIP:') + '    run `gh pr watch ' + res.number + '` to get the PR\'s events as licks in the cone.');
   } catch (e) { fail('pr create', e); }
 
   // Labels/assignees go through the issues endpoint (a PR is an issue);
@@ -1765,13 +1760,6 @@ async function prCheckout(args) {
 }
 
 // ─── pr watch / unwatch ──────────────────────────────────────────────────────
-// Wires up a live GitHub repo webhook (POST /repos/<owner>/<repo>/hooks) that
-// fires PR lifecycle events straight to the calling scoop as licks, via a
-// SLICC `webhook create` endpoint. This automates the recipe documented in
-// references/webhook-pr-monitoring.md — see that file for the manual
-// equivalent, the self-echo-detection pattern a scoop needs when watching
-// its own PR, and the (designed-but-not-yet-observed-live) stop condition
-// this command's `unwatch` half is meant to satisfy.
 
 const WATCH_EVENTS = [
   'pull_request',
@@ -1783,158 +1771,309 @@ const WATCH_EVENTS = [
   'status',
 ];
 
-function watchHookName(repo, num) {
-  return 'pr-' + repo.replace('/', '-') + '-' + num + '-watch';
+const SCOOP_GONE = '--scoop is gone: a watch delivers webhook licks, and on SLICC 7 webhooks always go to the cone. '
+  + 'Drop --scoop and retry; the cone can hand the PR to a scoop.';
+const ATTACHMENT_LIMIT = 8 * 1024 * 1024;
+
+function homeDir() {
+  return process.env.HOME || require('os').homedir();
 }
 
-// Parses the structured stdout of `webhook create` ("Created webhook ...",
-// "ID:  <id>", "URL: <url>", "Scoop: <name>") into { id, url }. Not JSON —
-// this is the actual shell command's plain-text output format.
-function parseWebhookCreateOutput(stdout) {
-  const idMatch = stdout.match(/^ID:\s*(\S+)/m);
-  const urlMatch = stdout.match(/^URL:\s*(\S+)/m);
-  return {
-    id: idMatch ? idMatch[1] : null,
-    url: urlMatch ? urlMatch[1] : null,
-  };
+function stateHome() {
+  return process.env.XDG_STATE_HOME || homeDir() + '/.local/state';
 }
 
-async function findExistingWatchWebhook(name) {
-  let listResult;
-  try { listResult = await exec('webhook list'); }
-  catch (e) { cli.die('pr watch: could not query existing webhooks: ' + e.message); }
-  if (listResult.exitCode !== 0) return null;
-  return findWatchWebhook(listResult.stdout, name);
+function ghStateDir() {
+  return stateHome() + '/gh';
+}
+
+function watchStatePath(name) {
+  return ghStateDir() + '/watch/' + name + '.json';
+}
+
+function ntfyConfigPath() {
+  return (process.env.XDG_CONFIG_HOME || homeDir() + '/.config') + '/ntfy/client.yml';
+}
+
+function webhookPath(name) {
+  return homeDir() + '/.slicc/webhooks/' + name + '.json';
+}
+
+function shown(p) {
+  const home = homeDir();
+  return p.startsWith(home + '/') ? '~' + p.slice(home.length) : p;
+}
+
+async function privateDir(dir) {
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+}
+
+async function writePrivate(file, text) {
+  const tmp = file + '.' + require('crypto').randomUUID() + '.tmp';
+  await fs.promises.writeFile(tmp, text, { mode: 0o600 });
+  await fs.promises.rename(tmp, file);
+}
+
+async function readText(file) {
+  try { return await fs.promises.readFile(file, 'utf8'); }
+  catch (e) { if (e && e.code === 'ENOENT') return null; throw e; }
+}
+
+async function readWatchState(name) {
+  if (!WATCH_NAME.test(name)) return null;
+  const text = await readText(watchStatePath(name));
+  if (text === null) return null;
+  let state;
+  try { state = JSON.parse(text); } catch { return null; }
+  if (!state || typeof state.repo !== 'string' || !Number.isSafeInteger(state.number)) return null;
+  return { ...state, head: state.head || {} };
+}
+
+async function writeWatchState(state) {
+  await privateDir(ghStateDir());
+  await privateDir(ghStateDir() + '/watch');
+  await writePrivate(watchStatePath(state.name), JSON.stringify(state, null, 2) + '\n');
+}
+
+function sameWatch(state, repo, num) {
+  return state.repo.toLowerCase() === repo.toLowerCase() && state.number === num;
+}
+
+function runError(r) {
+  return String(r.stderr || r.stdout || 'exit ' + r.exitCode).trim();
+}
+
+async function ntfyRun(args, stdin) {
+  let r;
+  if (stdin === undefined) r = await exec.spawn(['slicc', 'ntfy', ...args]);
+  else {
+    const child = exec.start(['slicc', 'ntfy', ...args]);
+    child.stdin.write(stdin);
+    child.stdin.end();
+    r = await child.done;
+  }
+  if (r.exitCode === 127) {
+    throw new Error("there is no slicc command here: watches need SLICC 7's slicc, which makes ntfy gateway hooks");
+  }
+  if (r.exitCode !== 0) throw new Error('slicc ntfy ' + args.slice(0, 2).join(' ') + ': ' + runError(r));
+  return r;
+}
+
+async function ntfyHooks() {
+  const r = await ntfyRun(['hook', 'list', '--json']);
+  let listed = null;
+  try { listed = JSON.parse(r.stdout); } catch {}
+  if (!listed || !Array.isArray(listed.hooks)) throw new Error("slicc ntfy hook list --json didn't print a hook list");
+  return listed.hooks.filter((h) => h && typeof h.name === 'string' && typeof h.url === 'string');
+}
+
+async function ntfyHookAdd(name, secret) {
+  const r = await ntfyRun(['hook', 'add', name, '--secret-file', '-'], secret);
+  const url = String(r.stdout).trim();
+  if (!url.startsWith(GATEWAY + '/hook/')) throw new Error("slicc ntfy hook add didn't print a gateway hook URL");
+  return url;
+}
+
+async function haveNtfy() {
+  const r = await exec.spawn(['sh', '-c', 'command -v ntfy']);
+  return r.exitCode === 0;
+}
+
+async function readCrontab() {
+  const r = await exec.spawn(['crontab', '-l']);
+  if (r.exitCode === 0) return String(r.stdout || '');
+  if (/no crontab/i.test(String(r.stderr || ''))) return '';
+  throw new Error('crontab -l: ' + runError(r));
+}
+
+async function installCrontab(lines) {
+  const child = exec.start(['crontab', '-']);
+  child.stdin.write(lines.length ? lines.join('\n') + '\n' : '');
+  child.stdin.end();
+  const r = await child.done;
+  if (r.exitCode !== 0) throw new Error('crontab -: ' + runError(r));
+}
+
+async function ensureNtfyJob() {
+  try {
+    const next = withNtfyJob(await readCrontab());
+    if (!next) return { ok: true, added: false };
+    await installCrontab(next);
+    return { ok: true, added: true };
+  } catch (e) {
+    return { ok: false, why: e.message };
+  }
+}
+
+async function fromConfigPids() {
+  const r = await exec.spawn(['sh', '-c', 'pgrep -u "$(id -u)" -f "$1"', 'sh', FROM_CONFIG]);
+  if (r.exitCode === 1) return [];
+  if (r.exitCode !== 0) throw new Error('pgrep: ' + runError(r));
+  return String(r.stdout).split(/\s+/).filter((pid) => /^\d+$/.test(pid));
+}
+
+async function startFromConfig() {
+  await privateDir(ghStateDir());
+  const log = ghStateDir() + '/ntfy.log';
+  const r = await exec.spawn([
+    'sh', '-c', 'ntfy sub --from-config </dev/null >>"$1" 2>&1 & echo $!', 'sh', log,
+  ]);
+  const pid = String(r.stdout).trim();
+  if (r.exitCode !== 0 || !/^\d+$/.test(pid)) throw new Error('could not start ntfy sub --from-config: ' + runError(r));
+  return { pid, log };
+}
+
+async function syncSubscriber(changed, entries) {
+  try {
+    const old = await fromConfigPids();
+    if (!changed && old.length) return { ok: true, state: 'running', pid: old.join(', ') };
+    const started = entries > 0 ? await startFromConfig() : null;
+    if (old.length) await exec.spawn(['sh', '-c', 'kill "$@"', 'sh', ...old]);
+    if (!started) return { ok: true, state: old.length ? 'stopped' : 'none' };
+    return { ok: true, state: old.length ? 'restarted' : 'started', pid: started.pid, log: started.log };
+  } catch (e) {
+    return { ok: false, why: e.message };
+  }
+}
+
+function subscriberLine(sub) {
+  if (!sub.ok) return color.yellow('not managed: ' + sub.why + '; run `ntfy sub --from-config &` yourself');
+  if (sub.state === 'running') return 'ntfy sub --from-config, running (pid ' + sub.pid + ')';
+  if (sub.state === 'none' || sub.state === 'stopped') return 'ntfy sub --from-config, ' + (sub.state === 'none' ? 'not running' : 'stopped') + ' (no subscribe: entries left)';
+  return 'ntfy sub --from-config, ' + sub.state + ' (pid ' + sub.pid + ', log ' + shown(sub.log) + ')';
+}
+
+async function editWatchTopic(name, wanted, cmdLabel) {
+  const file = ntfyConfigPath();
+  const text = (await readText(file)) || '';
+  let next;
+  try { next = withWatchTopic(text, name, wanted); }
+  catch (e) {
+    if (!(e instanceof Refusal)) throw e;
+    cli.die(
+      cmdLabel + ": won't edit " + shown(file) + ': ' + e.message + '. '
+      + (wanted ? 'Add `' + name + '` to the topic: list of its `command: ' + WATCH_COMMAND + '` entry under subscribe:'
+        : 'Take `' + name + '` out of the topic: list of its `command: ' + WATCH_COMMAND + '` entry')
+      + ' yourself, then run `gh ' + cmdLabel + '` again.',
+      { prefix: 'gh' }
+    );
+  }
+  if (next !== text) {
+    await privateDir(file.slice(0, file.lastIndexOf('/')));
+    await writePrivate(file, next);
+  }
+  return { changed: next !== text, entries: watchTopics(next).entries };
+}
+
+function watchMessage(repo, num) {
+  return 'GitHub event for PR #' + num + ' in ' + repo + ' (gh pr watch). Re-check the PR live before acting; '
+    + '`gh pr unwatch ' + num + ' ' + repo + '` stops the watch.';
 }
 
 async function prWatch(args) {
-  const usage = 'usage: gh pr watch <num> [--filter <js>] [--scoop <name>] [-R owner/repo] [repo]';
+  const usage = 'usage: gh pr watch <num> [--filter <js>] [-R owner/repo] [repo]';
   const { flags, positional } = parseArgs('pr watch', args, FLAG_SPECS['pr watch']);
+  if (flags.scoop !== undefined) cli.die('pr watch: ' + SCOOP_GONE, { prefix: 'gh' });
   const { values, repoArg } = distribute('pr watch', positional, ['number'], flags);
   if (!values.number) cli.die('pr watch: PR number required\n' + usage);
   const num = validateNum(values.number, 'PR number');
   const userFilter = flags.filter || null;
-  // Which unit receives the licks: an explicit --scoop wins, else the unit
-  // SLICC identifies us as. SLICC_LICK_TARGET is deliberately unset for the
-  // default root cone, so null is a legitimate outcome and not an error —
-  // `webhook create` with no --scoop routes deliveries back to the calling
-  // unit ("Omit for your own cone"), so let core decide in that case.
-  const scoopName = flags.scoop || process.env.SLICC_LICK_TARGET || null;
+  if (userFilter) {
+    try { compileFilter(userFilter); }
+    catch (e) { cli.die('pr watch: --filter must be a JavaScript function such as `e => e.body.action !== "synchronize"`: ' + e.message, { prefix: 'gh' }); }
+  }
   const repo = await repoFrom('pr watch', flags, repoArg);
+  const name = watchName(repo, num);
 
-  const hookName = watchHookName(repo, num);
-
-  const existing = await findExistingWatchWebhook(hookName);
-  if (existing && existing.filtered) {
-    // A filtered watch already exists, but it delivers to whichever unit
-    // created it — not necessarily this caller. Reporting "nothing to do"
-    // without checking that would hand back a success while the licks go
-    // somewhere else, so only short-circuit on a target we can prove matches.
-    // Anything else falls through to the create → repoint → delete path below,
-    // which retargets the watch without ever letting delivery go dark.
-    if (scoopName && existing.target === scoopName) {
-      console.log(sym('success') + ' Already watching PR ' + color.cyan('#' + num) + ' in ' + repo + ' (webhook ' + color.gray(existing.id) + '). Nothing to do.');
-      return;
-    }
-    if (!scoopName) {
-      // Default root cone: SLICC_LICK_TARGET is unset for it by design and no
-      // shell command reports a unit its own name, so there is nothing to
-      // compare `existing.target` against. Retargeting on that basis would
-      // churn the webhook id on every re-run of an already-correct watch, and
-      // claiming success would be the very bug above — so report what is
-      // actually known and name the remedy.
-      console.log(sym('pending') + ' PR ' + color.cyan('#' + num) + ' in ' + repo
-        + ' is already being watched (webhook ' + color.gray(existing.id) + ')'
-        + (existing.target ? ' → ' + existing.target : ''));
-      cli.warn(
-        'pr watch: those licks are delivered to ' + (existing.target || 'the unit that created the watch')
-        + ', which cannot be confirmed to be you: SLICC_LICK_TARGET is unset for the default root cone '
-        + 'and nothing reports a cone its own name, so no target was resolved to compare against. '
-        + 'Left untouched. If you are not ' + (existing.target || 'that unit') + ', take it over with '
-        + '`gh pr unwatch ' + num + ' ' + repo + '` then `gh pr watch ' + num + ' ' + repo + '`, '
-        + 'or say who should receive them with `gh pr watch ' + num + ' ' + repo + ' --scoop <unit>`.'
-      );
-      return;
-    }
-    // Target is known and differs (or its column was unreadable) — retarget.
+  const previous = await readWatchState(name);
+  if (previous && !sameWatch(previous, repo, num)) {
+    cli.die('pr watch: the name ' + name + ' already belongs to the watch on ' + previous.repo + '#' + previous.number
+      + '; stop it with `gh pr unwatch ' + previous.number + ' ' + previous.repo + '` first.', { prefix: 'gh' });
   }
 
-  // GitHub webhooks are repository-wide, so filter on the SLICC side before
-  // unrelated events can consume the receiving scoop's context. Repository
-  // identity plus head ref follows later commits without colliding across forks;
-  // the current SHA covers CI payloads that omit repository metadata.
   let pr;
   try { pr = await api.get(`/repos/${repo}/pulls/${num}`); }
   catch (e) { fail('pr watch', e); }
-  const head = pr && pr.head;
-  const defaultFilter = buildPrWatchFilter(
-    num,
-    head && head.ref,
-    head && head.repo && head.repo.id,
-    head && head.sha
-  );
-  const filter = composePrWatchFilter(defaultFilter, userFilter);
+  const head = (pr && pr.head) || {};
 
-  // 1. Create the SLICC-side webhook endpoint. Omit --scoop entirely when no
-  // target was resolved, so core routes the licks back to the calling unit.
-  const createCmd = 'webhook create ' +
-    (scoopName ? `--scoop ${escapeShellArg(scoopName)} ` : '') +
-    `--name ${escapeShellArg(hookName)} --filter ${escapeShellArg(filter)}`;
-  let createResult;
-  try { createResult = await exec(createCmd); }
-  catch (e) { cli.die('pr watch: failed to create SLICC webhook: ' + e.message); }
-  if (createResult.exitCode !== 0) {
-    cli.die('pr watch: `webhook create` failed: ' + (createResult.stderr || createResult.stdout).trim());
+  if (!(await haveNtfy())) {
+    cli.die("pr watch: ntfy isn't installed. A watch's events arrive through `ntfy sub`; install SLICC's ntfy package (@ai-ecoverse/wasi-ntfy), then retry.", { prefix: 'gh' });
   }
-  const { id: webhookId, url: webhookUrl } = parseWebhookCreateOutput(createResult.stdout);
-  if (!webhookId || !webhookUrl) {
-    cli.die('pr watch: could not parse `webhook create` output — got:\n' + createResult.stdout);
-  }
-
-  // 2. Register that URL as a real GitHub repo webhook. Reused for two kinds of
-  // migration — a legacy watch that has no SLICC filter, and a watch pointing
-  // at the wrong unit — since `webhook` has no update/retarget verb, so both
-  // mean a new endpoint and a new url. Repoint the existing GitHub hook before
-  // deleting the old endpoint so delivery never goes dark in between.
-  let hook;
+  let gateway;
+  let ghHooks;
   try {
-    let existingHook = null;
-    if (existing) {
-      const hooks = await api.get(`/repos/${repo}/hooks`);
-      existingHook = hooks.find(h => h.config && h.config.url && h.config.url.includes('/' + existing.id));
-    }
-    const hookConfig = {
-      active: true,
-      events: WATCH_EVENTS,
-      config: { url: webhookUrl, content_type: 'json' },
-    };
-    hook = existingHook
-      ? await api.patch(`/repos/${repo}/hooks/${existingHook.id}`, { body: hookConfig })
-      : await api.post(`/repos/${repo}/hooks`, { body: { name: 'web', ...hookConfig } });
-  } catch (e) {
-    // Best-effort cleanup of the SLICC-side webhook if the GitHub-side
-    // registration failed, so we don't leave an orphaned watcher behind.
-    try { await exec(`webhook delete ${escapeShellArg(webhookId)}`); } catch {}
-    fail('pr watch', e);
-  }
+    await ntfyRun(['setup']);
+    gateway = (await ntfyHooks()).find((h) => h.name === name) || null;
+  } catch (e) { cli.die('pr watch: ' + e.message, { prefix: 'gh' }); }
+  try { ghHooks = await api.get(`/repos/${repo}/hooks`, { params: { per_page: 100 } }); }
+  catch (e) { fail('pr watch', e); }
+  const hookUrl = (h) => h && h.config && h.config.url;
+  let ghHook = (gateway && ghHooks.find((h) => hookUrl(h) === gateway.url))
+    || (previous && ghHooks.find((h) => h.id === previous.githubHookId || (previous.url && hookUrl(h) === previous.url)))
+    || null;
 
-  if (existing) {
+  let url;
+  let fresh = false;
+  if (gateway && gateway.signed && ghHook && hookUrl(ghHook) === gateway.url) {
+    url = gateway.url;
+    if (!ghHook.active || [...(ghHook.events || [])].sort().join() !== [...WATCH_EVENTS].sort().join()) {
+      try { ghHook = await api.patch(`/repos/${repo}/hooks/${ghHook.id}`, { body: { active: true, events: WATCH_EVENTS } }); }
+      catch (e) { fail('pr watch', e); }
+    }
+  } else {
+    const secret = require('crypto').randomBytes(32).toString('hex');
     try {
-      const deleted = await exec(`webhook delete ${escapeShellArg(existing.id)}`);
-      if (deleted.exitCode !== 0) cli.warn('pr watch: migrated delivery but could not delete the superseded SLICC webhook ' + existing.id);
-    } catch {
-      cli.warn('pr watch: migrated delivery but could not delete the superseded SLICC webhook ' + existing.id);
+      if (gateway) await ntfyRun(['hook', 'rm', name]);
+      url = await ntfyHookAdd(name, secret);
+    } catch (e) { cli.die('pr watch: ' + e.message, { prefix: 'gh' }); }
+    const config = { url, content_type: 'json', secret, insecure_ssl: '0' };
+    try {
+      ghHook = ghHook
+        ? await api.patch(`/repos/${repo}/hooks/${ghHook.id}`, { body: { active: true, events: WATCH_EVENTS, config } })
+        : await api.post(`/repos/${repo}/hooks`, { body: { name: 'web', active: true, events: WATCH_EVENTS, config } });
+    } catch (e) {
+      try { await ntfyRun(['hook', 'rm', name]); } catch {}
+      fail('pr watch', e);
     }
+    fresh = true;
   }
 
-  // `existing.filtered` here means the filter was already current, so the only
-  // reason we rebuilt the watch was to move it to a different unit.
-  const verb = !existing ? ' Watching PR ' : existing.filtered ? ' Retargeted watch for PR ' : ' Upgraded watch for PR ';
-  console.log(sym('success') + verb + color.cyan('#' + num) + ' in ' + repo);
-  console.log(color.gray('SLICC webhook:  ') + webhookId + ' (' + hookName + ') → '
-    + (scoopName || 'this unit (routed by SLICC core)'));
-  console.log(color.gray('GitHub hook:    ') + hook.id);
+  await writeWatchState({
+    name,
+    repo,
+    number: num,
+    head: {
+      ref: head.ref || null,
+      repoId: (head.repo && head.repo.id) || null,
+      sha: head.sha || null,
+    },
+    filter: userFilter,
+    url,
+    githubHookId: ghHook.id,
+    watchedAt: new Date().toISOString(),
+  });
+
+  const hookFile = webhookPath(name);
+  if (!fs.existsSync(hookFile)) {
+    await fs.promises.mkdir(hookFile.slice(0, hookFile.lastIndexOf('/')), { recursive: true });
+    await fs.promises.writeFile(hookFile, JSON.stringify({ target: 'cone', message: watchMessage(repo, num) }, null, 2) + '\n');
+  }
+
+  const topic = await editWatchTopic(name, true, 'pr watch ' + num + ' ' + repo);
+  const cron = await ensureNtfyJob();
+  const sub = await syncSubscriber(topic.changed, topic.entries);
+
+  console.log(sym('success') + (fresh || topic.changed ? ' Watching PR ' : ' Already watching PR ') + color.cyan('#' + num) + ' in ' + repo);
+  console.log(color.gray('Hook:           ') + name + ' on ' + GATEWAY + (fresh ? ' (new, signed)' : ' (signed)'));
+  console.log(color.gray('GitHub hook:    ') + ghHook.id);
   console.log(color.gray('Events:         ') + WATCH_EVENTS.join(', '));
+  console.log(color.gray('Filter:         ') + (userFilter ? 'this PR, and --filter' : 'this PR'));
+  console.log(color.gray('Licks:          ') + 'cone, through ' + shown(hookFile));
+  console.log(color.gray('Subscriber:     ') + subscriberLine(sub));
+  console.log(color.gray('After reload:   ') + (cron.ok
+    ? '@reboot ntfy sub --from-config in your crontab' + (cron.added ? ' (added)' : '')
+    : color.yellow('could not add `@reboot ntfy sub --from-config` to your crontab: ' + cron.why)));
   console.log(color.gray('Stop watching:  ') + 'gh pr unwatch ' + num + ' ' + repo);
 }
 
@@ -1945,37 +2084,101 @@ async function prUnwatch(args) {
   if (!values.number) cli.die('pr unwatch: PR number required\n' + usage);
   const num = validateNum(values.number, 'PR number');
   const repo = await repoFrom('pr unwatch', flags, repoArg);
-  const hookName = watchHookName(repo, num);
+  const name = watchName(repo, num);
 
-  const existing = await findExistingWatchWebhook(hookName);
-  if (!existing) {
-    console.log(color.gray('Not watching PR ' + '#' + num + ' in ' + repo + ' — nothing to tear down.'));
+  const state = await readWatchState(name);
+  if (state && !sameWatch(state, repo, num)) {
+    cli.die('pr unwatch: the name ' + name + ' belongs to the watch on ' + state.repo + '#' + state.number
+      + ', not ' + repo + '#' + num + '; nothing was removed.', { prefix: 'gh' });
+  }
+  const problems = [];
+  let gateway = null;
+  try { gateway = (await ntfyHooks()).find((h) => h.name === name) || null; }
+  catch (e) { problems.push(e.message); }
+  let ghHook = null;
+  try {
+    const urls = [gateway && gateway.url, state && state.url].filter(Boolean);
+    const hooks = await api.get(`/repos/${repo}/hooks`, { params: { per_page: 100 } });
+    ghHook = hooks.find((h) => (state && h.id === state.githubHookId) || (h.config && urls.includes(h.config.url))) || null;
+  } catch (e) { problems.push('could not list the GitHub hooks: ' + (e.body?.message || e.message)); }
+  const hookFile = webhookPath(name);
+  const hadFile = fs.existsSync(hookFile);
+  let listed = false;
+  try { listed = watchTopics((await readText(ntfyConfigPath())) || '').topics.includes(name); }
+  catch (e) { if (!(e instanceof Refusal)) throw e; problems.push("can't read " + shown(ntfyConfigPath()) + ': ' + e.message); }
+
+  if (!state && !gateway && !ghHook && !hadFile && !listed) {
+    if (problems.length) cli.die('pr unwatch: ' + problems.join('; '), { prefix: 'gh' });
+    console.log(color.gray('Not watching PR #' + num + ' in ' + repo + ' — nothing to tear down.'));
     return;
   }
-  const webhookId = existing.id;
 
-  // Find the GitHub-side hook whose config.url matches this SLICC webhook,
-  // so we can remove it too and avoid leaving a dangling registration on
-  // the real repo (see automation/SKILL.md's "Don't leave watchers/webhooks
-  // orphaned" rule).
-  let ghHookId = null;
-  try {
-    const hooks = await api.get(`/repos/${repo}/hooks`);
-    const match = hooks.find(h => h.config && h.config.url && h.config.url.includes('/' + webhookId));
-    if (match) ghHookId = match.id;
-  } catch {}
-
-  if (ghHookId) {
-    try { await api.delete(`/repos/${repo}/hooks/${ghHookId}`); }
-    catch (e) { cli.warn('pr unwatch: could not remove GitHub-side hook ' + ghHookId + ': ' + (e.body?.message || e.message)); }
+  let ghRemoved = false;
+  if (ghHook) {
+    try { await api.delete(`/repos/${repo}/hooks/${ghHook.id}`); ghRemoved = true; }
+    catch (e) { problems.push('could not remove GitHub hook ' + ghHook.id + ': ' + (e.body?.message || e.message)); }
   }
+  let gatewayRemoved = false;
+  if (gateway) {
+    try { await ntfyRun(['hook', 'rm', name]); gatewayRemoved = true; }
+    catch (e) { problems.push(e.message); }
+  }
+  if (hadFile) await fs.promises.rm(hookFile, { force: true });
+  let sub = null;
+  if (listed) {
+    const topic = await editWatchTopic(name, false, 'pr unwatch ' + num + ' ' + repo);
+    sub = await syncSubscriber(topic.changed, topic.entries);
+  }
+  if (!problems.length && state) await fs.promises.rm(watchStatePath(name), { force: true });
 
-  try { await exec(`webhook delete ${escapeShellArg(webhookId)}`); }
-  catch (e) { cli.die('pr unwatch: failed to delete SLICC webhook ' + webhookId + ': ' + e.message); }
+  console.log(sym(problems.length ? 'pending' : 'success') + ' Stopped watching PR ' + color.cyan('#' + num) + ' in ' + repo);
+  console.log(color.gray('GitHub hook:    ') + (ghRemoved ? 'removed ' + ghHook.id : ghHook ? color.yellow('kept ' + ghHook.id) : color.gray('(none found)')));
+  console.log(color.gray('Hook:           ') + (gatewayRemoved ? 'removed ' + name : gateway ? color.yellow('kept ' + name) : color.gray('(none found)')));
+  console.log(color.gray('Webhook file:   ') + (hadFile ? 'removed ' + shown(hookFile) : color.gray('(none found)')));
+  if (sub) console.log(color.gray('Subscriber:     ') + subscriberLine(sub));
+  if (problems.length) {
+    cli.die('pr unwatch: ' + problems.join('; ') + '. Run `gh pr unwatch ' + num + ' ' + repo + '` again once that is fixed.', { prefix: 'gh' });
+  }
+}
 
-  console.log(sym('success') + ' Stopped watching PR ' + color.cyan('#' + num) + ' in ' + repo);
-  console.log(color.gray('Removed SLICC webhook:  ') + webhookId);
-  console.log(color.gray('Removed GitHub hook:    ') + (ghHookId || color.gray('(none found)')));
+async function fetchAttachment(url) {
+  const res = await fetch(url, { redirect: 'error', credentials: 'omit' });
+  if (!res.ok) throw new Error('the gateway answered ' + res.status);
+  const declared = Number(res.headers.get('content-length'));
+  if (declared > ATTACHMENT_LIMIT) throw new Error('it is over ' + ATTACHMENT_LIMIT + ' bytes');
+  const text = await res.text();
+  if (text.length > ATTACHMENT_LIMIT) throw new Error('it is over ' + ATTACHMENT_LIMIT + ' bytes');
+  return text;
+}
+
+async function prWatchEvent() {
+  const raw = process.env.NTFY_RAW;
+  if (typeof raw !== 'string' || !raw) {
+    cli.die('pr watch-event: `ntfy sub` runs this for `gh pr watch`; it reads the message from $NTFY_RAW', { prefix: 'gh' });
+  }
+  const note = (why) => console.error('gh pr watch-event: dropped a message that ' + why);
+  const envelope = watchEnvelope(raw);
+  if (envelope.why) return note(envelope.why);
+  const state = await readWatchState(envelope.topic);
+  if (!state) return note('is for ' + envelope.topic + ', which gh pr watch is not watching');
+  let text = envelope.text;
+  if (envelope.attachment) {
+    try { text = await fetchAttachment(envelope.attachment); }
+    catch (e) { return note('has a body gh could not fetch from the gateway (' + e.message + ')'); }
+  }
+  let body;
+  try { body = JSON.parse(text); }
+  catch { return note("has a body that isn't JSON"); }
+  const scope = buildPrWatchFilter(state.number, state.head.ref, state.head.repoId, state.head.sha);
+  let pass;
+  try { pass = compileFilter(composePrWatchFilter(scope, state.filter))({ body, headers: envelope.headers }); }
+  catch (e) { return note('made the watch filter throw: ' + e.message); }
+  if (!pass) return;
+  const child = exec.start(['agent', 'send', 'cone', '--lick=webhook', '--source', envelope.topic, '-']);
+  child.stdin.write(raw);
+  child.stdin.end();
+  const r = await child.done;
+  if (r.exitCode !== 0) cli.die('pr watch-event: agent send: ' + runError(r), { prefix: 'gh', exitCode: r.exitCode });
 }
 
 // ─── pr close ────────────────────────────────────────────────────────────────
@@ -4384,11 +4587,9 @@ const HELP = {
         usage: ['gh pr checks <num> [--json] [--watch]', 'gh pr checks <num> [repo]'],
         desc: 'Per-check status/conclusion for the PR head commit',
         flags: [REPO_HELP, JSON_HELP, JQ_HELP,
-          '--watch                   install the event-driven watch (SLICC equivalent of upstream polling;',
+          '--watch                   install the event-driven watch (ntfy push instead of upstream polling;',
           '                          mutates the repo — see `gh pr watch`)',
-          '--filter <js>             passed through to the watch; drops events before they reach the scoop',
-          '--scoop <name>            unit that should receive the watch licks',
-          '                          (default: the calling cone or scoop)'],
+          '--filter <js>             passed through to the watch; drops events before they reach the cone'],
         notes: ['JSON fields: ' + PR_CHECKS_FIELDS.join(', ')],
       },
       create: {
@@ -4502,22 +4703,37 @@ const HELP = {
         flags: [REPO_HELP],
       },
       watch: {
-        usage: ['gh pr watch <num> [--filter <js>] [--scoop <name>] [-R owner/repo]', 'gh pr watch <num> [repo]'],
-        desc: 'Watch a PR event-driven: PR/review/CI events arrive as licks',
+        usage: ['gh pr watch <num> [--filter <js>] [-R owner/repo]', 'gh pr watch <num> [repo]'],
+        desc: 'Watch a PR event-driven: PR/review/CI events arrive in the cone as webhook licks',
         flags: [REPO_HELP,
-          '--filter <js>             additional predicate ANDed with the automatic PR-scoped filter',
-          '--scoop <name>            receiving unit (default: the calling cone or scoop)'],
+          '--filter <js>             predicate on {body, headers}, ANDed with the automatic PR filter'],
         notes: [
-          'Installs a PR-filtered SLICC webhook plus a GitHub repo webhook. Idempotent.',
-          'Mutates the repository. Tear it down with `gh pr unwatch <num>`.',
-          'See references/webhook-pr-monitoring.md for the self-echo-detection pattern',
-          'a scoop needs when watching its own PR.',
+          'SLICC 7 only: runs `slicc ntfy setup`, makes a signed ntfy.sliccy.ai hook named',
+          'pr-<owner>-<repo>-<num>, registers it as a GitHub repo webhook with a fresh secret,',
+          'writes ~/.slicc/webhooks/<name>.json (target cone), adds the topic to the',
+          '`command: gh pr watch-event` entry under subscribe: in ntfy\'s client.yml, adds',
+          '`@reboot ntfy sub --from-config` to the crontab once and restarts that subscriber.',
+          'Idempotent; running it again replaces --filter. Mutates the repository.',
+          'Tear it down with `gh pr unwatch <num>`. --scoop is refused: webhooks go to the cone.',
+          'See references/webhook-pr-monitoring.md for the self-echo-detection pattern.',
         ],
       },
       unwatch: {
         usage: ['gh pr unwatch <num> [-R owner/repo]', 'gh pr unwatch <num> [repo]'],
-        desc: 'Stop watching a PR; removes the GitHub hook and the SLICC webhook',
+        desc: 'Stop watching a PR; removes the GitHub hook, the ntfy hook and its subscription',
         flags: [REPO_HELP],
+        notes: ['Keeps the shared `@reboot ntfy sub --from-config` crontab line.'],
+      },
+      'watch-event': {
+        usage: ['gh pr watch-event'],
+        desc: 'Deliver one ntfy message of a watch as a lick (shim-only; run by ntfy sub)',
+        flags: [],
+        notes: [
+          'Not in the real GitHub CLI. Reads $NTFY_RAW, needs a signed message from the watch\'s',
+          'own hook, applies its PR filter and --filter, then runs',
+          '`agent send cone --lick=webhook --source <name> -` with the message on stdin.',
+          'Needs no GitHub token.',
+        ],
       },
       diff: {
         usage: ['gh pr diff <num> [-R owner/repo]', 'gh pr diff <num> [repo]'],
@@ -4940,7 +5156,7 @@ ${color.bold('COMMANDS')}
   ${color.cyan('pr close')}      <num> [--comment T] [repo]                   Close a PR without merging
   ${color.cyan('pr comment')}    <num> --body T [repo]                        Post a comment
   ${color.cyan('pr checkout')}   <num> [repo]                                 Print checkout commands
-  ${color.cyan('pr watch')}      <num> [--filter <js>] [--scoop <name>]       Watch a PR via webhook
+  ${color.cyan('pr watch')}      <num> [--filter <js>] [repo]                 Watch a PR: events become licks (ntfy)
   ${color.cyan('pr unwatch')}    <num> [repo]                                 Stop watching a PR
   ${color.cyan('pr ready')}      <num> [--undo] [repo]                         Mark draft PR ready / revert
   ${color.cyan('issue list')}    [--state S] [--search Q] [--json] [repo]     List issues
@@ -5065,6 +5281,11 @@ if (!argv.length || argv[0] === 'help' || helpRequested(argv)) {
 
 if (argv[0] === 'version' || argv[0] === '--version') {
   console.log(GH_VERSION);
+  process.exit(0);
+}
+
+if (argv[0] === 'pr' && argv[1] === 'watch-event') {
+  await prWatchEvent();
   process.exit(0);
 }
 
