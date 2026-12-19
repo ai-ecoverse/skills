@@ -2,7 +2,7 @@ import test, { is, throws } from 'tst';
 import * as filterMod from '../scripts/pr-watch-filter.js';
 
 const filters = filterMod.default || filterMod;
-const { buildPrWatchFilter, composePrWatchFilter, findWatchWebhook } = filters;
+const { buildPrWatchFilter, composePrWatchFilter } = filters;
 const HEAD = ['topic', 1234, 'abc123'];
 
 function compile(source) {
@@ -52,20 +52,4 @@ test('composes a user predicate with the mandatory PR scope', () => {
   is(filter({ body: { action: 'opened', pull_request: { number: 267 } } }), true);
   is(filter({ body: { action: 'synchronize', pull_request: { number: 267 } } }), false);
   is(filter({ body: { action: 'opened', pull_request: { number: 266 } } }), false);
-});
-
-test('distinguishes filtered watches from legacy endpoints', () => {
-  const output =
-    'Active webhooks:\n  old-id  pr-owner-repo-267-watch  https://example.test/old-id  -> scoop\n  new-id  pr-owner-repo-268-watch  https://example.test/new-id  -> scoop  [filtered]\n';
-  is(findWatchWebhook(output, 'pr-owner-repo-267-watch'), {
-    id: 'old-id',
-    filtered: false,
-    target: 'scoop',
-  });
-  is(findWatchWebhook(output, 'pr-owner-repo-268-watch'), {
-    id: 'new-id',
-    filtered: true,
-    target: 'scoop',
-  });
-  is(findWatchWebhook(output, 'pr-owner-repo-26-watch'), null);
 });

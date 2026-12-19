@@ -162,15 +162,20 @@ merge. `--sync` forces the old synchronous merge (e.g. GitHub Enterprise Server)
 ### Stay in the loop on a PR without polling
 
 ```bash
-gh pr watch <num>      # PR/review/CI events arrive as licks (idempotent)
-gh pr unwatch <num>    # tear down when the PR reaches a terminal state
+gh pr watch <num>      # the PR's review, comment and CI events become licks in the cone
+gh pr unwatch <num>    # tear it down once the PR is merged or closed
 gh pr ready <num>      # mark a draft PR ready for review; --undo reverts to draft
 ```
 
-`pr watch` installs a webhook, so it mutates the repo. Events are filtered to the target PR
-before they reach the scoop; `--filter <js>` adds a second predicate that must also pass.
-A scoop reacting to those licks must
-re-check live state first — see
+`pr watch` needs SLICC 7 (`slicc` and the `ntfy` package) and a token that may manage the
+repo's webhooks. It makes a signed hook on SLICC's ntfy gateway and registers it as a GitHub
+repo webhook, so it mutates the repo. It writes `~/.slicc/webhooks/<name>.json` (target
+cone), adds the topic to the one `gh pr watch-event` entry under `subscribe:` in ntfy's
+`client.yml`, and keeps `ntfy sub --from-config` running, with an `@reboot` crontab line for
+reloads. Events are filtered to the target PR before they reach the cone; `--filter <js>`
+adds a predicate on `{body, headers}` that must also pass. Running it again changes nothing
+but `--filter`. `--scoop` is refused: webhooks go to the cone. Before reacting to a lick,
+re-check the PR's live state; see
 [`references/webhook-pr-monitoring.md`](references/webhook-pr-monitoring.md) for the
 self-echo-detection pattern and the stop condition.
 

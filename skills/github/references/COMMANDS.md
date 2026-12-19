@@ -91,8 +91,8 @@ gh pr queue main --json                      # merge-queue entries: position, st
 gh pr close 42 --comment "superseded by #43" # --delete-branch
 gh pr comment 42 --body "LGTM"               # or: gh pr comment 42 "LGTM"; --body-file
 gh pr checkout 42                            # prints git fetch/checkout commands, does not execute
-gh pr watch 42                               # PR-scoped; --filter <js> adds a predicate; --scoop <name>
-gh pr unwatch 42
+gh pr watch 42                               # events become cone licks via ntfy; --filter <js> adds a predicate
+gh pr unwatch 42                             # removes the GitHub hook, the ntfy hook and the subscription
 gh pr ready 42                               # mark draft PR ready for review (GraphQL mutation)
 gh pr ready 42 --undo                        # convert back to draft
 ```
@@ -141,11 +141,15 @@ gh pr ready 42 --undo                        # convert back to draft
 - `pr queue [branch]` is **not in the real GitHub CLI**. It reads
   `repository.mergeQueue(branch:)` (default: the repo default branch), lists entries in position
   order, and exits 1 when the branch has no merge queue.
+- `pr watch <n> [--filter <js>]` and `pr unwatch <n>` set up and tear down a push watch through
+  SLICC's ntfy gateway; [`webhook-pr-monitoring.md`](webhook-pr-monitoring.md) has what they
+  change. `pr watch-event` is **not in the real GitHub CLI**: `ntfy sub` runs it for each message
+  of a watch, and it reads the message from `$NTFY_RAW`.
 - `pr checks` reports check-runs **and** commit statuses, bucketed `pass`/`fail`/`pending`/`skipping`.
   Commit statuses are read from the combined-status endpoint, so a context that first reported
   `failure` and later `success` counts once, as its current state.
-  `--watch` prints the table and then installs the event-driven watch (it does not poll, and it
-  mutates the repo exactly as `pr watch` does).
+  `--watch` prints the table and then installs the event-driven `pr watch` (it does not poll, and
+  it mutates the repo exactly as `pr watch` does). `--scoop` is refused: webhooks go to the cone.
 - `pr checks` **exit status** follows upstream, so `gh pr checks 42 && gh pr merge 42` is safe:
 
   | Exit | Meaning |
