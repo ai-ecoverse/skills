@@ -268,9 +268,9 @@ webhook command:
 # Run a command for every finalized phrase, locally (no network):
 teams transcribe follow --command 'agent send meeting-copilot "$TEAMS_AUTHOR: $TEAMS_TEXT"'
 
-# Or POST each phrase to an ntfy.sliccy.ai hook, and subscribe where it's handled:
-teams transcribe start --ntfy=https://ntfy.sliccy.ai/hook/<id>
-ntfy sub https://ntfy.sliccy.ai/<topic> 'agent send cone --lick=webhook --source teams "$NTFY_RAW"'
+# Or POST each phrase to SLICC's ntfy hook "teams", and make each one a lick for the cone:
+teams transcribe start --ntfy
+ntfy sub teams 'agent send cone --lick=webhook --source teams "$NTFY_RAW"'
 
 # The handler flushes + grabs a deduped screen-share frame:
 teams transcribe flush --snapshot            # only saves a shot if screen-sharing AND the frame changed
@@ -285,12 +285,17 @@ teams transcribe stop
 - **`follow --command '<cmd>'`**: runs `sh -c '<cmd>'` once per finalized phrase, in
   order, with `$TEAMS_TEXT`, `$TEAMS_AUTHOR`, `$TEAMS_TS` and `$TEAMS_RAW` (JSON). The
   text is what someone said: use it quoted and never evaluate it.
-- **`--ntfy=<url>`** (on `start`): the in-page collector `POST`s each finalized phrase
-  as JSON to that https URL (fire-and-forget, `no-cors`). Use an `ntfy.sliccy.ai` hook
-  URL (`https://ntfy.sliccy.ai/hook/<id>`, unguessable; create it with a token that has
-  the `hooks` scope), since the gateway's topics need a token to publish. The captions
-  leave the meeting for that URL, so use a hook only you can read. The URL is kept in
-  `~/.local/state/teams/transcribe.json` until `stop`; `--scoop` (SLICC 6) is refused.
+- **`--ntfy`** (on `start`): the in-page collector `POST`s each finalized phrase as
+  JSON to an `ntfy.sliccy.ai` hook (fire-and-forget, `no-cors`). With no value, teams
+  runs `slicc ntfy setup` (idempotent) and reuses the hook `teams` (topic `teams`) or
+  makes it with `slicc ntfy hook add teams --topic teams`. It writes
+  `~/.slicc/webhooks/teams.json` when absent and prints the `ntfy sub teams …` line
+  above. A `teams` hook with a secret is refused, because the gateway turns away
+  unsigned posts: delete it with `slicc ntfy hook rm teams` and run again.
+  `--ntfy=<url>` posts to an https URL of your own instead (no credentials in it). The
+  captions leave the meeting for that URL, so use a hook only you can read. The URL is
+  kept in `~/.local/state/teams/transcribe.json` until `stop`, and the hook stays for
+  the next meeting; `--scoop` (SLICC 6) is refused.
 - **`--snapshot`** (a flag, composes with any subcommand — typically `flush`): if a screen share is active, captures **only the shared-screen preview** — it draws the largest shared `<video>` element to an in-page canvas and exports a PNG — and keeps it only if the shared content changed (a pixel-payload hash), into `--shots-dir` (default `~/.local/state/teams/copilot-shots/`). Scoping to the video means the dedupe ignores unrelated window churn (captions, chat, roster, clock). Falls back to a full-window screenshot if no capturable video is present.
 - **`teams post --live <message>`**: posts into the **currently active meeting's chat**, visible to all participants. Uses **real CDP input** via `playwright-cli` (resolve the compose box + Send button from the accessibility snapshot, click → type → click Send) — Teams' CKEditor ignores in-page DOM edits, so genuine keystrokes are required.
 

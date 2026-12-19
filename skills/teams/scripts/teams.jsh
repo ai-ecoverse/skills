@@ -18,7 +18,7 @@
 //  - Capability bridges are obtained explicitly via require('sliccy:<name>').
 
 const browser = require('sliccy:browser');
-const exec = require('sliccy:exec'); // only for the one-time CDP request-buffer seed (see AUTH note)
+const exec = require('sliccy:exec');
 // Single POSIX-shell-quote a value for safe interpolation into an exec()
 // command line (exec runs through the jsh shell bridge).
 function escapeShellArg(value) {
@@ -1538,6 +1538,55 @@ function ntfyUrl(v) {
   return u.toString();
 }
 
+const NTFY_HOOK = 'teams';
+const NTFY_SUB = `ntfy sub ${NTFY_HOOK} 'agent send cone --lick=webhook --source ${NTFY_HOOK} "$NTFY_RAW"'`;
+
+async function sliccNtfy(args) {
+  const r = await exec.spawn(['slicc', 'ntfy', ...args]);
+  if (r.exitCode === 127) die('A bare --ntfy needs SLICC\'s `slicc ntfy`, which this shell lacks. Pass --ntfy=<https URL> instead.');
+  return { ok: r.exitCode === 0, out: String(r.stdout || ''), why: String(r.stderr || '').trim() || `exit ${r.exitCode}` };
+}
+
+async function ntfyHook() {
+  const r = await sliccNtfy(['hook', 'list', '--json']);
+  if (!r.ok) die(`slicc ntfy hook list failed: ${r.why}`);
+  let list;
+  try { list = JSON.parse(r.out); } catch (e) { die('slicc ntfy hook list --json printed something that isn\'t JSON.'); }
+  const hooks = list && Array.isArray(list.hooks) ? list.hooks : [];
+  return hooks.find((h) => h && h.name === NTFY_HOOK) || null;
+}
+
+async function autoNtfy() {
+  const setup = await sliccNtfy(['setup']);
+  if (!setup.ok) die(`slicc ntfy setup failed: ${setup.why}`);
+  let hook = await ntfyHook();
+  if (!hook) {
+    const add = await sliccNtfy(['hook', 'add', NTFY_HOOK, '--topic', NTFY_HOOK]);
+    hook = add.ok ? { name: NTFY_HOOK, topic: NTFY_HOOK, url: add.out.trim(), signed: false } : await ntfyHook();
+    if (!hook) die(`slicc ntfy hook add ${NTFY_HOOK} failed: ${add.why}`);
+  }
+  if (hook.signed) die(`The ntfy hook ${NTFY_HOOK} has a secret, and the gateway refuses the collector's unsigned posts. Delete it with \`slicc ntfy hook rm ${NTFY_HOOK}\` and run again, or pass --ntfy=<https URL>.`);
+  if (hook.topic !== NTFY_HOOK) die(`The ntfy hook ${NTFY_HOOK} posts to another topic. Delete it with \`slicc ntfy hook rm ${NTFY_HOOK}\` and run again.`);
+  const url = ntfyUrl(hook.url);
+  if (!url) die(`slicc ntfy gave the hook ${NTFY_HOOK} a URL that isn't https.`);
+  return url;
+}
+
+function ntfyWebhookFile() {
+  const fs = require('fs');
+  const dir = `${process.env.HOME || require('os').homedir()}/.slicc/webhooks`;
+  const file = `${dir}/${NTFY_HOOK}.json`;
+  const body = JSON.stringify({ target: 'cone', message: 'A phrase from the Teams meeting (teams copilot mode)' }, null, 2) + '\n';
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, body, { mode: 0o600, flag: 'wx' });
+    return { file, written: true };
+  } catch (e) {
+    if (e.code !== 'EEXIST') die(`Can't write ${file}: ${e.message}`);
+    return { file, written: false };
+  }
+}
+
 // Point the in-page collector at a URL (POSTed per finalized phrase), or '' to stop.
 async function setCollectorWebhook(tab, url) {
   await browser.evalAsync(tab, `(() => { window.__sliccCapWebhook = ${JSON.stringify(url || '')}; return 'ok'; })()`);
@@ -1758,6 +1807,18 @@ async function cmdTranscribe() {
 
   switch (sub) {
     case 'start': {
+      if (flags.scoop) {
+        die("--scoop used SLICC 6's webhook command, which SLICC 7 doesn't have. Use --ntfy (SLICC's ntfy.sliccy.ai hook) with an `ntfy sub` subscriber, or `teams transcribe follow --command '<cmd>'`.");
+      }
+      let url = null;
+      let hook = null;
+      if (flags.ntfy === true) {
+        url = await autoNtfy();
+        hook = ntfyWebhookFile();
+      } else if (flags.ntfy !== undefined && flags.ntfy !== false) {
+        url = ntfyUrl(flags.ntfy);
+        if (!url) die('--ntfy takes an https URL, e.g. --ntfy=https://ntfy.sliccy.ai/hook/<id>, or no value to use SLICC\'s hook teams');
+      }
       const status = await enableLiveCaptions(tab);
       if (status === 'not-in-meeting') {
         die('No active meeting found in the Teams tab. Join a meeting first, then run: teams transcribe start');
@@ -1774,15 +1835,14 @@ async function cmdTranscribe() {
       // Copilot mode: --ntfy=<url> POSTs each finalized phrase to an ntfy URL.
       const prev = _readTranscribeState();
       const state = { outFile, shotsDir: _safePath(flags['shots-dir'] || DEFAULT_SHOTS_DIR, '--shots-dir') };
-      if (flags.scoop) {
-        die("--scoop used SLICC 6's webhook command, which SLICC 7 doesn't have. Use --ntfy=<url> (an ntfy.sliccy.ai hook) with an `ntfy sub` subscriber, or `teams transcribe follow --command '<cmd>'`.");
-      }
-      if (flags.ntfy !== undefined && flags.ntfy !== false) {
-        const url = ntfyUrl(flags.ntfy);
-        if (!url) die('--ntfy needs an https URL, e.g. --ntfy=https://ntfy.sliccy.ai/hook/<id>');
+      if (url) {
         await setCollectorWebhook(tab, url);
         state.ntfyUrl = url;
         console.log(`Copilot mode: each finalized phrase is POSTed to ${url}.`);
+        if (hook) {
+          console.log(`${hook.written ? 'Wrote' : 'Kept'} ${hook.file}; a subscriber turns each phrase into a lick for the cone:`);
+          console.log(`  ${NTFY_SUB}`);
+        }
       } else if (prev.ntfyUrl) {
         // Plain restart: keep sending where the previous start sent, until stop.
         state.ntfyUrl = prev.ntfyUrl;
@@ -2431,15 +2491,17 @@ Commands:
                                     monday-protocol inbox source: JSON array of unread/recent
                                     chat messages + channel mentions on stdout (logs on stderr)
   transcribe [start]                Turn on live captions in the active meeting and capture the transcript
-  transcribe start --ntfy=<url>     Copilot mode: POST each finalized phrase to an ntfy URL
-                                    (an https://ntfy.sliccy.ai/hook/<id>); subscribe with ntfy sub
+  transcribe start --ntfy           Copilot mode: POST each finalized phrase to SLICC's ntfy hook
+                                    teams (slicc ntfy setup + hook add, reused next time); prints
+                                    the ntfy sub line that makes each phrase a lick for the cone
+  transcribe start --ntfy=<url>     ...or to an https URL of your own (an ntfy.sliccy.ai hook)
   transcribe flush [--snapshot]     Append new phrases; --snapshot also grabs a deduped screen-share frame
   transcribe status                 Show whether captions render + buffered/live lines
   transcribe follow [--out=FILE]    Stream the transcript live and flush continuously (blocks)
   transcribe follow --command='<cmd>'  Run sh -c '<cmd>' per phrase, with $TEAMS_TEXT,
                                     $TEAMS_AUTHOR, $TEAMS_TS and $TEAMS_RAW (use them quoted)
   transcribe stop [--out=FILE]      Final flush, end copilot mode, stop the collector
-    flags: --out=FILE  --ntfy=URL  --snapshot  --shots-dir=DIR  --interval=SEC (follow)
+    flags: --out=FILE  --ntfy[=URL]  --snapshot  --shots-dir=DIR  --interval=SEC (follow)
 
 Teams uses a background tab of its own (opened on first use, kept in
 ~/.local/state/teams/tab.json) and never reloads yours on its own.
