@@ -1,36 +1,36 @@
 # CLAUDE.md — ai-ecoverse/skills
 
-Agent skills for the [SLICC](https://github.com/ai-ecoverse/slicc) runtime. Each skill lives in `skills/<name>/` with a required `SKILL.md` and optional `scripts/*.jsh`, `references/`, `assets/`. `SKILL.md` frontmatter: `name`, `description`, `allowed-tools: bash`, optionally `command:` + `script:` to wire the shell command explicitly. The `description` doubles as the activation prompt — fill it with the phrases a user would say, within 1,024 characters (`npm run lint` and tessl-lint fail above that, and on a value with an unquoted `: `).
+Agent skills for the [SLICC](https://github.com/ai-ecoverse/slicc) runtime. Each skill lives in `skills/<name>/` with a required `SKILL.md` and optional `package.json`, `scripts/*.jsh`, `references/`, `assets/`. `SKILL.md` frontmatter: `name`, `description`, `allowed-tools: bash`; commands come from `package.json` `bin` (§1). The `description` doubles as the activation prompt — fill it with the phrases a user would say, within 1,024 characters (`npm run lint` and tessl-lint fail above that, and on a value with an unquoted `: `).
 
-This file covers `.jsh` scripts, page observers, and sprinkle UIs. The script guidance is distilled from the slicc runtime source (ground truth), the repo's `.jsh` files, and its PR review history. Precedence when sources disagree: slicc source code > this file > header comments in old scripts > slicc's `docs/*.md` (several are drifted). **When in doubt about the runtime surface, probe it** (`typeof process.argv.parseFlags`) — many old header comments describe a mid-migration state and are wrong.
+This file covers `.jsh` scripts, page observers, and sprinkle UIs. The script guidance is distilled from the slicc-jsh and slicc-kernel source (ground truth), the repo's `.jsh` files, and its PR review history. Precedence when sources disagree: runtime source > this file > header comments in old scripts > slicc's `docs/*.md` (several are drifted). **When in doubt about the runtime surface, probe it** on the pinned kernel (`typeof process.argv.parseFlags`) — many old header comments describe SLICC 6 and are wrong.
 
 ## 1. Execution model
 
-- A `.jsh` file is **JavaScript, not bash**. It runs in a DedicatedWorker (V8), compiled as the body of an `AsyncFunction` — so **top-level `await` and top-level `return` are both legal**.
-- Commands (SLICC 7): a skill is an npm package. Its `package.json` `bin` maps each command name to an executable file that starts with `#!/usr/bin/env jsh` (`"slack": "scripts/slack.jsh"`, or an extensionless `"intercom": "scripts/intercom"`). Seven installs it with `cd /opt/user && pnpm add <package>`, and the kernel turns each `bin` entry there into a command in `/usr/bin`. A non-built-in `sliccy:<name>` module is a dependency (`@ai-ecoverse/sliccy-browser`). On a host, `npm i -g` the folder and run the commands with [slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh). SLICC 6 made every `*.jsh` under the skill a command named after its basename; a skill that a PR touches moves to the package layout (§16).
-- `process.argv` is `['node', <scriptPath>, ...args]`.
-- stdout/stderr are **buffered and delivered when the run completes** — don't design around streaming progress output.
-- No wall-clock timeout. Scripts are killable by signal: SIGINT→130, SIGKILL→137, SIGTERM→143.
-- Exit codes: clean completion → 0; `process.exit(N)` / `cli.die` → N; **any uncaught throw → 1** with the stack on stderr; missing script → 127.
-- `process.exit()` and `cli.die()` don't halt synchronously — they **throw `NodeExitError`** to unwind. See §6 for the mandatory re-throw rule.
+- A `.jsh` file is **JavaScript, not bash**. jsh runs it in a kernel worker as the body of an `AsyncFunction` — so **top-level `await` and top-level `return` are both legal**. A static `import` is a `SyntaxError`; use `await import()`.
+- Commands: a skill is an npm package. Its `package.json` `bin` maps each command name to an executable file that starts with `#!/usr/bin/env jsh` (`"slack": "scripts/slack.jsh"`, or an extensionless `"intercom": "scripts/intercom"`). Seven installs it with `cd /opt/user && pnpm add <package>`, and the kernel turns each `bin` entry there into a command in `/usr/bin`. A non-built-in `sliccy:<name>` module is a dependency (`@ai-ecoverse/sliccy-browser`). On a host, `npm i -g` the folder and run the commands with [slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh). Skills without a `package.json` still have the SLICC 6 layout; a PR that touches one moves it to the package layout (§16).
+- `process.argv` is `['jsh', <scriptPath>, ...args]`.
+- stdout/stderr stream as they are written.
+- Signals end a script with 128 + the signal number: SIGINT→130, SIGKILL→137, SIGTERM→143.
+- Exit codes: clean completion → 0; `process.exit(N)` / `cli.die` → N; **any uncaught throw → 1** with the stack on stderr; a script jsh can't open → 1 (`jsh: cannot open …`); a command bash can't find → 127.
+- `process.exit()`, `cli.die()` and `cli.help()` **end the run at once**, as in Node: no surrounding `catch` or `finally` runs. See §6.
 
 ## 2. Globals and require()
 
-CI's realm is **SLICC 7**: slicc-jsh on slicc-kernel (probed 2026-11-11 on the pinned packages: kernel node **Node 22.22.0**, `process.versions.jsh` **0.64.0**). Write new code for that realm. Scripts must still run on both SLICC 6 and SLICC 7 where noted below (the `NodeExitError` re-throw guards from #489 stay).
+The realm is **SLICC 7**: slicc-jsh on slicc-kernel (probed 2026-12-19 on the pinned packages: kernel node **Node 22.22.0**, `process.versions.jsh` **0.64.20**). SLICC 6 is no longer supported. Scripts that still carry `NodeExitError` re-throw guards are fine: the guards are dead code and go when a PR touches the script.
 
-**`.jsh` globals (observed on SLICC 7):** `process` (`argv` with non-enumerable `argv.parseFlags()`, `argv0` is `'jsh'`, `env`, `cwd()`/`chdir`, `exit()`, stdio streams; seven also has `platform`/`arch`/`pid`/`on`/`nextTick`), `console` (Node's own on seven, including `debug`/`table`/`dir` — on SLICC 6 only `log`/`info`/`warn`/`error`), `fetch` (bridged through the kernel — CORS bypass and server-side secret unmasking; not the page's fetch), `Buffer`, `__dirname`/`__filename`, and web globals (`URL`, `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`, `FormData`, `Headers`/`Request`/`Response`, `atob`/`btoa`, `AbortController`, `WebSocket`, `crypto`, `structuredClone`, timers). Bare `fs`/`path`/`exec` globals are not present (hard-cut to `require(...)`, issue #168).
+**`.jsh` globals:** `process` (`argv` with non-enumerable `argv.parseFlags()`, `argv0` is `'jsh'`, `env`, `cwd()`/`chdir`, `exit()`, `platform`/`arch`/`pid`/`on`/`nextTick`, stdio streams), `console` (Node's own, including `debug`/`table`/`dir`), `fetch` (over the kernel's network, not the page's fetch), `require`/`module`/`exports`, `Buffer`, `__dirname`/`__filename`, and web globals (`URL`, `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`, `FormData`, `Headers`/`Request`/`Response`, `atob`/`btoa`, `AbortController`, `WebSocket`, `crypto`, `structuredClone`, timers). There are no bare `fs`/`path`/`exec` globals (issue #168).
 
 **`require` vs ESM (aligns with §16):** inside a `.jsh` (and CJS run with the kernel's `node`), `require` is a function and resolves `sliccy:*` → Node builtins → `node_modules`. An ES module (`.mjs`, or a `.js` file the loader treats as ESM) has **no** `require` (`typeof require === 'undefined'`) — use `import`. Type-annotated `.ts` fails with `SyntaxError` on the kernel's node; a `.ts` file that is plain ESM can load, but suites should be `.js` with `import` (§16).
 
-**Builtins (observed on SLICC 7):** `fs`, `fs/promises`, `path`, `crypto`, `child_process`, `process`, `buffer`, `assert`, `assert/strict`, `util`, `events`, `os`, `stream`, `url`, `tty`, `readline`, `readline/promises`, `module`, `vm`, `zlib`, `http`, `https`, `net`, `tls`, `dns`, `worker_threads`, `perf_hooks`, `async_hooks`, `v8`, `constants`, `querystring`, `string_decoder`, `timers`, `stream/web`, `stream/consumers` all resolve. Prefer `fetch()` for HTTP from scripts anyway. **Use Node's `fs` only**: `fs.promises.readFile(p, 'utf8')` (text) or `fs.promises.readFile(p)` (bytes), `writeFile`/`mkdir(p, { recursive: true })`/`readdir`/`stat` (`isDirectory()`/`isFile()` are methods)/`rm`/`chmod`, `fs.existsSync`, `fs.readFileSync(0, 'utf8')` for stdin. `await fs.readFile(p)` without a callback throws `ERR_INVALID_ARG_TYPE` on SLICC 7.
+**Builtins:** `fs`, `fs/promises`, `path`, `crypto`, `child_process`, `process`, `buffer`, `assert`, `assert/strict`, `util`, `events`, `os`, `stream`, `url`, `tty`, `readline`, `readline/promises`, `module`, `vm`, `zlib`, `http`, `https`, `net`, `tls`, `dns`, `worker_threads`, `perf_hooks`, `async_hooks`, `v8`, `constants`, `querystring`, `string_decoder`, `timers`, `stream/web`, `stream/consumers` all resolve; `playwright` doesn't. Prefer `fetch()` for HTTP from scripts anyway. **`fs` is Node's**: `fs.promises.readFile(p, 'utf8')` (text) or `fs.promises.readFile(p)` (bytes), `writeFile`/`mkdir(p, { recursive: true })`/`readdir`/`stat` (`isDirectory()`/`isFile()` are methods)/`rm`/`chmod`, `fs.existsSync`, `fs.readFileSync(0, 'utf8')` for stdin; sync reads have no size cap. `await fs.readFile(p)` without a callback throws `ERR_INVALID_ARG_TYPE` — SLICC 6's promise dialect (`readFileBinary`, `writeFileBinary`, `exists`, `readDir`, `fetchToFile`) is gone (#487).
 
-**Dual-runtime (SLICC 6 still matters for `.jsh`):** SLICC 6's promise `fs` dialect (`await fs.readFile(p)`, `readFileBinary`, `writeFileBinary`, `exists`, `readDir`, `fetchToFile`, `stat()` booleans) and its catchable `process.exit`/`cli.die` (`NodeExitError`) differ from seven. Keep the §6 `NodeExitError` re-throw so the same script exits cleanly on both. Do not use the v6 `fs` helpers — the repo moved off them in #487. Sync reads still cap at 1 MB on SLICC 6 (`ENOSYNC`); prefer `fs.promises`. Find the skill's own files from `__dirname` / `skill.dir`, not `/workspace/skills/<name>` (#491). On SLICC 6, `process.platform`/`arch`/`pid`/`on`/`nextTick` and `console.debug`/`table`/`dir` are absent — do not call them in dual-runtime scripts. On SLICC 6, `require('playwright')` was a CDP shim and many builtins threw; do not rely on that shim in new code.
+**Paths:** find the skill's own files from `__dirname` / `skill.dir`, not `/workspace/skills/<name>` (#491). The kernel has no `/workspace` or `/shared`; per-user state goes under `$XDG_STATE_HOME` (§7.8), which is unset in the kernel, so default it to `~/.local/state`.
 
-**Packages:** on seven, npm packages resolve from VFS `node_modules` (pnpm / the skill's deps). Native packages that need host binaries are unavailable in the kernel. `sliccy:browser` is not built into jsh — install `@ai-ecoverse/sliccy-browser` (see §3).
+**Packages:** npm packages resolve from `node_modules` (pnpm / the skill's deps). Native addons are unavailable in the kernel. `sliccy:browser` is not built into jsh — install `@ai-ecoverse/sliccy-browser` (see §3).
 
 ## 3. sliccy: module quick reference
 
-Built into [slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh) (observed `require('sliccy:<name>')` keys): `cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill`, `time`. Anything else is either `@ai-ecoverse/sliccy-<name>` from `node_modules`, or SLICC-product-only (`agent`, `usb`, `serial`, `hid`, `computer` → `only available inside SLICC` on bare jsh/kernel).
+Built into [slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh): `cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill`, `time`. Anything else is either `@ai-ecoverse/sliccy-<name>` from `node_modules`, or SLICC-product-only (`agent`, `usb`, `serial`, `hid`, `computer` → `only available inside SLICC` on bare jsh/kernel). SLICC 6's `webhook`, `crontask` and `oauth-token` modules don't exist: use the crontab watch recipe (§11) and `skill.token`.
 
 ```js
 const exec = require('sliccy:exec');
@@ -42,7 +42,7 @@ const skill = require('sliccy:skill');
 skill.dir; skill.root; skill.refs; skill.assets   // script-relative — never hardcode /workspace/skills/...
 await skill.config()                          // null if absent — Promise is truthy, so ALWAYS (await skill.config()) || {}
 await skill.config({key: val})                // shallow-merge + persist
-await skill.token(providerId)                 // OAuth broker
+await skill.token(providerId, params?)        // runs `jerk <id> get --reveal`; throws jerk's message, err.exitCode 3 = not signed in
 
 const http = require('sliccy:http');
 const api = http.client({baseUrl, token, headers, retry: {on: [429, 503], maxAttempts: 3}, timeoutMs});
@@ -63,10 +63,10 @@ await browser.cookie(tab, name); await browser.localStorage(tab, key)
 await browser.fetch(tab, url, {method, headers, body, responseType})  // runs INSIDE the tab's origin —
                                                     // session cookies automatic; → {ok, status, headers, body, bodyEncoding?}
 browser.websocket.on(tab, {urlMatch}).filter({parseAs, where, project}).forward({sink})
-                                                    // sinks: webhook|scoop|vfs|log; filters are declarative JSON only
+                                                    // sinks: vfs|log (webhook|scoop throw ENOTSUP outside SLICC); filters are declarative JSON only
 
 const cli = require('sliccy:cli');
-cli.die(msg, {exitCode, prefix})   // "Error: msg" red to stderr, exits (default 1); prefix:'' suppresses the label
+cli.die(msg, {exitCode, prefix})   // "<prefix>: msg" to stderr (prefix defaults to Error), exits at once (default 1)
 cli.out(value)                     // string → stdout; else pretty JSON — the --json output primitive
 cli.warn(msg); cli.help(text)      // help → stdout, exit 0
 
@@ -81,9 +81,10 @@ const pool = require('sliccy:pool');      // pool(concurrency, items, fn) — bo
 
 ## 4. Canonical script skeleton
 
-Best exemplars in-repo: `skills/strava/scripts/strava.jsh`, `skills/swarm/scripts/swarm.jsh`, `skills/garmin/scripts/garmin.jsh` (richest formatters + token lifecycle), `skills/da-live/da-live.jsh` (smallest complete one).
+Best exemplars in-repo: `skills/strava/scripts/strava.jsh`, `skills/swarm/scripts/swarm.jsh`, `skills/garmin/scripts/garmin.jsh` (richest formatters, jerk tokens), `skills/linkedin` and `skills/signal` (crontab watches).
 
 ```js
+#!/usr/bin/env jsh
 // mytool.jsh — one-line description (uses browser session)
 const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
@@ -159,7 +160,6 @@ async function main() {
     else if (subcommand === 'get') await cmdGet(tab, positional, flags);
     else cli.die(`unknown command: ${subcommand}\nRun 'mytool --help' for usage.`, { prefix: 'mytool' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;   // MANDATORY — see §6
     cli.die(err.message, { prefix: 'mytool' });
   }
 }
@@ -171,8 +171,8 @@ await main();
 ## 5. Auth patterns, in order of preference
 
 1. **Browser session, token never leaves the page** — the house style (strava, jira, slack, suno, navan, teams, linkedin, …). `browser.fetch` in the tab origin carries cookies automatically; when a bearer token must be read from `window`/`localStorage`, mint and use it **inside** `evalAsync` rather than returning it to the realm.
-2. `skill.token(provider)` OAuth broker (aem, gh) — pair with an **upfront** `cli.die` listing every credential fallback when none resolves; an empty token surfacing later as an opaque 401 was a P1 (gh.jsh).
-3. `skill.config()` persisted tokens with refresh + expiry skew (garmin).
+2. `skill.token(provider)` → [jerk](https://github.com/ai-ecoverse/slicc-jerk), which signs in (`jerk <id> create`), keeps and refreshes the token (garmin, linkedin, aem, gh). Pair it with an **upfront** `cli.die` listing every credential fallback when none resolves; an empty token surfacing later as an opaque 401 was a P1 (gh.jsh).
+3. `skill.config()` persisted tokens with refresh + expiry skew (older skills; prefer jerk).
 4. Env vars (gmail's `GWS_*`).
 5. Config files on disk — least preferred; if displaying a token, truncate it.
 
@@ -181,9 +181,9 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
 ## 6. Error handling
 
 - `cli.die(msg, {prefix: '<tool>'})` with an **actionable** message: say what the user should do ("log in to X and retry"), not what the code couldn't do.
-- **The NodeExitError rule** (most-repeated bug in repo history): `cli.die`/`process.exit` throw `NodeExitError` to unwind. **Every `catch` that wraps command dispatch or an operation containing a `die` must re-throw it first**: `if (err?.name === 'NodeExitError') throw err;` Otherwise you reprint a confusing second error (garmin), downgrade a real auth failure to a warning (gmail), or neutralize a security guard entirely (slack's duplicate-watch check silently swallowed → leaked webhooks).
+- **Exits are final.** `cli.die`/`process.exit` end the run at once, so a `finally` never runs after them: release locks, stop recordings and delete temp files before you exit, or `return` instead (#489). A `catch` around dispatch needs no exit guard.
 - `await` before falsy fallbacks: `skill.config() || {}` never falls back — a Promise is always truthy. `(await skill.config()) || {}` (confirmed-live garmin bug).
-- Validate required args at the top of each command with a usage line. Check auth errors **before** exit codes when shelling out — `curl` returns 0 on HTTP 401 (aem.jsh).
+- Validate required args at the top of each command with a usage line. Check the HTTP status, not just that the call returned — `fetch` resolves on a 401, and the old curl-based aem.jsh took curl's exit 0 as success. The kernel shell has no `curl` (§16).
 - Exit non-zero on failure **even in `--json` mode** (#76).
 
 ## 7. Security (every rule here has a P1 behind it)
@@ -196,7 +196,7 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
    The one exception is a broker-facing `auth token` subcommand (the `gh auth token` pattern that jerk's providers call). It may print the **stored** token only if it is documented as not for agents, never echoes a `--token` argument, and exits non-zero when the token is missing or expired (`printful auth token`, #495).
 6. Gate spending/destructive operations behind `--confirm` with a preview (navan is the reference; also `--dry-run`, jira). Paginate fully before any destructive operation on the list (#21). Bound fan-out with `pool()` — `Promise.all` over 100+ calls hits rate limits (#53).
 7. Quote (don't rewrite) remote-controlled strings echoed into suggested commands — branch names are attacker-controlled (#48), but sanitizing broke legitimate `feature@2` (#49).
-8. **Local files are private.** Keep per-user state in `$XDG_STATE_HOME/<tool>` (default `~/.local/state/<tool>`), not in the skill folder (read-only once installed as a package) or `/shared` (absent on SLICC 7, #731). Create the directory with mode `0700` and files with `0600` by writing a temp file and renaming it; `mode` doesn't change an existing file, so `chmod` it (#610, #767, #770). Put scratch in `fs.mkdtempSync(path.join(os.tmpdir(), '<tool>-'))` or `mktemp -d`, never a fixed `/tmp` name (#625, #749), and delete a decoded secret on every exit path, signals included (#657).
+8. **Local files are private.** Keep per-user state in `$XDG_STATE_HOME/<tool>` (default `~/.local/state/<tool>`), not in the skill folder (read-only once installed as a package) or `/shared` (absent, #731). Create the directory with mode `0700` and files with `0600` by writing a temp file and renaming it; `mode` doesn't change an existing file, so `chmod` it (#610, #767, #770). Put scratch in `fs.mkdtempSync(path.join(os.tmpdir(), '<tool>-'))` or `mktemp -d`, never a fixed `/tmp` name (#625, #749), and delete a decoded secret on every exit path, signals included (#657).
 
 ## 8. The bridge rules (the jsh-specific bug class)
 
@@ -207,7 +207,7 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
 5. **Page-context code resolves paths against the page origin** — a `fetch('/tmp/x.png')` inside the page hits `https://host/tmp/x.png`, not your filesystem (#79). On the realm side, write the bytes with `fs.promises.writeFile(p, Buffer.from(res.body, 'base64'))`. Binary responses arrive base64 with `bodyEncoding: 'base64'`; force with `responseType: 'binary'`.
 6. Encoding traps: `btoa` is Latin-1-only (CJK/emoji throw — chunk through `TextEncoder`); base64url needs `-_`→`+/` and padding restored before `atob`; shell argv caps at ~1 MB, so pipe large payloads through stdin in base64 chunks (concur.jsh `writeFile`).
 7. Handle expected non-JSON: a login wall returns HTML where JSON was expected — detect `<html`/`<!DOCTYPE` in the text and translate to "session may have expired" (linkedin) instead of a JSON.parse stack.
-8. Meta-traps: help text containing the word `await` once tripped the top-level-await transpile detector (f1cbc32); scan for both mojibake byte families (C3A2/C382 and EF BF BD) after editing.
+8. Meta-trap: scan for both mojibake byte families (C3A2/C382 and EF BF BD) after editing.
 
 ## 9. Defensive patterns for shape-shifting APIs
 
@@ -233,6 +233,7 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
 - **Direct generation beats framework + data contract for LLM-authored artifacts**: the reveal.js + JSON-contract presentations skill (3,730 lines) lost to "the agent writes complete HTML/CSS directly" (363 lines) because the contract drifted from the renderer (#65→#74). Generic npm utility deps lost to purpose-built `sliccy:` APIs the same way (#27).
 - **Keep feature logic decoupled from the I/O layer** — concur's new commands survived a platform migration by transplant because they only touched `callOp()` internals (#145→#158).
 - **Injected page state must be re-armable and rollback-safe**: idempotent guard (`if (window.__slicc_observer) return;`), clean up webhook + state file when injection fails, and on restart delete the prior webhook **only after** the replacement is installed — an orphaned webhook leaked captions across meetings (#216). Flush cursors must survive buffer resets (#215).
+- **Watches are a crontab job.** `<tool> watch` adds a job named by a `# name: <tool>-…` line to the user's crontab (log in `/var/log/cron/<user>/`) that runs `<tool> watch-poll`, and writes the webhook `~/.slicc/webhooks/<name>.json` (target `cone`). Each new event goes out as `agent send cone --lick=webhook --source <name> <json>`, keyed so a repeat is delivered once; signal moves its cursor only after the send succeeds. `unwatch` removes the job, the webhook file and the watch state. See linkedin and signal.
 - Every advertised flag must change behavior, and help text / `SKILL.md` / code stay in lockstep — flag-parses-but-does-nothing and doc drift are reliably flagged as P1/P2 (#66, #122).
 - Derive paths from `skill.dir` — never hardcode `/workspace/skills/<name>/` (three P1s).
 
@@ -241,13 +242,13 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
 - No direct pushes to main — every skill change goes through a PR (#56/#57).
 - Fork PRs can't reach secret-gated CI; maintainers re-push the branch in-repo rather than using `pull_request_target` (#119→#125, #149).
 - When parallel agents produce duplicate PRs, the first-opened, independently verified one wins — even over a more complete later duplicate (#191 vs #199).
-- Before "fixing" an assumption about the runtime, read the slicc source — the `scripts/`-dir "fix" was a no-op because discovery is recursive (#81).
-- **The review's repo rules** (item 5 of `review-prompt` in `.github/workflows/ci.yml`): no new comments in code, YAML, HTML or CSS — give the reason in the PR body, the commit message or `references/` (flagged on 12 PRs in Oct–Dec 2026, e.g. #599, #734, #757); no new `.md` files except `README.md`, a skill's `SKILL.md` and `references/`; nothing tracked under `test/unit/`; a conventional-commit title, where only `feat`, `fix` and `perf` release (a `refactor:` that changes behaviour never ships, #733).
+- Before "fixing" an assumption about the runtime, read the slicc-jsh / slicc-kernel source or probe it on the pinned kernel.
+- **The review's repo rules** (item 5 of `review-prompt` in `.github/workflows/ci.yml`): no new comments in code, YAML, HTML or CSS — give the reason in the PR body, the commit message or `references/` (flagged on 12 PRs in Oct–Dec 2026, e.g. #599, #734, #757); no new `.md` files except `README.md`, a skill's `SKILL.md` and `references/`; nothing tracked under `test/unit/`; a conventional-commit title, where only `feat`, `fix` and `perf` release (a `refactor:` that changes behaviour never ships, #733) and a `!` after any type (`refactor(slack)!:`) releases a major version (`.releaserc.json`'s conventionalcommits preset, #948).
 - **Hooks:** `npm ci` in a fresh checkout installs them. `pre-push` runs `npm run lint` (about 20 s), so a non-executable `bin`, a biome-jsh error or broken `SKILL.md` frontmatter fails before CI does. The pre-commit diff-coverage hook first links every `tools/**/*.test.mjs` into the ignored `test/unit/tools/`, so a change under `tools/` is covered by its committed test.
 
 ## 13. .bsh observers (page-injected, not realm)
 
-`.bsh` files are JavaScript **injected into the target page via CDP on navigation** — no realm, no `sliccy:` bridges, no `require` (bundle first: `ipk add <pkg>` then `ipx esbuild --bundle`). Filename maps to hostname: `-.okta.com.bsh` = `*.okta.com` wildcard, `login.okta.com.bsh` = exact; `// @match <glob>` directives (first 10 lines) restrict further. Scanned under `/workspace` and `/shared`. Rules from `skills/secret-sauce/references/observers.md`: pick the cheapest observer (webhook/SSE > PerformanceObserver > MutationObserver > polling), guard injection idempotently, post via `fetch().catch(() => {})` — an observer must never throw. Shell work belongs in a `.jsh`, not a `.bsh`.
+`.bsh` files are JavaScript **injected into the target page via CDP on navigation** — no realm, no `sliccy:` bridges, no `require` (bundle dependencies into the file first). Filename maps to hostname: `-.okta.com.bsh` = `*.okta.com` wildcard, `login.okta.com.bsh` = exact; `// @match <glob>` directives (first 10 lines) restrict further. This section is not yet verified on SLICC 7; for change notifications prefer a crontab watch (§11). Rules from `skills/secret-sauce/references/observers.md`: pick the cheapest observer (webhook/SSE > PerformanceObserver > MutationObserver > polling), guard injection idempotently, post via `fetch().catch(() => {})` — an observer must never throw. Shell work belongs in a `.jsh`, not a `.bsh`.
 
 ## 14. Keep sprinkle UIs consistent
 
@@ -265,14 +266,7 @@ For a UI change, define the flow before testing: entry point → user action →
 ### Harness and fixtures
 
 1. **Reuse the intended harness.** Inventory existing sessions and follow the user's choice; use the oldest when requested. Record the checkout, runtime, and selected browser target so tests do not drift into another session. Run one browser driver at a time against that harness. Connect the available browser tooling or Playwright/CDP to its existing browser.
-2. **Install the complete runtime bundle.** A host checkout and the harness VFS are different filesystems. Sync the changed skill, including scripts/assets, then run its documented bootstrap/install command. For example, [`interview-me install`](skills/interview-me/SKILL.md#setup-first-time) refreshes both the template and its imported `lib/*.js` under `/shared/sprinkles/interview-me/` while preserving user configuration and recordings. If there is no installer, copy the complete browser runtime bundle to its documented location, preserving relative paths for modules, styles, and images as well as the template. Preserve existing user state/configuration. `sprinkle refresh` discovers files but does not reload an open panel. The following template-only copy applies to Review's current single-file UI, after syncing its other changed skill files into the VFS:
-
-   ```sh
-   cp /workspace/skills/review/templates/review.shtml /shared/sprinkles/review/review.shtml
-   sprinkle close review
-   sprinkle refresh
-   sprinkle open review
-   ```
+2. **Install the complete runtime bundle.** A host checkout and the harness filesystem are different. Install the changed skill package (`cd /opt/user && pnpm add <package>`), then run its documented install command. For example, `review install` rewrites the changed files of `review.shtml`, `overlay/` and `cgi-bin/` in `~/sprinkles/review`, keeps the panel's own data, and an open panel reloads by itself. If there is no installer, copy the complete browser runtime bundle to its documented location, preserving relative paths for modules, styles, and images as well as the template. Preserve existing user state/configuration.
 
    Confirm the new UI and its imported modules are loaded before interpreting test results. Probe APIs in the realm that calls them; verify `.jsh` worker and sprinkle iframe bridges separately.
 3. **Seed through the real contract without replacing user data.** In a reused harness, prefer an upsert such as Review's `ensure-item`, with unique test-owned IDs. Use reproducible example data with realistic titles, paths, counts, mixed statuses, long content, and relevant loading/error cases; clean up only the fixtures created by the run. Review's `load-items` replaces and immediately persists the entire queue; namespacing its items does not protect existing entries. Test queue replacement and empty states in isolated test state where possible. If an occupied panel must be used, first snapshot its full persisted state (including the queue, drafts, and comments), verify the backup is readable, and restore it in `finally`, then verify it survives reopening. Prevent concurrent edits during replacement/restoration; if that cannot be ensured, use isolated test state instead of restoring an old snapshot over newer work.
@@ -307,7 +301,7 @@ Attach screenshots to the UI PR with captions identifying theme, rail width, and
 CI runs the skills the way SLICC 7 (seven) does: on [slicc-kernel](https://github.com/ai-ecoverse/slicc-kernel) in a Chrome tab, with the `node` and `jsh` of [slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh), through [slicc-shared-web's harness](https://github.com/ai-ecoverse/slicc-shared-web#integration-test-harness). `test/integration/kernel.mjs` boots the kernel on OPFS from `test/integration/page/`, with seven's base packages (wasm-bash, wasm-coreutils, and wasi-pnpm where needed). That shell has bash and GNU coreutils only, so a script a suite runs can't call `grep`, `sed`, `awk`, `find`, `jq` or `curl` (#641: `grep` exited 127 and skipped the logout after sealing a token). Every version is a pinned devDependency, so Renovate moves the kernel, jsh, bash, coreutils, pnpm and `tst` together. The pipeline in `.github/workflows/ci.yml` shards `test/integration/*.test.mjs` as `ci / integration`; the whole suite takes about a minute.
 
 - **`skills-{0..3}.test.mjs`** each take a fixed quarter of the skills. They copy each skill's tracked files to `/home/skills/<name>`, and `tst` with `minimatch` (from `package-lock.json`, with their dependencies) to `/node_modules`. They then run each `*.test.{js,ts}` that imports `tst` as `TST_FORMAT=tap TST_MUTE=0 timeout 300 node <file>` in the skill's folder. A suite passes when it exits 0 and at least one test ran, not skipped. A failing canary fails its partition, and so does a partition where no suite ran.
-- **`commands.test.mjs`** runs `npm pack` on every skill whose `package.json` has `bin`. It installs the tarballs into `/opt/user` with the kernel's pnpm, as seven's *Your packages* does (`commands: { append: ['/opt/user/node_modules'] }`; npm's registry is answered from the harness's cache). Each command must then answer `--help` with exit 0, and print the same stdout as on the host `jsh`, from the same tarball installed with npm. A `bin` file left out of `files`, a missing `sliccy:` dependency or a script that only works on SLICC 6 fails here.
+- **`commands.test.mjs`** runs `npm pack` on every skill whose `package.json` has `bin`. It installs the tarballs into `/opt/user` with the kernel's pnpm, as seven's *Your packages* does (`commands: { append: ['/opt/user/node_modules'] }`; npm's registry is answered from the harness's cache). Each command must then answer `--help` with exit 0, and print the same stdout as on the host `jsh`, from the same tarball installed with npm. A `bin` file left out of `files` or a missing `sliccy:` dependency fails here.
 - **`skill-gate.test.mjs`** checks the skills the PR changed, without a browser. Each one needs a tst suite. A skill whose shipped files changed (anything outside `tests/` and `evals/`) and that has commands (a `*.jsh` outside those folders, or an extensionless file starting with a jsh `#!`) must be a package whose `bin` lists every one of them. A change to a skill's tests alone doesn't move it.
 - **`npm run lint`** runs `tools/check-skill-packages.mjs` over every skill that has a `bin`. Each `bin` target must be tracked, executable in git, start with `#!/usr/bin/env jsh` and be in `files`. Every command must be in `bin`. Every `sliccy:<name>` other than jsh's own (`cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill`, `time`) must be in `dependencies` as `@ai-ecoverse/sliccy-<name>`. `tools/check-skill-frontmatter.mjs` checks every `SKILL.md`: valid YAML, `name` equal to the folder, a `description` of at most 1,024 characters (#610, #641, #691, #758, #821 failed tessl-lint on these). The rest of tessl-lint runs locally without a login (`node tools/stage-tessl-skill.mjs skills/<name> "$(mktemp -d)/<name>"`, then `tessl skill lint` in that folder). `tessl review` needs a login: read its score in the `tessl-review` job log rather than start `tessl login`, whose device code waits for a person.
 - **Locally:** `npm test` runs all of it headless; `npx slicc-cdp install-browser` once gets the Chrome for Testing it uses. A single suite also runs on the host: `cd skills/<name> && TST_FORMAT=tap node tests/<file>.test.js`, with `tst` from the root `node_modules`.
