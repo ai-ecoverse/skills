@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { is } from 'tst';
-import { anonymousFetch } from '../scripts/request.mjs';
+import { anonymousFetch, refuseWebSocket } from '../scripts/request.mjs';
 
 const url = 'https://example.test/article';
 const signal = new AbortController().signal;
@@ -107,4 +107,16 @@ test('writes, embedded credentials and non-HTTP resources never reach the transp
     );
     is(sent, false);
   }
+});
+
+test('page WebSockets are refused before a handshake carries an origin or cookie', () => {
+  assert.throws(
+    () =>
+      refuseWebSocket('wss://example.test/socket', {
+        protocols: [],
+        origin: 'https://example.test',
+        cookie: 'private',
+      }),
+    /read-only/
+  );
 });

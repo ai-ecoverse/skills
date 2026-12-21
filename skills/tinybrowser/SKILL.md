@@ -33,4 +33,4 @@ JSON includes the final URL, HTTP status, and page title, plus the text or the o
 
 To keep a TinyBrowser session open and list its tabs, follow [Connect SLICC clients to TinyBrowser over CDP](references/cdp.md). It covers guest Wasm and the host native daemon, with a JavaScript client, the working `playwright-cli tab-list` command, and the known `snapshot` refusal.
 
-The [command entry point](scripts/tinybrowser.jsh) launches the [Wasm renderer](scripts/render.mjs). Both the renderer and the [CDP example](references/serve-cdp.mjs) use the same [anonymous fetch adapter](scripts/request.mjs).
+The [command entry point](scripts/tinybrowser.jsh) launches the [Wasm renderer](scripts/render.mjs). Both the renderer and the [CDP example](references/serve-cdp.mjs) start TinyBrowser's Promise API through the same [engine setup](scripts/engine.mjs) and [anonymous fetch adapter](scripts/request.mjs), which also refuses page WebSockets.
