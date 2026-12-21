@@ -1,13 +1,8 @@
 import { writeFile } from 'node:fs/promises';
-import { createTinyBrowser } from '@tinybrowser/wasm';
-import { instantiate } from '@tinybrowser/wasm/instantiate';
-import {
-  createNodeModuleLoader,
-  createNodeTransport,
-  createNodeWasi,
-} from '@tinybrowser/wasm/node';
-import { createPlaywright } from '@tinybrowser/wasm/playwright';
+import { createAnonymousBrowser } from './engine.mjs';
 import { anonymousFetch, httpUrl } from './request.mjs';
+
+const VIEWPORT = { width: 800, height: 600 };
 
 async function main(args) {
   const json = args.includes('--json');
@@ -21,41 +16,39 @@ async function main(args) {
   }
   const url = httpUrl(input);
   let navigationError;
-  const browser = await createTinyBrowser({
-    instantiate,
-    module: createNodeModuleLoader(import.meta.resolve('@tinybrowser/wasm/core.wasm')),
-    wasi: createNodeWasi(),
-    transport: createNodeTransport({
-      async fetch(url, init) {
-        try {
-          return await anonymousFetch(url, init);
-        } catch (error) {
-          navigationError = error;
-          throw error;
-        }
-      },
-    }),
+  const browser = await createAnonymousBrowser(async (url, init) => {
+    try {
+      return await anonymousFetch(url, init);
+    } catch (error) {
+      navigationError = error;
+      throw error;
+    }
   });
   try {
-    const context = await createPlaywright(browser).newContext({
-      viewport: { width: 800, height: 600 },
-    });
-    const page = await context.newPage();
-    const response = await page.goto(url.href).catch((error) => {
-      throw navigationError ?? error;
-    });
-    if (!response?.ok())
-      throw new Error(`HTTP ${response?.status() ?? 'response unavailable'} for ${page.url()}`);
-    const result = { url: page.url(), status: response.status(), title: await page.title() };
+    const tab = browser.createUserContext().createTab();
+    tab.setViewport(VIEWPORT.width, VIEWPORT.height);
+    const navigation = await tab
+      .navigate(url.href, { waitUntil: 'load', timeoutMs: 30_000 })
+      .catch((error) => {
+        throw navigationError ?? error;
+      });
+    if (!navigation.ok)
+      throw (
+        navigationError ?? new Error(`Navigation failed: ${navigation.error ?? navigation.reason}`)
+      );
+    const status = navigation.status;
+    if (!(status >= 200 && status < 300))
+      throw new Error(`HTTP ${status ?? 'response unavailable'} for ${tab.url()}`);
+    const result = { url: tab.url(), status, title: tab.title() };
     if (command === 'text') {
-      result.text = await page.locator('body').innerText();
+      result.text = tab.text();
     } else {
-      await writeFile(output, await page.screenshot());
+      await writeFile(output, await tab.captureScreenshot(VIEWPORT));
       result.path = output;
     }
     console.log(json ? JSON.stringify(result) : (result.text ?? result.path));
   } finally {
-    browser.dispose();
+    await browser.close();
   }
 }
 

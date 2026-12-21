@@ -27,3 +27,7 @@ export async function anonymousFetch(input, { method, signal }, send = fetch) {
   }
   return response;
 }
+
+export function refuseWebSocket() {
+  throw new Error('TinyBrowser supports read-only requests.');
+}

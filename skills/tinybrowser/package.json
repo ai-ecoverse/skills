@@ -12,7 +12,9 @@
     "SKILL.md"
   ],
   "dependencies": {
-    "@tinybrowser/wasm": "0.0.20"
+    "@effect/platform-node": "4.2.1",
+    "@tinybrowser/wasm": "0.0.23",
+    "effect": "4.2.1"
   },
   "license": "Apache-2.0",
   "engines": {
