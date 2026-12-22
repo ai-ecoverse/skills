@@ -41,8 +41,10 @@ function concepts() {
 
 if (cmd === 'version') out({ name: 'okf', version: '0.5.2' });
 else if (cmd === 'init') {
-  fs.mkdirSync(root);
-  fs.writeFileSync(path.join(root, 'index.md'), '---\nokf_version: "0.2"\n---\n');
+  if (!process.env.FAKE_OKF_STATUS) {
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, 'index.md'), '---\nokf_version: "0.2"\n---\n');
+  }
   out({ bundle: root, command: 'init', index: 'index.md' });
 } else if (cmd === 'validate')
   out({ bundle: root, command: 'validate', valid: true, errors: 0, warnings: 0, findings: [] });

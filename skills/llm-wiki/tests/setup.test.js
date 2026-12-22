@@ -64,6 +64,8 @@ test('wiki setup <path> creates a bundle, makes it the root and links the dreams
     is(box.okfCalls().filter(([cmd]) => cmd === 'init').length, 1, 'and does not init again');
     const empty = path.join(box.home, 'empty');
     fs.mkdirSync(empty);
+    is(box.run(['setup', empty], { ...env, FAKE_OKF_STATUS: '2' }).exitCode, 1);
+    is(fs.existsSync(empty), true, 'a failed init leaves the empty folder');
     is(setup(box, env, [empty]).exitCode, 0, 'an empty folder becomes a bundle');
   });
 });

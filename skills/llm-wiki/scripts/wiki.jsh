@@ -421,7 +421,10 @@ function useBundle(value, warn) {
     if (exists) fs.rmdirSync(root);
     fs.mkdirSync(path.dirname(root), { recursive: true });
     const made = okfJson(['init', root]);
-    if (made.status !== 0) die(`wiki: okf init ${root}: ${okfError(made)}`);
+    if (made.status !== 0) {
+      if (exists) fs.mkdirSync(root, { recursive: true });
+      die(`wiki: okf init ${root}: ${okfError(made)}`);
+    }
   } else if (!isBundle(root)) {
     die(`wiki: ${root} is not empty and holds no OKF concepts: name a new folder or a bundle`);
   }
