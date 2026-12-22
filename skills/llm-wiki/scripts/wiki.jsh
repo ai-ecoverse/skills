@@ -7,6 +7,9 @@ const NAME = 'llm-wiki';
 const HELP = `wiki — an Open Knowledge Format (OKF) knowledge base, with okf as its engine
 
 USAGE
+  wiki setup [path] [--json]        what is set up and what is missing, SLICC's dreams
+                                    included; with a path, make that bundle the root
+                                    (okf init creates it when there is none)
   wiki root                         the bundle root and where it came from
   wiki config [get|set|unset] [root] [path]
   wiki config path                  where the config file is
@@ -23,6 +26,7 @@ ENVIRONMENT
   WIKI_ROOT       the bundle root, below --root
   WIKI_CONFIG     the config file (default ~/.config/wiki/config.json)
   OKF_BIN         the okf program (default okf on PATH)
+  WIKI_SLICC_ROOT where wiki setup finds SLICC's etc/ and proc/ (default /)
 
 OKF
   wiki okf and the panel run okf (https://github.com/okfcli/okf). In SLICC,
@@ -31,8 +35,9 @@ OKF
   found" (exit 127); root, config, log and sprinkle work without okf.
 
 The root is --root, then WIKI_ROOT, then "root" in the config file. There is
-no built-in default. Exit status: 0 ok, 1 error, 2 usage error, 127 no okf;
-wiki okf exits with okf's status (1 validation, 2 I/O, 4 usage).`;
+no built-in default; wiki setup looks only at the config file, as SLICC does.
+Exit status: 0 ok, 1 error (wiki setup: something is missing), 2 usage error,
+127 no okf; wiki okf exits with okf's status (1 validation, 2 I/O, 4 usage).`;
 
 class Exit extends Error {
   constructor(code, message) {
@@ -111,7 +116,7 @@ const OKF_MISSING = 127;
 
 function okfMissing() {
   const where = process.env.OKF_BIN ? `OKF_BIN=${process.env.OKF_BIN}` : 'okf on PATH';
-  return `wiki: okf not found (${where}). wiki okf and the panel need it; wiki root, config, log and sprinkle don't. In SLICC, install this skill with pnpm in /opt/user, which brings okf (@ai-ecoverse/wasi-okf), or run: cd /opt/user && pnpm add @ai-ecoverse/wasi-okf. Elsewhere, put an okf build (https://github.com/okfcli/okf) on PATH or set OKF_BIN to it.`;
+  return `wiki: okf not found (${where}). wiki okf and the panel need it; wiki root, config, log and sprinkle don't. In SLICC, install this skill with pnpm in /opt/user (wiki setup prints the command), which brings okf (@ai-ecoverse/wasi-okf), or run: cd /opt/user && pnpm add @ai-ecoverse/wasi-okf. Elsewhere, put an okf build (https://github.com/okfcli/okf) on PATH or set OKF_BIN to it.`;
 }
 
 function okf(args) {
@@ -201,16 +206,220 @@ function sprinkleDir(arg) {
   return path.join(homeDir(), 'sprinkles', NAME);
 }
 
+function whichAll(bin) {
+  const paths = bin.includes('/')
+    ? [path.resolve(bin)]
+    : (process.env.PATH || '')
+        .split(':')
+        .filter(Boolean)
+        .map((dir) => path.join(dir, bin));
+  return paths.filter((p) => fs.existsSync(p));
+}
+
 function whichOkf() {
   const bin = okfBin();
-  if (bin.includes('/')) {
-    const abs = path.resolve(bin);
-    return { bin: abs, found: fs.existsSync(abs) };
+  const [first] = whichAll(bin);
+  if (first) return { bin: first, found: true };
+  return { bin: bin.includes('/') ? path.resolve(bin) : bin, found: false };
+}
+
+const MOUNTED = new Set(['fsa', 'hostfs']);
+const DREAM_MINUTES = 480;
+
+function sliccPath(rel) {
+  return path.join(process.env.WIKI_SLICC_ROOT || '/', rel);
+}
+
+function realPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
   }
-  for (const dir of (process.env.PATH || '').split(':')) {
-    if (dir && fs.existsSync(path.join(dir, bin))) return { bin: path.join(dir, bin), found: true };
+}
+
+function within(p, dir) {
+  return p.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
+}
+
+function installCommand() {
+  const folder = path.resolve(__dirname, '..');
+  const spec = folder.split('/').includes('node_modules')
+    ? '@ai-ecoverse/wasi-okf'
+    : shQuote(`file:${folder}`);
+  const sudo = process.getuid && process.getuid() === 0 ? '' : 'sudo ';
+  return `cd /opt/user && ${sudo}pnpm add ${spec}`;
+}
+
+function commandsCheck(slicc) {
+  const found = [['okf', whichAll(okfBin())], ...(slicc ? [['wiki', whichAll('wiki')]] : [])];
+  const names = (list) => list.map(([name]) => name).join(' and ');
+  const missing = found.filter(([, at]) => !at.length);
+  if (missing.length)
+    return {
+      state: 'missing',
+      text: `${names(missing)} not installed`,
+      fix: slicc
+        ? installCommand()
+        : 'put an okf build (https://github.com/okfcli/okf) on PATH or set OKF_BIN',
+    };
+  const home = realPath(homeDir());
+  const own = slicc ? found.filter(([, at]) => at.every((p) => within(realPath(p), home))) : [];
+  if (own.length)
+    return {
+      state: 'missing',
+      text: `${names(own)} only in your home, where SLICC's dreams can't run them`,
+      fix: installCommand(),
+    };
+  return { state: 'ok', text: found.map(([, at]) => at[0]).join(', ') };
+}
+
+function isBundle(root) {
+  if (fs.existsSync(path.join(root, 'index.md'))) return true;
+  const found = okfJson(['search', root]);
+  return found.status === 0 && Boolean(found.data?.results?.length);
+}
+
+function bundleCheck(root) {
+  if (!whichOkf().found) return { state: 'missing', text: `not checked: ${root} needs okf` };
+  if (!isBundle(root))
+    return {
+      state: 'missing',
+      text: `${root} holds no OKF concepts and no index.md`,
+      fix: 'wiki setup <a new or existing bundle folder>',
+    };
+  const r = okfJson(['validate', root]);
+  if (r.status === 0) return { state: 'ok', text: `${root} is valid OKF` };
+  return { state: 'missing', text: `${root}: ${okfError(r)}`, fix: 'wiki okf validate' };
+}
+
+function dreamSettings() {
+  const shared = sliccPath('etc/slicc/agent');
+  const file = path.join(
+    fs.existsSync(shared) ? shared : path.join(homeDir(), '.pi', 'agent'),
+    'settings.json'
+  );
+  let dream = {};
+  let problem = null;
+  try {
+    dream = JSON.parse(fs.readFileSync(file, 'utf8'))?.dream || {};
+  } catch (e) {
+    if (e.code !== 'ENOENT') problem = `can't read ${file}: ${e.message}`;
   }
-  return { bin, found: false };
+  return { file, dream, problem };
+}
+
+function mountType(real) {
+  let text = '';
+  try {
+    text = fs.readFileSync(sliccPath('proc/mounts'), 'utf8');
+  } catch {}
+  let best = { at: '', type: '' };
+  for (const line of text.split('\n')) {
+    const [, point, type] = line.split(' ');
+    if (!type) continue;
+    const at = point.replace(/\\([0-7]{3})/g, (_, n) => String.fromCharCode(parseInt(n, 8)));
+    if ((real === at || within(real, at)) && at.length >= best.at.length) best = { at, type };
+  }
+  return best.type;
+}
+
+function quietFor(minutes) {
+  return minutes % 60 ? `${minutes} minutes` : `${minutes / 60} hours`;
+}
+
+function dreamsCheck(root) {
+  const { file, dream, problem } = dreamSettings();
+  if (problem) return { state: 'missing', text: problem };
+  const minutes =
+    Number.isFinite(dream.idleMinutes) && dream.idleMinutes >= 0
+      ? dream.idleMinutes
+      : DREAM_MINUTES;
+  const real = realPath(root);
+  const listed = Array.isArray(dream.bundles)
+    ? dream.bundles.filter((b) => typeof b === 'string' && b.startsWith('/')).map(realPath)
+    : null;
+  if (listed && !listed.length)
+    return { state: 'off', text: `turned off by "dream": { "bundles": [] } in ${file}` };
+  if (minutes === 0)
+    return { state: 'off', text: `only on \`memory dream\`: dream.idleMinutes is 0 in ${file}` };
+  if (MOUNTED.has(mountType(real)))
+    return {
+      state: 'missing',
+      text: `${root} is a mounted folder of the computer, which SLICC's dreams can't write`,
+      fix: 'wiki setup ~/kb',
+    };
+  if (listed && !listed.includes(real))
+    return {
+      state: 'missing',
+      text: `${file} lists other bundles in dream.bundles`,
+      fix: `add ${JSON.stringify(real)} to "dream": { "bundles": [...] } in ${file}, as root`,
+    };
+  if (!listed) {
+    const mine = !process.getuid || fs.statSync(real).uid === process.getuid();
+    if (!within(real, realPath(homeDir())) || !mine)
+      return {
+        state: 'missing',
+        text: `${root} is not a folder you own in your home, so SLICC won't file into it unasked`,
+        fix: `wiki setup ~/kb, or set "dream": { "bundles": [${JSON.stringify(real)}] } in ${file}, as root`,
+      };
+  }
+  return {
+    state: 'ok',
+    text: `SLICC files into it after ${quietFor(minutes)} without a turn, or on \`memory dream\``,
+  };
+}
+
+function setupReport(warn) {
+  const slicc = fs.existsSync(sliccPath('etc/slicc'));
+  const checks = { commands: commandsCheck(slicc) };
+  const set = readConfig(warn).root;
+  const root = typeof set === 'string' && set ? set : null;
+  if (!root || !fs.existsSync(root)) {
+    checks.root = {
+      state: 'missing',
+      text: root ? `${root} (from ${configPath()}) does not exist` : 'no knowledge base yet',
+      fix: 'wiki setup ~/kb',
+    };
+  } else {
+    checks.root = { state: 'ok', text: `${root} (from ${configPath()})` };
+    checks.bundle = bundleCheck(root);
+    if (slicc) checks.dreams = dreamsCheck(root);
+  }
+  const ready = Object.values(checks).every((check) => check.state !== 'missing');
+  return { ready, root, checks };
+}
+
+function useBundle(value, warn) {
+  const root = path.resolve(value);
+  if (!whichOkf().found) die(okfMissing(), OKF_MISSING);
+  if (root === realPath(homeDir()) || within(realPath(homeDir()), root))
+    die(`wiki: ${root} is your home or above it: give the bundle a folder of its own`);
+  const exists = fs.existsSync(root);
+  if (exists && !fs.statSync(root).isDirectory()) die(`wiki: ${root} is not a directory`);
+  if (!exists || !fs.readdirSync(root).length) {
+    if (exists) fs.rmdirSync(root);
+    fs.mkdirSync(path.dirname(root), { recursive: true });
+    const made = okfJson(['init', root]);
+    if (made.status !== 0) die(`wiki: okf init ${root}: ${okfError(made)}`);
+  } else if (!isBundle(root)) {
+    die(`wiki: ${root} is not empty and holds no OKF concepts: name a new folder or a bundle`);
+  }
+  writeConfig({ ...readConfig(warn), root });
+}
+
+function cmdSetup(words, out, warn) {
+  const json = words.includes('--json');
+  const paths = words.filter((word) => word !== '--json');
+  if (paths.length > 1 || paths.some((word) => word.startsWith('-')))
+    die('usage: wiki setup [path] [--json]', 2);
+  if (paths.length) useBundle(paths[0], warn);
+  const report = setupReport(warn);
+  if (json) out(`${JSON.stringify(report, null, 2)}\n`);
+  else
+    for (const [name, { state, text, fix }] of Object.entries(report.checks))
+      out(`${name.padEnd(9)} ${state.padEnd(8)} ${text}${fix ? `\n${' '.repeat(19)}fix: ${fix}` : ''}\n`);
+  return report.ready ? 0 : 1;
 }
 
 function installSprinkle(dir, root, out, warn) {
@@ -410,6 +619,10 @@ function main(argv, io) {
   if (cmd === 'cgi') {
     cgi(rest[0], (s) => io.raw(s));
     return 0;
+  }
+  if (cmd === 'setup') {
+    if (rootFlag) die('usage: wiki setup [path] [--json]', 2);
+    return cmdSetup(rest, out, warn);
   }
   if (cmd === 'root') {
     const r = resolveRoot(rootFlag, warn);
