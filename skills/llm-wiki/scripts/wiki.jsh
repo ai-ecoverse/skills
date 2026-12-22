@@ -350,10 +350,10 @@ function agentTooOld() {
   try {
     const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
     const [major, minor] = version.split('.').map(Number);
-    const old = major < MOUNT_AGENT[0] || (major === MOUNT_AGENT[0] && minor < MOUNT_AGENT[1]);
-    return old ? version : null;
+    const fits = major > MOUNT_AGENT[0] || (major === MOUNT_AGENT[0] && minor >= MOUNT_AGENT[1]);
+    return fits ? null : version;
   } catch {
-    return null;
+    return `unknown (no version in ${file})`;
   }
 }
 

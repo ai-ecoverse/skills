@@ -111,11 +111,13 @@ test('dreams are missing for a bundle SLICC would refuse, and the fix says what 
     const mounts = `opfs / opfs rw 0 0\nfsa:1 ${real} fsa rw 0 0\n`;
     const list = { dream: { bundles: [box.kb] } };
     const env = slicc(box, { settings: list, mounts });
-    is(states(setup(box, env).report).dreams, 'ok', 'a mounted folder the owner listed');
     const agent = path.join(
       env.WIKI_SLICC_ROOT,
       'opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json'
     );
+    const unknown = setup(box, env).report.checks.dreams;
+    is(unknown.state, 'missing', 'an agent whose version is unknown');
+    ok(unknown.text.includes('this is unknown'), unknown.text);
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     for (const [version, state] of [
       ['10.5.1', 'missing'],
