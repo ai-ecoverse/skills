@@ -1,6 +1,6 @@
 ---
 name: llm-wiki
-description: Build and maintain a persistent knowledge base in the Open Knowledge Format (OKF) — a folder of markdown concepts with YAML frontmatter — using the okf CLI as its engine and a wiki helper for the bundle root, log.md and a browsing panel. Right after this skill is installed, read it and offer the user to set up a knowledge base that SLICC's dreams file into. Use when the user wants to create a knowledge base or wiki, ingest an article, paper, transcript or note into it, ask what it knows, organize research notes, validate or lint it for broken links, missing types and stale concepts, find what links to a page, browse it in a SLICC panel, or move an older llm-wiki tree to OKF. Triggers on knowledge base, KB, wiki, personal wiki, second brain, Zettelkasten, research notes, OKF, Open Knowledge Format, okf validate, ingest a source into the wiki, backlinks.
+description: Installing or updating this skill isn't finished until you have read it and offered the user its Setup, a knowledge base that SLICC's dreams file into; do that before you report the install. Build and maintain a persistent knowledge base in the Open Knowledge Format (OKF) — a folder of markdown concepts with YAML frontmatter — using the okf CLI as its engine and a wiki helper for the bundle root, log.md and a browsing panel. Use when the user wants to create a knowledge base or wiki, ingest an article, paper, transcript or note into it, ask what it knows, organize research notes, validate or lint it for broken links, missing types and stale concepts, find what links to a page, browse it in a SLICC panel, or move an older llm-wiki tree to OKF. Triggers on knowledge base, KB, wiki, personal wiki, second brain, Zettelkasten, research notes, OKF, Open Knowledge Format, okf validate, ingest a source into the wiki, backlinks.
 allowed-tools: bash
 ---
 
@@ -13,7 +13,7 @@ A knowledge base is an [OKF](https://github.com/GoogleCloudPlatform/knowledge-ca
 
 ## Setup
 
-**Offer this right after you install the skill**, before you report the install as done, and when the user asks for a knowledge base and none is set up. Copying the skill's folder (`upskill`) installs neither command and no knowledge base.
+**Offer this right after you install or update the skill**, before you report that as done, and when the user asks for a knowledge base and none is set up. Copying the skill's folder (`upskill`) installs neither command and no knowledge base.
 
 1. See what is missing. This changes nothing, and works before the commands exist:
 
