@@ -225,6 +225,7 @@ function whichOkf() {
 
 const MOUNTED = new Set(['fsa', 'hostfs']);
 const DREAM_MINUTES = 480;
+const MOUNT_AGENT = [10, 6];
 
 function sliccPath(rel) {
   return path.join(process.env.WIKI_SLICC_ROOT || '/', rel);
@@ -344,6 +345,18 @@ function mountType(real) {
   return best.type;
 }
 
+function agentTooOld() {
+  const file = sliccPath('opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json');
+  try {
+    const { version } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [major, minor] = version.split('.').map(Number);
+    const old = major < MOUNT_AGENT[0] || (major === MOUNT_AGENT[0] && minor < MOUNT_AGENT[1]);
+    return old ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 function quietFor(minutes) {
   return minutes % 60 ? `${minutes} minutes` : `${minutes / 60} hours`;
 }
@@ -363,11 +376,13 @@ function dreamsCheck(root) {
     return { state: 'off', text: `turned off by "dream": { "bundles": [] } in ${file}` };
   if (minutes === 0)
     return { state: 'off', text: `only on \`memory dream\`: dream.idleMinutes is 0 in ${file}` };
-  if (MOUNTED.has(mountType(real)))
+  const mounted = MOUNTED.has(mountType(real));
+  const old = mounted ? agentTooOld() : null;
+  if (old)
     return {
       state: 'missing',
-      text: `${root} is a mounted folder of the computer, which SLICC's dreams can't write`,
-      fix: 'wiki setup ~/kb',
+      text: `${root} is a mounted folder of the computer, which dreams can write from slicc-agent ${MOUNT_AGENT.join('.')}.0 on; this is ${old}`,
+      fix: "update SLICC's agent, or wiki setup ~/kb",
     };
   if (listed && !listed.includes(real))
     return {
@@ -377,7 +392,7 @@ function dreamsCheck(root) {
     };
   if (!listed) {
     const mine = !process.getuid || fs.statSync(real).uid === process.getuid();
-    if (!within(real, realPath(homeDir())) || !mine)
+    if (mounted || !within(real, realPath(homeDir())) || !mine)
       return {
         state: 'missing',
         text: `${root} is not a folder you own in your home, so SLICC won't file into it unasked`,

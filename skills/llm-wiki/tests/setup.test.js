@@ -109,9 +109,34 @@ test('dreams are missing for a bundle SLICC would refuse, and the fix says what 
 
     const real = fs.realpathSync(box.kb);
     const mounts = `opfs / opfs rw 0 0\nfsa:1 ${real} fsa rw 0 0\n`;
-    const mounted = setup(box, slicc(box, { settings: { dream: { bundles: [box.kb] } }, mounts }));
-    is(states(mounted.report).dreams, 'missing', 'a mounted folder, even when listed');
-    ok(mounted.report.checks.dreams.text.includes('mounted folder'));
+    const list = { dream: { bundles: [box.kb] } };
+    const env = slicc(box, { settings: list, mounts });
+    is(states(setup(box, env).report).dreams, 'ok', 'a mounted folder the owner listed');
+    const agent = path.join(
+      env.WIKI_SLICC_ROOT,
+      'opt/agent/node_modules/@ai-ecoverse/slicc-agent/package.json'
+    );
+    fs.mkdirSync(path.dirname(agent), { recursive: true });
+    for (const [version, state] of [
+      ['10.5.1', 'missing'],
+      ['9.9.0', 'missing'],
+      ['10.6.0', 'ok'],
+      ['11.0.0', 'ok'],
+    ]) {
+      fs.writeFileSync(agent, JSON.stringify({ version }));
+      is(states(setup(box, env).report).dreams, state, version);
+    }
+
+    const inHome = path.join(box.home, 'mounted');
+    fs.mkdirSync(inHome);
+    fs.writeFileSync(path.join(inHome, 'index.md'), '# KB\n');
+    const unlisted = slicc(box, {
+      mounts: `opfs / opfs rw 0 0\nfsa:1 ${fs.realpathSync(inHome)} fsa rw 0 0\n`,
+    });
+    fs.rmSync(path.join(unlisted.WIKI_SLICC_ROOT, 'etc/slicc/agent/settings.json'));
+    const asked = setup(box, unlisted, [inHome]).report.checks.dreams;
+    is(asked.state, 'missing', 'a mounted folder only the cone chose');
+    ok(asked.fix.includes('"bundles"'), asked.fix);
   });
 });
 
