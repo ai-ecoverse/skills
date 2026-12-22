@@ -26,14 +26,14 @@ A knowledge base is an [OKF](https://github.com/GoogleCloudPlatform/knowledge-ca
 3. On yes, as yourself and not with `sudo`, except for the install:
 
    ```bash
-   cd /opt/user && sudo pnpm add 'file:<this skill's folder>'   # the command step 1 printed: wiki, and okf from @ai-ecoverse/wasi-okf
-   wiki setup ~/kb                                              # creates the bundle, makes it the root, checks again
+   umask 022 && cd /opt/user && sudo pnpm add 'file:<this skill's folder>'   # the command step 1 printed: wiki, and okf from @ai-ecoverse/wasi-okf
+   cd ~ && umask 077 && wiki setup ~/kb                                      # creates the bundle, makes it the root, checks again
    ```
 
 4. Report what `wiki setup` printed. Setup is done when it exits 0. When it doesn't, follow the `fix:` lines; `dreams missing` means the knowledge base works but nothing is filed into it.
 
 - **Install for every user.** Dreams run as a user of their own, which can't run commands from a cone's `~/.local/share/pnpm`. Use `/opt/user` (or a root `pnpm add -g`), not your own `pnpm add -g`.
-- **Keep `file:`.** Without it pnpm only links the folder and leaves out okf. Run the command again after you update the skill.
+- **Keep `umask 022` and `file:`.** `sudo` keeps your umask, and a cone's is private, so without the first only root can run the commands (`Permission denied`). Without `file:` pnpm only links the folder and leaves out okf. Run the command again after you update the skill.
 - **A folder of the computer mounted in `/mnt` works as a knowledge base, but dreams can't write it.** Mounted folders have no groups to let the dream's user in.
 - **No dreams:** `wiki setup` links them for any bundle you own in your home. To keep the bundle without them, see [Dreams](#dreams-slicc).
 

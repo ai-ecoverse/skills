@@ -26,7 +26,7 @@ ENVIRONMENT
   WIKI_ROOT       the bundle root, below --root
   WIKI_CONFIG     the config file (default ~/.config/wiki/config.json)
   OKF_BIN         the okf program (default okf on PATH)
-  WIKI_SLICC_ROOT where wiki setup finds SLICC's etc/ and proc/ (default /)
+  WIKI_SLICC_ROOT where wiki setup finds SLICC's etc/, opt/ and proc/ (default /)
 
 OKF
   wiki okf and the panel run okf (https://github.com/okfcli/okf). In SLICC,
@@ -248,10 +248,30 @@ function installCommand() {
     ? '@ai-ecoverse/wasi-okf'
     : shQuote(`file:${folder}`);
   const sudo = process.getuid && process.getuid() === 0 ? '' : 'sudo ';
-  return `cd /opt/user && ${sudo}pnpm add ${spec}`;
+  return `umask 022 && cd /opt/user && ${sudo}pnpm add ${spec}`;
+}
+
+function privatePackages() {
+  const scope = sliccPath('opt/user/node_modules/@ai-ecoverse');
+  const dirs = [scope, path.join(scope, 'llm-wiki'), path.join(scope, 'wasi-okf')];
+  const closed = (dir) => {
+    try {
+      return (fs.statSync(dir).mode & 0o005) !== 0o005;
+    } catch (e) {
+      return e.code === 'EACCES';
+    }
+  };
+  return dirs.some(closed) ? scope : null;
 }
 
 function commandsCheck(slicc) {
+  const closed = slicc ? privatePackages() : null;
+  if (closed)
+    return {
+      state: 'missing',
+      text: `only root can read the packages in ${closed}`,
+      fix: `sudo chmod -R go+rX ${closed}`,
+    };
   const found = [['okf', whichAll(okfBin())], ...(slicc ? [['wiki', whichAll('wiki')]] : [])];
   const names = (list) => list.map(([name]) => name).join(' and ');
   const missing = found.filter(([, at]) => !at.length);

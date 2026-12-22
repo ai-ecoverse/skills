@@ -33,7 +33,9 @@ test('wiki setup without a path reports what is missing and changes nothing', as
     is(states(report), { commands: 'missing', root: 'missing' });
     ok(report.checks.commands.text.startsWith('okf'), report.checks.commands.text);
     ok(
-      /^cd \/opt\/user && (sudo )?pnpm add 'file:.*llm-wiki'$/.test(report.checks.commands.fix),
+      /^umask 022 && cd \/opt\/user && (sudo )?pnpm add 'file:.*llm-wiki'$/.test(
+        report.checks.commands.fix
+      ),
       report.checks.commands.fix
     );
     is(report.checks.root.fix, 'wiki setup ~/kb');
@@ -41,7 +43,10 @@ test('wiki setup without a path reports what is missing and changes nothing', as
     is(fs.readdirSync(box.home), [], 'nothing is created in the home');
     const text = box.run(['setup'], env);
     is(text.exitCode, 1);
-    ok(/^commands\s+missing\s+okf not installed\n\s+fix: cd /.test(text.stdout), text.stdout);
+    ok(
+      /^commands\s+missing\s+okf not installed\n\s+fix: umask 022 && cd /.test(text.stdout),
+      text.stdout
+    );
   });
 });
 
@@ -140,6 +145,22 @@ test("commands only in the user's home are missing: the dream's user can't run t
     const { report } = setup(box, { ...env, OKF_BIN: path.join(own, 'okf') });
     is(report.checks.commands.state, 'missing');
     ok(report.checks.commands.text.startsWith('okf only in your home'));
+  });
+});
+
+test('packages only root can read are missing, with the chmod that opens them', async () => {
+  await withBox(async (box) => {
+    const env = slicc(box);
+    const scope = path.join(env.WIKI_SLICC_ROOT, 'opt', 'user', 'node_modules', '@ai-ecoverse');
+    const okf = path.join(scope, 'wasi-okf');
+    fs.mkdirSync(okf, { recursive: true });
+    fs.chmodSync(scope, 0o755);
+    fs.chmodSync(okf, 0o755);
+    is(setup(box, env).report.checks.commands.state, 'ok');
+    fs.chmodSync(okf, 0o700);
+    const { report } = setup(box, env);
+    is(report.checks.commands.state, 'missing');
+    is(report.checks.commands.fix, `sudo chmod -R go+rX ${scope}`);
   });
 });
 

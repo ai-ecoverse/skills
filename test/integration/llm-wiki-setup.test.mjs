@@ -29,9 +29,9 @@ test('the copied llm-wiki skill says how to install its commands, and that comma
   assert.equal(first.status, 1, first.stderr);
   const { checks } = JSON.parse(first.stdout);
   assert.equal(checks.commands.text, 'okf and wiki not installed');
-  assert.equal(checks.commands.fix, `cd /opt/user && pnpm add 'file:${SKILL}'`);
+  assert.equal(checks.commands.fix, `umask 022 && cd /opt/user && pnpm add 'file:${SKILL}'`);
 
-  const add = await k.bash(checks.commands.fix);
+  const add = await k.bash(`umask 077; ${checks.commands.fix}`);
   assert.equal(add.status, 0, `${add.stdout}\n${add.stderr}`);
 
   const done = await k.run(['wiki', 'setup', '/home/cone/kb', '--json'], { env });
