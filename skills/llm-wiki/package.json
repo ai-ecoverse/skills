@@ -7,7 +7,7 @@
     "wiki": "scripts/wiki.jsh"
   },
   "dependencies": {
-    "@ai-ecoverse/wasi-okf": "0.6.0-1"
+    "@ai-ecoverse/wasi-okf": "0.7.0-1"
   },
   "files": [
     "scripts",
