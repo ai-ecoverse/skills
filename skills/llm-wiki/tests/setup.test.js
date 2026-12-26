@@ -120,9 +120,9 @@ test('dreams are missing for a bundle SLICC would refuse, and the fix says what 
     ok(unknown.text.includes('this is unknown'), unknown.text);
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     for (const [version, state] of [
-      ['10.5.1', 'missing'],
+      ['10.15.9', 'missing'],
       ['9.9.0', 'missing'],
-      ['10.6.0', 'ok'],
+      ['10.16.0', 'ok'],
       ['11.0.0', 'ok'],
     ]) {
       fs.writeFileSync(agent, JSON.stringify({ version }));

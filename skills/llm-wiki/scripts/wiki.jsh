@@ -225,7 +225,7 @@ function whichOkf() {
 
 const MOUNTED = new Set(['fsa', 'hostfs']);
 const DREAM_MINUTES = 480;
-const MOUNT_AGENT = [10, 6];
+const MOUNT_AGENT = [10, 16];
 
 function sliccPath(rel) {
   return path.join(process.env.WIKI_SLICC_ROOT || '/', rel);
