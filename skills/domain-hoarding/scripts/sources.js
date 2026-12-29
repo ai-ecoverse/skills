@@ -1,14 +1,13 @@
 // sources.js — the three evidence sources (+ TLD universe), each behind an
 // injected client so the tst suite can run offline. No sliccy:* requires here;
-// domain-hoarding.jsh wires in sliccy:http / sliccy:exec / fs.
+// domain-hoarding.jsh wires in sliccy:http / fs.
 //
 //   1. Instant Domain Search  GET /services/check   primary, EPP-backed, trust-graded
 //                             POST /services/bulk-check  premium price + isRegistered
 //   2. RDAP                   IANA bootstrap -> registry server; secondary
 //   3. WHOIS over HTTP        api.whois.vu JSON — conservative fallback only when IDS is
-//                             unsettled AND RDAP has no server / is inconclusive. Port-43 WHOIS
-//                             is unreachable from the SLICC runtime (no raw sockets).
-//   4. DNS NS via `dig`       weaker last resort (DoH; may itself be blocked)
+//                             unsettled AND RDAP has no server / is inconclusive.
+//   4. DNS NS over HTTPS      weaker last resort (may itself be blocked)
 
 const { BULK_SEED, CHECK_SEED, hashCode, parseTldList, toAscii } = require('./domains.js');
 
@@ -39,6 +38,8 @@ const RDAP_OVERRIDES = {
 };
 
 const WHOIS_URL = 'https://api.whois.vu/';
+const DOH_URL = 'https://cloudflare-dns.com/dns-query';
+const RCODES = { 1: 'FORMERR', 2: 'SERVFAIL', 4: 'NOTIMP', 5: 'REFUSED' };
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -91,10 +92,20 @@ async function readCache(fs, file, ttlMs, now) {
     return null;
   }
 }
+async function writePrivate(fs, dir, file, data) {
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${globalThis.crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify(data), { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true });
+    throw err;
+  }
+}
 async function writeCache(fs, dir, file, data) {
   try {
-    await fs.promises.mkdir(dir, { recursive: true });
-    await fs.promises.writeFile(file, JSON.stringify(data));
+    await writePrivate(fs, dir, file, data);
   } catch (_) {
     /* a cache that cannot be written only costs one refetch */
   }
@@ -209,10 +220,8 @@ function createIdsCache({ fs, file, dir, ttlMs, now = Date.now }) {
     async save() {
       if (!dirty || ttlMs <= 0) return;
       try {
-        await fs.promises.mkdir(dir, { recursive: true });
-        const d = data;
-        for (const k of Object.keys(d)) if (now() - d[k].ts > ttlMs) delete d[k];
-        await fs.promises.writeFile(file, JSON.stringify(d));
+        for (const k of Object.keys(data)) if (now() - data[k].ts > ttlMs) delete data[k];
+        await writePrivate(fs, dir, file, data);
       } catch (_) {
         /* losing the cache only costs a trust downgrade next time */
       }
@@ -611,28 +620,16 @@ function createWhois({
 }
 
 // ── DNS (weaker final fallback) ────────────────────────────────────────────────────────
-/**
- * `run(argv) -> Promise<{stdout, exitCode}>` (sliccy:exec.spawn). Uses the built-in
- * `dig <name> NS --json` (DoH under the hood). A failure on the first call trips a
- * breaker so a blocked DoH path costs one call, not hundreds.
- */
-function createDns({ run, capMs = 8000 }) {
+function createDns({ api, url = DOH_URL, capMs = 8000 }) {
   let broken = null;
   const stats = { calls: 0 };
 
-  function interpret(stdout) {
-    let j;
-    try {
-      j = JSON.parse(stdout);
-    } catch (_) {
-      return null;
-    }
-    const answers = [...(j.Answer || j.answer || []), ...(j.answers || [])];
-    if (answers.some((a) => a.type === 2 || a.type === 'NS')) return 'delegated';
-    const status = j.Status ?? j.status ?? j.rcode;
-    if (status === 3 || status === 'NXDOMAIN') return 'undelegated';
-    if (status === 0 || status === 'NOERROR') return 'undelegated';
-    return null;
+  function interpret(reply) {
+    const j = typeof reply === 'string' ? JSON.parse(reply) : reply;
+    if (!Number.isInteger(j?.Status)) throw new Error('unrecognised DNS-over-HTTPS reply');
+    if (j.Status !== 0 && j.Status !== 3)
+      return { status: 'inconclusive', error: `dns: ${RCODES[j.Status] ?? `rcode ${j.Status}`}` };
+    return { status: j.Answer?.some((a) => a.type === 2) ? 'delegated' : 'undelegated' };
   }
 
   async function lookup(domain, o = {}) {
@@ -641,31 +638,23 @@ function createDns({ run, capMs = 8000 }) {
     if (cap.ms <= 0) return { status: 'inconclusive', error: BUDGET_ERROR };
     stats.calls++;
     try {
-      const r = await timed(cap.ms, () => run(['dig', domain, 'NS', '--json']));
-      const verdict = r.exitCode === 0 ? interpret(r.stdout) : null;
-      if (verdict) return { status: verdict };
-      // SLICC's dig answers a non-zero rcode with exit 1 and only "dig: <name>: <RCODE>" on
-      // stderr (dig-command.ts). That is an answer about this name, not a broken DoH path.
-      const rcode = /dig: \S+: ([A-Z]+)\s*$/m.exec(String(r.stderr || ''))?.[1];
-      if (rcode === 'NXDOMAIN') return { status: 'undelegated' };
-      if (rcode) return { status: 'inconclusive', error: `dig: ${rcode}` };
-      broken = (r.stderr || r.stdout || `dig exit ${r.exitCode}`)
-        .toString()
-        .trim()
-        .split('\n')[0]
-        .slice(0, 100);
+      return interpret(
+        await timed(cap.ms, (signal) =>
+          api.get(url, { params: { name: domain, type: 'NS' }, signal })
+        )
+      );
     } catch (err) {
-      // Running out of budget says nothing about the DoH path: do not trip the breaker.
       if (cap.byBudget && err?.timeout) return { status: 'inconclusive', error: BUDGET_ERROR };
-      broken = String(err?.message || err).slice(0, 100);
+      broken = errText(err);
+      return { status: 'unavailable', error: broken };
     }
-    return { status: 'unavailable', error: broken };
   }
   return { lookup, interpret, stats };
 }
 
 module.exports = {
   DAY_MS,
+  DOH_URL,
   IANA_BOOTSTRAP,
   IDS_BATCH,
   PORKBUN_PRICING,
