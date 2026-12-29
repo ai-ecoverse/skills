@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/sessionize",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The sessionize CLI for jsh: Sessionize speaker and call-for-papers workflows (list sessions, inspect a CFP form, submit a talk, set the profile photo, archive sessions) on the session of a logged-in sessionize.com tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `sessionize` on PATH.",
+  "bin": {
+    "sessionize": "scripts/sessionize.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

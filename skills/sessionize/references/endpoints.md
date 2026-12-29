@@ -1,6 +1,6 @@
 # Sessionize endpoints & field reference
 
-All facts below were extracted from `/shared/sessionize-recording/submit.har`
+All facts below were extracted from a HAR recording
 (an in-progress CFP submission to the event **ai-native-devcon-nyc-2026**,
 Event.Id `25004`). Nothing here is guessed — where the recording did not
 contain a piece of information it is called out explicitly.
@@ -96,7 +96,7 @@ form-pair shape to both, which matched the 200 draft/submit calls.
 | `Session.Description` | `Last time in London…` | The abstract. |
 | `SpeakerMode` | `View` | |
 | `User.TagLine` | `Principal at Adobe` | Speaker tagline (from profile). |
-| `User.Bio` | `Lars Trieloff has…` | Bio. **Must be ≥ 300 chars** (validation). |
+| `User.Bio` | (your bio) | Bio. **Must be ≥ 300 chars** (validation). |
 | `User.ProfilePicture` | `55c25d11-…jpg` | Existing profile photo id. |
 | `User.ProfilePicturePreview` | `https://cdn.sessionize.com/image/…` | |
 | `SpeakerLinks[n].Type` / `.Url` | `Twitter`,`LinkedIn`,`Blog`,`Company_Website` | Repeated block. |
@@ -204,7 +204,7 @@ endpoint.
 
 ## Speaker photo upload (`sessionize photo`)
 
-Source: `/shared/sessionize-photo-recording/` — `fileupload.har` (the real
+Source: two HAR recordings — `fileupload.har` (the real
 `POST /fileUpload`), `profile-save.har` (the real `POST /app/speaker/profile`),
 and `profile-save-body.txt` (the exact 4200-byte, 114-param save body).
 
@@ -222,10 +222,8 @@ profile yet).
 - Response (200): `{"filename":"<serverId>.png"}` — e.g.
   `{"filename":"BdccmZL2b4fJcjNn5SQgca.png"}`. Capture that `filename`.
 
-`browser.fetch` JSON-stringifies object bodies and can't carry a `Blob`/`FormData`,
-so the skill issues this POST from inside the page via `evalAsync` (base64 bytes
-baked in as a literal, reconstructed to a `Blob`→`File`→`FormData`) — the same
-technique as the `concur` receipt upload.
+The upload runs in-page via `evalAsync`, with the base64 bytes as a literal that
+is turned into a `Blob` and a `FormData` there.
 
 ### Step 2 — `POST /app/speaker/profile`
 
