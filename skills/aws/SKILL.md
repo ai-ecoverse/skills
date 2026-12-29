@@ -36,7 +36,7 @@ which load the signer from `scripts/lib/` next to them.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which aws aws-ext
+command -v aws aws-ext
 ```
 
 `aws-ext` runs `aws` for every Cost Explorer call, so both must be on `PATH`.

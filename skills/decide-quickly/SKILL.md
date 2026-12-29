@@ -30,7 +30,7 @@ This skill is an npm package: `package.json` `bin` maps `kev` and `cua-s1` to th
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which kev cua-s1
+command -v kev cua-s1
 ```
 
 ## First run

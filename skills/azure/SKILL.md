@@ -39,7 +39,7 @@ portal tab.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which az az-ext
+command -v az az-ext
 ```
 
 `az-ext` runs `az login --from-tab` and `az account list` when it needs a token

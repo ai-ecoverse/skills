@@ -22,7 +22,7 @@ This skill is an npm package: `package.json` `bin` maps `apple-music` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which apple-music
+command -v apple-music
 ```
 
 ## Prerequisites

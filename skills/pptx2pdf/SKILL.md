@@ -25,7 +25,7 @@ This skill is an npm package: `package.json` `bin` maps `pptx2pdf` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which pptx2pdf
+command -v pptx2pdf
 ```
 
 ## Usage

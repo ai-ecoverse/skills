@@ -22,7 +22,7 @@ it, and it depends on `@ai-ecoverse/sliccy-browser` for the tab.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which jira
+command -v jira
 ```
 
 ## Quick start

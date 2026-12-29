@@ -29,7 +29,7 @@ next to it. Its dependency brings the `open` command.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which pptx
+command -v pptx
 ```
 
 ## Create a presentation

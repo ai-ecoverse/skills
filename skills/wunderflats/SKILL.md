@@ -32,7 +32,7 @@ This skill is an npm package: `package.json` `bin` maps `wunderflats` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which wunderflats
+command -v wunderflats
 ```
 
 ## Requirements

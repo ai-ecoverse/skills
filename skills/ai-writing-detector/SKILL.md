@@ -14,7 +14,7 @@ This skill is an npm package: `package.json` `bin` maps `check-ai-words`,
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which check-ai-words check-ai-patterns check-llm-cliches pangram
+command -v check-ai-words check-ai-patterns check-llm-cliches pangram
 ```
 
 ## Analysis Workflow

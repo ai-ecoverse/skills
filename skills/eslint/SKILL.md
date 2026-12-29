@@ -32,7 +32,7 @@ are its dependencies, so pnpm installs them with it.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which eslint
+command -v eslint
 ```
 
 A config that imports packages — `@eslint/js`, `eslint/config`, plugins,

@@ -28,7 +28,7 @@ next to it. It needs no other package.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which search
+command -v search
 ```
 
 ## Authentication

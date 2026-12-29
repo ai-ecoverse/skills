@@ -26,7 +26,7 @@ This skill is an npm package: `package.json` `bin` maps `speck` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which speck
+command -v speck
 ```
 
 ## Commands

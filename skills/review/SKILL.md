@@ -28,7 +28,7 @@ and references ship in the same package (`files`). Its one dependency,
 
 ```bash
 cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: the review command
-which review
+command -v review
 review install                                    # the panel, in ~/sprinkles/review
 panel open sprinkle:review                        # your cone becomes its owner
 ```

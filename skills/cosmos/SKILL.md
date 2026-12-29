@@ -33,7 +33,7 @@ This skill is an npm package: `package.json` `bin` maps `cosmos` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>   # or on a host: npm install -g <this skill's folder>
-which cosmos
+command -v cosmos
 ```
 
 ## Requirements

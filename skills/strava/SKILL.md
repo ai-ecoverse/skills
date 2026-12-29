@@ -24,7 +24,7 @@ This skill is an npm package: `package.json` `bin` maps `strava` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which strava
+command -v strava
 ```
 
 ## Usage

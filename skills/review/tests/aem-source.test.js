@@ -1,11 +1,13 @@
-import test, { is, ok } from 'tst';
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import test, { is, ok } from 'tst';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const reviewSource = fs.readFileSync(path.join(__dirname, '../scripts/review'), 'utf8')
+const reviewSource = fs
+  .readFileSync(path.join(__dirname, '../scripts/review'), 'utf8')
   .replace(/^#!.*/, '');
 // Live SLICC CI installs only the skill under test. Cross-skill aemCard
 // fixtures need skills/aem; skip those cases when it is absent.
@@ -69,7 +71,12 @@ async function review(
   let stderr = '';
   let code = 0;
   const calls = [];
-  const exec = Object.assign(async () => ({ exitCode: 0 }), {
+  const shell = [];
+  const onPath = async (command) => {
+    shell.push(command);
+    return { exitCode: command.startsWith('command -v ') ? 0 : 127 };
+  };
+  const exec = Object.assign(onPath, {
     spawn: async (argv) => {
       calls.push(argv);
       return spawn(argv);
@@ -126,7 +133,7 @@ async function review(
     if (error.name !== 'NodeExitError') throw error;
     code = error.exitCode;
   }
-  return { code, stdout, stderr, calls };
+  return { code, stdout, stderr, calls, shell };
 }
 
 aemOnly('sweep and enrichment IDs keep identical paths in different sites separate', async () => {
@@ -203,9 +210,7 @@ for (const failAction of ['ensure-item', 'add-findings', null]) {
       };
     });
     is(result.code, failAction ? 1 : 0);
-    ok(
-      result.calls.some((argv) => argv[0] === 'sprinkle' && JSON.parse(argv[3]).id === 'second')
-    );
+    ok(result.calls.some((argv) => argv[0] === 'sprinkle' && JSON.parse(argv[3]).id === 'second'));
     ok((failAction ? /pushed 1 card\(s\).*1 failed/ : /pushed 2 card\(s\)/).test(result.stderr));
   });
 }
@@ -240,6 +245,15 @@ test('ingest without a label preserves an existing label; AEM defaults to Publis
     const message = JSON.parse(result.calls.find((argv) => argv[0] === 'sprinkle')[3]);
     is(message.primaryActionLabel, source === 'aem-ext' ? 'Publish' : undefined);
   }
+});
+
+test('ingest without a source looks for the known ones with command -v', async () => {
+  const result = await review('ingest', { path: '/draft.md' });
+  is(result.shell, ["command -v 'pangram'", "command -v 'check-llm-cliches'"]);
+  is(
+    result.calls.filter((argv) => argv[1] === '--help'),
+    []
+  );
 });
 
 test('sweep dry-run and delivered cards use the same label precedence', async () => {
@@ -302,21 +316,18 @@ test('ingest and sweep stamp the filing cone from TMPDIR on ensure-item', async 
   );
   is(sweep.code, 0);
   const sweepMsg = JSON.parse(
-    sweep.calls.find((argv) => argv[0] === 'sprinkle' && JSON.parse(argv[3]).action === 'ensure-item')[3]
+    sweep.calls.find(
+      (argv) => argv[0] === 'sprinkle' && JSON.parse(argv[3]).action === 'ensure-item'
+    )[3]
   );
   is(sweepMsg.cone, 'cone-adobe');
 });
 
 test('ingest omits cone when TMPDIR is unset', async () => {
-  const result = await review(
-    'ingest',
-    { path: '/draft.md' },
-    ['custom'],
-    async (argv) => ({
-      exitCode: 0,
-      stdout: argv[0] === 'custom' ? JSON.stringify({ source: 'custom' }) : '',
-    })
-  );
+  const result = await review('ingest', { path: '/draft.md' }, ['custom'], async (argv) => ({
+    exitCode: 0,
+    stdout: argv[0] === 'custom' ? JSON.stringify({ source: 'custom' }) : '',
+  }));
   const message = JSON.parse(result.calls.find((argv) => argv[0] === 'sprinkle')[3]);
   is(message.cone, undefined);
 });

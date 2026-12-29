@@ -22,7 +22,7 @@ API token is stored.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which fastly fastly-ext
+command -v fastly fastly-ext
 ```
 
 `fastly-ext` runs `fastly api` for every request, so both must be on `PATH`.

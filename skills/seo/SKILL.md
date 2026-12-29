@@ -24,7 +24,7 @@ slicc-cdp.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which search-console
+command -v search-console
 ```
 
 ## Commands

@@ -32,7 +32,7 @@ the other poppler tools, `qpdf`, and `open`.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which pdf-text pdfinfo qpdf
+command -v pdf-text pdfinfo qpdf
 ```
 
 On a host, `npm install -g` this folder and install poppler and qpdf with your

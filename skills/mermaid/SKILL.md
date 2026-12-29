@@ -27,7 +27,7 @@ page runs. Nothing is bundled at render time.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which mermaid
+command -v mermaid
 ```
 
 On a host, `npm install -g` this folder and run `mermaid` with

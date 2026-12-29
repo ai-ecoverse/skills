@@ -35,7 +35,7 @@ depends on `@ai-ecoverse/sliccy-browser` for the Signal page.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which signal
+command -v signal
 ```
 
 ## Setup

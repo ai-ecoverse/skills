@@ -35,7 +35,7 @@ This skill is an npm package: `package.json` `bin` maps `gh` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which gh
+command -v gh
 ```
 
 ## Authentication

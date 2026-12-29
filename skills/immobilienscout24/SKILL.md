@@ -30,7 +30,7 @@ This skill is an npm package: `package.json` `bin` maps `immobilienscout24` to t
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which immobilienscout24
+command -v immobilienscout24
 ```
 
 ## Auth model
