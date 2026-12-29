@@ -2,6 +2,11 @@
 // Domain Search request hash. No I/O, no sliccy:*, so it is unit-testable.
 
 const LABEL_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const NUMERIC_TLD_RE = /(^|\.)(\d+|0x[\da-f]*)\.*$/i;
+
+function isNumericTld(tld) {
+  return NUMERIC_TLD_RE.test(tld);
+}
 
 /** IDN -> punycode via the WHATWG URL parser; null when the host is not parseable. */
 function toAscii(host) {
@@ -46,7 +51,7 @@ function normalizeTld(raw) {
     .toLowerCase()
     .replace(/^\.+|\.+$/g, '');
   if (!s) throw new Error('empty TLD');
-  const ascii = toAscii(s);
+  const ascii = isNumericTld(s) ? null : toAscii(s);
   if (!ascii || !ascii.split('.').every((p) => LABEL_RE.test(p))) {
     throw new Error(`"${raw}" is not a valid TLD`);
   }
@@ -114,7 +119,7 @@ function parseTldList(text) {
   const seen = new Set();
   for (const line of String(text || '').split(/\r?\n/)) {
     const t = line.replace(/#.*/, '').trim();
-    if (!t) continue;
+    if (!t || isNumericTld(t)) continue;
     const tld = normalizeTld(t);
     if (!seen.has(tld)) {
       seen.add(tld);
@@ -170,6 +175,7 @@ module.exports = {
   CHECK_SEED,
   LABEL_RE,
   hashCode,
+  isNumericTld,
   normalizeLabel,
   normalizeTld,
   parseDomainFile,

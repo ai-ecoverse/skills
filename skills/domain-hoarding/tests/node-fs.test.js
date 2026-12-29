@@ -20,7 +20,12 @@ const ASSETS = '/opt/user/node_modules/@ai-ecoverse/domain-hoarding/assets';
 const OFFLINE = ['--no-rdap', '--no-dns', '--no-whois', '--no-premium', '--quiet'];
 const PRICING = {
   status: 'SUCCESS',
-  pricing: { com: { registration: '11.08' }, aaa: {} },
+  pricing: {
+    1: { registration: '20.00' },
+    247: {},
+    com: { registration: '11.08' },
+    aaa: {},
+  },
 };
 
 const inuse = (names) => names.map((name) => ({ name, availability: 'inuse', trust: 'high' }));

@@ -97,8 +97,10 @@ makes `scan --all` deterministic, offline-capable and comparable with the old CS
 `--live-tlds` (with `--all` or `tlds`) instead POSTs `{}` to Porkbun's **public, unauthenticated**
 `https://api.porkbun.com/api/json/v3/pricing/get`: 911 TLDs on 2026-10-08, a strict superset of the
 snapshot (all 636 present, 275 extra — mostly brand/new gTLDs IDS may not cover), each with a
-registration price (reported as `porkbunUsd`). Cached 24 h; `--no-cache` bypasses. To refresh the shipped
-snapshot: `domain-hoarding tlds --live-tlds > new.txt` and review the diff.
+registration price (reported as `porkbunUsd`). Cached 24 h; `--no-cache` bypasses. Its all-digit entries
+(seven on 2026-12-29, such as `1`, `247` and `666888`) are skipped: no DNS TLD is numeric, and the URL
+parser reads one as an IPv4 address (`1` → `0.0.0.1`). To refresh the shipped snapshot:
+`domain-hoarding tlds --live-tlds > new.txt` and review the diff.
 
 ## 5. Politeness
 

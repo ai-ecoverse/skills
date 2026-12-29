@@ -9,7 +9,14 @@
 //                             unsettled AND RDAP has no server / is inconclusive.
 //   4. DNS NS over HTTPS      weaker last resort (may itself be blocked)
 
-const { BULK_SEED, CHECK_SEED, hashCode, parseTldList, toAscii } = require('./domains.js');
+const {
+  BULK_SEED,
+  CHECK_SEED,
+  hashCode,
+  isNumericTld,
+  parseTldList,
+  toAscii,
+} = require('./domains.js');
 
 const IDS_BATCH = 100; // same chunk size the site itself uses for /services/check
 const PORKBUN_PRICING = 'https://api.porkbun.com/api/json/v3/pricing/get';
@@ -143,7 +150,7 @@ async function loadTlds({
   const prices = {};
   const tlds = [];
   for (const [tld, p] of Object.entries(data.pricing)) {
-    const n = toAscii(tld);
+    const n = isNumericTld(tld) ? null : toAscii(tld);
     if (!n) continue;
     tlds.push(n);
     const usd = Number.parseFloat(p?.registration);
