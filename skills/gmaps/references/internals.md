@@ -10,7 +10,7 @@ web app sends, replay it, then minimise it.
    come from one request:
    `GET https://www.google.com/maps/preview/directions?authuser=0&hl=en&gl=de&pb=<~120 tokens>`
    (the `MapsWizUi/data/batchexecute` calls are unrelated UI RPCs).
-2. **Replayed from sandbox `curl` with no cookies: HTTP 200, same data.** So no
+2. **Replayed from a plain `curl` with no cookies: HTTP 200, same data.** So no
    session, key or browser tab is needed; plain `fetch()` from the `.jsh` works.
 3. Captured once per mode. Only three tokens differed: the mode, a session id
    (`!15m3!1s…`) and a signed viewport token (`!50s…`), and the last two are
@@ -76,9 +76,8 @@ string, which is locale-formatted.
   query string, and `j[0][1]` must be absent or an array. Otherwise the result is
   `unexpected response layout`, never a quiet "no route" (Codex review, PR #476).
 - Some requests never answer: measured 2026-10-06, Munich Hbf → Freising and London → Oxford
-  (driving) hung for minutes while other routes answered in ~1 s. The realm `fetch` ignores
-  `AbortSignal.timeout()` (measured: a 4 s signal never fired), so request and body read are raced
-  against a 20 s timer (`GMAPS_TIMEOUT_MS` overrides it, which the tests use).
+  (driving) hung for minutes while other routes answered in ~1 s. Request and body read share one
+  `AbortSignal.timeout()` of 20 s (`GMAPS_TIMEOUT_MS` overrides it, which the tests use).
 - Unknown place: HTTP 200 with routes empty and that waypoint's coordinates
   null → `can't find "<query>"`.
 - No route (Munich → New York by car): coordinates present, routes empty.

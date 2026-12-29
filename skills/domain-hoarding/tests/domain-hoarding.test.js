@@ -1,7 +1,5 @@
 // tst suite for the pure modules behind domain-hoarding.jsh.
 //
-//   tst skills/domain-hoarding/tests/domain-hoarding.test.js
-//
 // Offline and deterministic: every network source is an injected fake. Imports are
 // literal relative specifiers (CLAUDE.md §16). The assertions that matter most are the
 // ones that pin the tier rules — in particular "RDAP 404 is never available".
@@ -13,6 +11,7 @@ import * as domainsMod from '../scripts/domains.js';
 import * as pipelineMod from '../scripts/pipeline.js';
 import * as renderMod from '../scripts/render.js';
 import * as sourcesMod from '../scripts/sources.js';
+import { nodeFs } from './node-fs.js';
 
 const { parseArgv, parseList, scanTlds } = argvMod.default || argvMod;
 const { TIERS, classify, glyph } = classifyMod.default || classifyMod;
@@ -392,31 +391,44 @@ test('RDAP: 5xx is inconclusive; circuit breaker stops hammering a failing host'
   is(hits.length, 3);
   ok(out[4].error.includes('backed off'));
 });
-test('DNS: NS answer -> delegated; NXDOMAIN -> undelegated; tool failure trips the breaker once', async () => {
-  let calls = 0;
-  const dns = createDns({
-    run: async () => {
-      calls++;
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({ Status: 0, Answer: [{ type: 2, data: 'ns1.x.' }] }),
-      };
-    },
+test('DNS: NS over HTTPS decides delegation, and one transport failure trips the breaker', async () => {
+  const asked = [];
+  const answering = (reply) =>
+    createDns({
+      api: {
+        get: async (url, o) => {
+          asked.push([url, o.params]);
+          return reply;
+        },
+      },
+    });
+  const held = JSON.stringify({ Status: 0, Answer: [{ type: 2, data: 'ns1.x.' }] });
+  is(await answering(held).lookup('a.com'), { status: 'delegated' });
+  is(asked, [['https://cloudflare-dns.com/dns-query', { name: 'a.com', type: 'NS' }]]);
+  is(await answering({ Status: 3 }).lookup('a.com'), { status: 'undelegated' });
+  is(await answering({ Status: 0, Authority: [{ type: 6 }] }).lookup('a.com'), {
+    status: 'undelegated',
   });
-  is((await dns.lookup('a.com')).status, 'delegated');
-  is(calls, 1);
-  const nx = createDns({ run: async () => ({ exitCode: 0, stdout: '{"Status":3}' }) });
-  is((await nx.lookup('a.com')).status, 'undelegated');
   let n = 0;
   const broken = createDns({
-    run: async () => {
-      n++;
-      return { exitCode: 1, stdout: '', stderr: 'dig: Proxy fetch failed' };
+    api: {
+      get: async () => {
+        n++;
+        throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+      },
     },
   });
-  is((await broken.lookup('a.com')).status, 'unavailable');
-  is((await broken.lookup('b.com')).status, 'unavailable');
+  is(await broken.lookup('a.com'), { status: 'unavailable', error: 'HTTP 503' });
+  is(await broken.lookup('b.com'), { status: 'unavailable', error: 'HTTP 503' });
   is(n, 1);
+});
+test('DNS: a reply that is no DNS answer trips the breaker instead of reading as undelegated', async () => {
+  for (const reply of ['<html>blocked</html>', '{}', null]) {
+    const dns = createDns({ api: { get: async () => reply } });
+    is((await dns.lookup('a.com')).status, 'unavailable', JSON.stringify(reply));
+    await dns.lookup('b.com');
+    is(dns.stats.calls, 1, JSON.stringify(reply));
+  }
 });
 
 // ── pipeline ─────────────────────────────────────────────────────────────────
@@ -885,20 +897,7 @@ test('WHOIS client: a hung service is capped, not waited on', async () => {
   ok(r.error.includes('timed out'));
 });
 test('IDS answer cache: a repeat ask never downgrades a remembered high answer', async () => {
-  const files = {};
-  // Node's fs shape (fs.promises), as slicc-jsh and SLICC 6 both serve it (#487).
-  const fs = {
-    promises: {
-      readFile: async (f) => {
-        if (!(f in files)) throw new Error('ENOENT');
-        return files[f];
-      },
-      writeFile: async (f, d) => {
-        files[f] = d;
-      },
-      mkdir: async () => {},
-    },
-  };
+  const fs = nodeFs();
   const cache = createIdsCache({ fs, file: '/c/ids.json', dir: '/c', ttlMs: 60000 });
   let calls = 0;
   const api = {
@@ -1006,7 +1005,7 @@ test('the --budget deadline cuts off a lookup already in flight, in every second
     sleep: async () => {},
     capMs: 30000,
   });
-  const dns = createDns({ run: hang, capMs: 30000 });
+  const dns = createDns({ api: { get: hang }, capMs: 30000 });
   for (const [name, call] of [
     ['rdap', (o) => rdap.lookup('a.de', 'de', o)],
     ['whois', (o) => whois.lookup('a.de', o)],
@@ -1018,7 +1017,7 @@ test('the --budget deadline cuts off a lookup already in flight, in every second
     is(r.status, 'inconclusive', name);
     is(r.error, 'time budget exhausted (--budget)', name);
   }
-  // a budget cut is not a DoH failure: the breaker stays closed, the next call asks dig again
+  // a budget cut is not a DoH failure: the breaker stays closed, the next call asks again
   await dns.lookup('b.de', { deadline: Date.now() + 20 });
   is(dns.stats.calls, 2);
 });
@@ -1052,31 +1051,13 @@ test('gather hands the deadline to the source, so one hung registry cannot outla
 });
 
 // ── review fixes (Claude review on ai-ecoverse/skills#482) ─────────────────────
-test("DNS: SLICC dig's NXDOMAIN (exit 1, rcode on stderr) is undelegated and keeps DNS on", async () => {
-  const replies = {
-    'gone.zz': { exitCode: 1, stdout: '', stderr: 'dig: gone.zz: NXDOMAIN\n' },
-    'odd.zz': { exitCode: 1, stdout: '', stderr: 'dig: odd.zz: SERVFAIL\n' },
-    'held.zz': {
-      exitCode: 0,
-      stdout: JSON.stringify({ Status: 0, Answer: [{ type: 2 }] }),
-      stderr: '',
-    },
-  };
-  const dns = createDns({ run: async (argv) => replies[argv[1]] });
-  is(await dns.lookup('gone.zz'), { status: 'undelegated' });
-  is(await dns.lookup('odd.zz'), { status: 'inconclusive', error: 'dig: SERVFAIL' });
-  is(await dns.lookup('held.zz'), { status: 'delegated' });
-  is(dns.stats.calls, 3);
-  const broken = createDns({
-    run: async () => ({
-      exitCode: 1,
-      stdout: '',
-      stderr: 'dig: lookup failed: 503 Service Unavailable\n',
-    }),
+test('DNS: an rcode other than NXDOMAIN is inconclusive and keeps DNS on', async () => {
+  const dns = createDns({
+    api: { get: async (_url, o) => ({ Status: o.params.name === 'odd.zz' ? 2 : 3 }) },
   });
-  is((await broken.lookup('a.zz')).status, 'unavailable');
-  is((await broken.lookup('b.zz')).status, 'unavailable');
-  is(broken.stats.calls, 1, 'a transport failure trips the breaker');
+  is(await dns.lookup('odd.zz'), { status: 'inconclusive', error: 'dns: SERVFAIL' });
+  is(await dns.lookup('gone.zz'), { status: 'undelegated' });
+  is(dns.stats.calls, 2);
 });
 
 test('--budget starts after the IDS stage: a slow IDS does not use up the secondary sources', async () => {
@@ -1139,21 +1120,7 @@ test('WHOIS "no" with registration data is registered even beside terms-of-use b
 });
 
 test('IDS answer cache: a later "missing" or no-trust reply does not erase a remembered high answer', async () => {
-  const files = {};
-  // Node's fs shape (fs.promises), as slicc-jsh and SLICC 6 both serve it (#487).
-  const fsStub = {
-    promises: {
-      readFile: async (f) => {
-        if (!(f in files)) throw new Error('ENOENT');
-        return files[f];
-      },
-      writeFile: async (f, d) => {
-        files[f] = d;
-      },
-      mkdir: async () => {},
-    },
-  };
-  const cache = createIdsCache({ fs: fsStub, file: '/c/ids.json', dir: '/c', ttlMs: 60000 });
+  const cache = createIdsCache({ fs: nodeFs(), file: '/c/ids.json', dir: '/c', ttlMs: 60000 });
   await cache.merge('live.dev', { availability: 'available', trust: 'high' });
   const kept = await cache.merge('live.dev', { availability: 'missing', trust: 'none' });
   is(kept.availability, 'available');

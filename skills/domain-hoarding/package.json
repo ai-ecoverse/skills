@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/domain-hoarding",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The domain-hoarding CLI for jsh: is a domain name available to register, and on which TLDs are all of several names available. Asks Instant Domain Search, RDAP, WHOIS over HTTP and DNS over HTTPS, and grades each answer. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `domain-hoarding` on PATH.",
+  "bin": {
+    "domain-hoarding": "scripts/domain-hoarding.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "assets",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

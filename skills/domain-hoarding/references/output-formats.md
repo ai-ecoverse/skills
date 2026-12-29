@@ -55,6 +55,8 @@ old and new files can be joined on `domain`. `tier` replaces its `classification
 brief's tier names (`unavailable` → `taken-reserved-blocked`, `unregistered-rdap-check-at-registrar`
 → `unregistered-needs-confirmation`).
 
+`tlds --csv` prints `tld,porkbun_usd`; the price is empty without `--live-tlds`.
+
 ## Exit codes
 
 | Code | Meaning |

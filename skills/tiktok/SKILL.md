@@ -19,6 +19,18 @@ allowed-tools: bash
 Drive TikTok from the command line via its own web API. Covers search, video
 stats, comments, a creator's videos, notifications/activity, and direct messages.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `tiktok` to the
+`#!/usr/bin/env jsh` script `scripts/tiktok.jsh`. It depends on
+`@ai-ecoverse/sliccy-browser` for the tab and on `mediabunny` to read a video's
+dimensions before `post` uploads it.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+tiktok --help
+```
+
 ## Prerequisite
 
 The user must be **logged into www.tiktok.com in the browser**. Every command
@@ -41,14 +53,12 @@ TikTok protects its own `/api/*` JSON endpoints with anti-bot request signatures
 (`X-Bogus` / `X-Gnarly` / `X-Dynosaur` / `msToken`). Those are injected
 **automatically** by TikTok's own `webmssdk` bundle, which hooks `window.fetch`
 **in the page's main world**. So the skill issues each API call *from inside the
-logged-in tab's main world* (via `playwright-cli eval-file`) — the interceptor
-then signs the request for us.
+logged-in tab's main world* (`browser.evalAsync`) — the interceptor then signs
+the request for us.
 
 - A plain Node `fetch()` is rejected (unsigned, wrong origin, no cookies).
-- `browser.evalAsync` runs in an *isolated* world where the `fetch` hook is
-  absent, so signature-required endpoints (e.g. a creator's video list) fail
-  with `status_code 10201` / HTTP 400. This skill deliberately uses
-  `eval-file` (main world) for all API calls.
+- Code in an *isolated* world misses the `fetch` hook, so signature-required
+  endpoints (e.g. a creator's video list) fail with `status_code 10201` / HTTP 400.
 - The web API id is always `aid=1988`. Do **not** read `appId` from the page's
   app-context: some pages (e.g. `/messages`) report `appId=1233`, which fails
   signing.
@@ -60,6 +70,10 @@ See `references/endpoints.md` for the discovered endpoints and `references/notes
 for the full set of gotchas.
 
 ## Commands
+
+Every command takes `--json` (`whoami`, `monday`, `api` and `studio user` always
+print JSON). List commands print TikTok's raw answer. A failure exits non-zero
+with the message on stderr, also with `--json`.
 
 ```
 tiktok whoami                                    # logged-in account
@@ -121,7 +135,7 @@ tiktok api /tiktok/v1/analytics/insights/ --bare \
 tiktok api /some/endpoint/ --method POST --data '{"foo":"bar"}' --include
 ```
 
-Flags: `--method/-X`, repeatable `--query/-q k=v`, `--data/-d <json>`,
+Flags: `--method/-X <verb>`, repeatable `--query/-q k=v`, `--data/-d <json>`,
 `--bare` (skip common params), `--raw` (don't pretty-print), `--include/-i`
 (print `HTTP <status>` to stderr). Exits non-zero on HTTP ≥ 400 or a non-zero
 `status_code`.
@@ -199,7 +213,7 @@ tiktok post clip.mp4 --no-comment --no-duet --no-stitch --json
 | `--no-comment` | comments allowed | `allow_comment: 0` |
 | `--no-duet` | see note | `allow_duet: 0` |
 | `--no-stitch` | see note | `allow_stitch: 0` |
-| `--json` | off | machine-readable result (`item_id`, `project_id`, `url`, `video_id`, dimensions, crc32) |
+| `--json` | off | machine-readable result on stdout, progress on stderr (`item_id`, `project_id`, `url`, `video_id`, dimensions, crc32) |
 
 On success it prints the `item_id`, the `project_id` and the canonical URL
 (`https://www.tiktok.com/@<you>/video/<item_id>`). A fresh post shows as
@@ -234,20 +248,20 @@ client-side transcode/polling the Studio UI does is skipped entirely.
 
 ### ⚠️ Never route the bytes through the browser
 
-`playwright-cli upload` **corrupts binary files**: it reads the VFS file as text
-and re-encodes it with `TextEncoder`, so every byte ≥ 0x80 becomes `EF BF BD`.
-Measured: a 24,349,008-byte mp4 arrived as 45,152,034 bytes, and TikTok turned it
-into a 480x360 clip whose transcode never finished (cover stuck on
-"Processing…", Post button permanently disabled). `tiktok post` therefore reads
-the file with `fs.readFileBinary()` and POSTs it from node — stages 2 and 3 need
+Uploading through the upload page once re-encoded the file as text, so every byte
+≥ 0x80 became `EF BF BD`. Measured: a 24,349,008-byte mp4 arrived as 45,152,034
+bytes, and TikTok turned it into a 480x360 clip whose transcode never finished
+(cover stuck on "Processing…", Post button permanently disabled). `tiktok post`
+therefore reads the file itself and POSTs it from node — stages 2 and 3 need
 no cookies, so the browser is not involved in the byte path at all. Do not
 "simplify" this by driving the upload page.
 
 As a second guard, `post` compares the server's `video_meta` (`Width`, `Height`,
-`Duration`, `Size`) against a local `ffprobe` of the source and against the exact
-byte length, and **aborts before publishing** on any mismatch (a degraded
+`Duration`, `Size`) against what `mediabunny` reads from the source file and
+against the exact byte length, and **aborts before publishing** on any mismatch (a degraded
 `480x360` with no `Duration` is the signature of mangled bytes). It also checks
-that the CRC-32 the edge computed equals the one it sent.
+that the CRC-32 the edge computed equals the one it sent. A container `mediabunny`
+can't read prints a warning, and only the size, duration and CRC checks remain.
 
 ### Limits and gaps
 
@@ -303,6 +317,14 @@ tiktok filmstrip 7667617105923083542 --frames=12 --width=200 --json
   horizontal JPEG contact sheet with timestamps. Seeks are synchronous
   (`video.currentTime = t` + shell sleep) — top-level `await` on `seeked`
   hangs on TikTok tabs, so don't "improve" it that way.
+- **see** does both, writes `captions.vtt`, `transcript.txt`,
+  `filmstrip.jpg`, and `summary.json` under `--dir`, and with `--json` prints one
+  agent-friendly payload including full `cues`.
+
+Without `--dir`/`--out` the files go to `$XDG_STATE_HOME/tiktok/` (else
+`~/.local/state/tiktok/`), readable only by you: `see-<id>/` and
+`filmstrip-<id>.jpg`.
+
 ### Exit codes
 
 `transcript` and `see` distinguish "this video has no captions" from "something
@@ -318,18 +340,13 @@ broke", so an agent can tell an expected gap from a fault:
 on the item), `fetch` (download failed), or `error`. Branch on that rather than
 matching the English in `transcriptError`.
 
-- **see** does both, writes `captions.vtt`, `transcript.txt`,
-  `filmstrip.jpg`, and `summary.json` under `--dir` (default
-  `/workspace/skills/tiktok/.tmp/see-<id>/`), and with `--json` prints one
-  agent-friendly payload including full `cues`.
-
 ### Flags
 
 | flag | commands | default | notes |
 |------|----------|---------|-------|
 | `--lang` | transcript, see | eng-US preference | substring match on language code |
-| `--out` | transcript, filmstrip | stdout / `.tmp/filmstrip-<id>.jpg` | path; `transcript` infers format from extension (`.vtt`/`.json`/`.txt`) |
-| `--dir` | see | `.tmp/see-<id>/` | output directory |
+| `--out` | transcript, filmstrip | stdout / `$XDG_STATE_HOME/tiktok/filmstrip-<id>.jpg` | path; `transcript` infers format from extension (`.vtt`/`.json`/`.txt`) |
+| `--dir` | see | `$XDG_STATE_HOME/tiktok/see-<id>/` | output directory |
 | `--frames` / `--n` | filmstrip, see | 8 | 1–24 |
 | `--width` / `--w` | filmstrip, see | 160 | thumb width px (64–480) |
 | `--seek-wait` | filmstrip, see | 700 | ms to wait after each seek for the frame to decode |
@@ -338,10 +355,9 @@ matching the English in `transcriptError`.
 
 ## Notes for the assistant
 
-- **`post` never sends bytes through the browser.** `playwright-cli upload`
-  UTF-8-mangles binary files (24,349,008 B mp4 → 45,152,034 B, resulting in a
-  480x360 video that never transcodes). The byte upload is a plain node POST to
-  the TOS ingest host; only the two signature-required calls use the tab.
+- **`post` never sends bytes through the browser.** The byte upload is a plain
+  node POST to the TOS ingest host; only the two signature-required calls use the
+  tab.
 - **`post` is private by default** (`--privacy=self`, `visibility_type 1`). Only
   pass `--privacy=public` when the user explicitly asked for a public post.
 - **Pagination:** most list commands print a `cursor` / `max_time`; pass it back
@@ -351,9 +367,9 @@ matching the English in `transcriptError`.
 - **Throttling:** firing many API calls in a few seconds makes TikTok return an
   empty `200` (soft anti-abuse block). The skill retries once after 3s; if it
   still fails, wait ~30s or reload the tab. Space out bulk calls.
-- **Messages are DOM-based.** `send-message` works best with the TikTok tab in
-  the foreground (it issues real keyboard events). Reading only captures what's
-  currently rendered (roughly the last ~40 bubbles).
+- **Messages are DOM-based.** `send-message` brings the TikTok tab to the front
+  and types with real keyboard events (`playwright-cli type` and `press`). Reading
+  only captures what's currently rendered (roughly the last ~40 bubbles).
 - Do not read `appId` from the page — the web API id is hard-coded to `1988`.
 - **Frame capture needs a VISIBLE tab.** A backgrounded tab never decodes video:
   the `<video>` element exists but reports `readyState 0` and `duration NaN`
@@ -361,14 +377,11 @@ matching the English in `transcriptError`.
   before probing the player, which **switches the user's active tab**. The probe
   then polls for up to ~10s while the player initialises.
 - **Filmstrip seeks must be sync.** `video.currentTime = t` + shell sleep +
-  canvas capture. Top-level `await` on the `seeked` event hangs on TikTok
-  tabs; `eval-file` of an async canvas export can return `{}`. Don't "fix".
-- **A dead CDP session cannot be reloaded away.** If a TikTok tab is closed or
-  its target recycled, every `eval-file` fails with `-32001` ("Session with
-  given id not found"). The skill now recovers automatically: it opens a fresh
-  tab, adopts the new target id, and retries once. If you hit it manually, open
-  a **new** tab — reloading the old one keeps the same dead target. Use
-  `playwright-cli tab-list` to see live tabs.
+  canvas capture. Awaiting the `seeked` event hangs on TikTok tabs. Don't "fix".
+- **A dead tab cannot be reloaded away.** If a TikTok tab is closed or its target
+  recycled, every call to it fails. For a read the skill recovers automatically: it
+  opens a fresh tab, adopts it, and retries once. It never repeats a POST. If you
+  hit it manually, open a **new** tab; `playwright-cli tab-list` shows live tabs.
 - **Not every video has captions.** `transcript`/`see` exit 2 when
   `subtitleInfos`/`captionInfos` are empty. Sports/music/text-on-screen
   clips often still have ASR commentary captions; pure-music clips often don't.

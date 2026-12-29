@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
   // domain-hoarding.jsh — "is this name available?" and "which TLDs have ALL of these names available?"
   // Evidence: Instant Domain Search (primary) -> RDAP via IANA bootstrap -> WHOIS over HTTP
   // (api.whois.vu, conservative fallback) -> DNS NS (weaker last resort).
@@ -9,10 +10,11 @@
   const color = require('sliccy:color');
   const http = require('sliccy:http');
   const pool = require('sliccy:pool');
-  const { exec } = require('sliccy:exec');
   const skill = require('sliccy:skill');
   const fs = require('fs');
-  const { parseArgv, parseList, scanTlds } = require('./argv.js');
+  const os = require('os');
+  const path = require('path');
+  const { parseArgv, scanTlds } = require('./argv.js');
   const { normalizeLabel, normalizeTld, parseDomainFile, splitDomain } = require('./domains.js');
   const { gather, matrix, noAnswer, summarize } = require('./pipeline.js');
   const {
@@ -40,7 +42,7 @@ USAGE
   domain-hoarding tlds [--live-tlds]                 print the TLD universe the scan uses
 
 OUTPUT
-  (default)      human summary          --json   full JSON document      --csv   one row per name
+  (default)      human summary          --json   full JSON document      --csv   one row per name (tlds: per TLD)
   --out FILE     write --json/--csv output to FILE (human report still printed)
   --full         scan: also list TLDs where every label is taken
   --no-color     plain human output (NO_COLOR is honoured too)
@@ -54,7 +56,8 @@ SCOPE
 
 EVIDENCE
   --verify       scan: also RDAP-check names Instant Domain Search already settled
-  --no-rdap  --no-whois  --no-dns  --no-premium    skip that source (premium = bulk-check price lookup)
+  --no-rdap  --no-whois  --no-dns  --no-premium    skip that source (premium = bulk-check price lookup;
+                 dns = NS lookups over HTTPS at cloudflare-dns.com, for names nothing else settled)
   --whois-max N  at most N names sent to the WHOIS fallback per run (25)
                  NOTE: WHOIS fallback sends the domain name to a THIRD PARTY (api.whois.vu), and only for
                  names Instant Domain Search could not settle AND RDAP has no server for / could not answer.
@@ -71,6 +74,9 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
       (RDAP 404 never means registrable — see references/confidence-tiers.md)
 `.trim();
 
+  const stateHome = () =>
+    process.env.XDG_STATE_HOME ||
+    path.join(process.env.HOME || os.homedir(), '.local', 'state');
   const defaultBudgetSec = (n) => Math.min(900, Math.round(45 + Math.max(0, n - 60) * 0.25));
   const num = (v, def, lo, hi, name) => {
     if (v === undefined) return def;
@@ -105,8 +111,7 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
     const timeoutMs = Math.round(num(flags.timeout, 10, 2, 120, 'timeout') * 1000);
     const capMs = Math.round(timeoutMs * 1.5); // hard cap on ONE lookup, retries included
     const whoisMax = Math.round(num(flags['whois-max'], 25, 0, 500, 'whois-max'));
-    const cacheDir =
-      process.env.DOMAIN_HOARDING_CACHE || `${process.env.TMPDIR || '/tmp'}/domain-hoarding`;
+    const cacheDir = process.env.DOMAIN_HOARDING_CACHE || path.join(stateHome(), 'domain-hoarding');
     const t0 = Date.now();
 
     const plainApi = http.client({ timeoutMs, retry: { on: [429, 502, 503], maxAttempts: 3 } });
@@ -122,15 +127,17 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
     }).catch((err) => cli.die(`could not load the TLD list: ${err.message}`, P));
 
     if (cmd === 'tlds') {
+      const { tlds, source, prices } = universe;
+      const plain = `${tlds.join('\n')}\n`;
+      let body = plain;
       if (flags.json)
-        return cli.out({
-          source: universe.source,
-          count: universe.tlds.length,
-          tlds: universe.tlds,
-          prices: universe.prices,
-        });
-      console.log(universe.tlds.join('\n'));
-      if (!flags.quiet) process.stderr.write(`${universe.tlds.length} TLDs (${universe.source})\n`);
+        body = `${JSON.stringify({ source, count: tlds.length, tlds, prices }, null, 2)}\n`;
+      if (flags.csv)
+        body = `tld,porkbun_usd\n${tlds.map((t) => `${t},${prices[t] ?? ''}\n`).join('')}`;
+      if (flags.out) await fs.promises.writeFile(flags.out, body);
+      process.stdout.write(flags.out ? plain : body);
+      if (!flags.quiet && (flags.out || !flags.json))
+        process.stderr.write(`${tlds.length} TLDs (${source})\n`);
       return;
     }
 
@@ -183,7 +190,6 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
             items.push({ domain: `${label}.${tld}`, label, tld, tldKnown: suffixes.has(tld) });
       }
     } catch (err) {
-      if (err?.name === 'NodeExitError') throw err;
       cli.die(err.message, P);
     }
 
@@ -220,7 +226,11 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
       timeoutMs: Math.min(timeoutMs, 10000),
     });
     const whois = createWhois({ api: whoisApi, maxCalls: whoisMax, capMs: Math.min(capMs, 10000) });
-    const dns = createDns({ run: (argv) => exec.spawn(argv), capMs: Math.min(capMs, 8000) });
+    const dnsApi = http.client({
+      headers: { Accept: 'application/dns-json' },
+      timeoutMs: Math.min(timeoutMs, 8000),
+    });
+    const dns = createDns({ api: dnsApi, capMs: Math.min(capMs, 8000) });
 
     const budgetSec = Math.round(
       num(flags.budget, defaultBudgetSec(items.length), 1, 3600, 'budget')
@@ -310,7 +320,7 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
     });
 
     // ── output ────────────────────────────────────────────────────────────────
-    const paint = flags['no-color'] ? render.plain : color; // SLICC reports isTTY=true even when piped; --no-color / NO_COLOR give plain text
+    const paint = flags['no-color'] ? render.plain : color;
     const human = () =>
       cmd === 'check'
         ? render.humanCheck(rows, paint)
@@ -347,11 +357,7 @@ TIERS available-high-confidence · unregistered-needs-confirmation · inconclusi
 
   try {
     await main();
-    // A lookup that timed out may still hold an un-aborted fetch open (measured: a throttled
-    // service kept the realm alive for >90 s after all output was written). Everything is already
-    // written, so end the process instead of waiting on abandoned requests.
     process.exit(process.exitCode || 0);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err?.message || String(err), P);
   }

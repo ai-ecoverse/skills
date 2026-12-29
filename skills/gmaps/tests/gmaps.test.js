@@ -2,34 +2,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { is, ok } from 'tst';
+import { run as runScript } from './run.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Behaviour tests for scripts/gmaps.jsh:
-//
-//   tst skills/gmaps/tests/gmaps.test.js
-//
-// The script body is compiled as an AsyncFunction with require('sliccy:cli'),
-// process, console and fetch injected (the pattern in skills/cosmos/tests). No
-// network: fetch is a stub that records the request and serves a fixture.
-//
-// Fixtures are real /maps/preview/directions responses captured 2026-10-06 and
-// trimmed to ONLY the array paths gmaps.jsh reads (every other slot is null), so
-// a passing suite also proves the decoder depends on nothing else. They prove
-// request building, decoding, rendering and exit codes, not the live service.
-
-const SCRIPT = path.join(__dirname, '..', 'scripts', 'gmaps.jsh');
 const FIX = (name) => readFileSync(path.join(__dirname, 'fixtures', `${name}.txt`), 'utf8');
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
-
 /** Decode the pb parameter of a recorded request URL. */
 function pbOf(url) {
   return new URL(url).searchParams.get('pb');
@@ -40,62 +17,25 @@ function modeOf(url) {
   return Number(pbOf(url).match(/!20m2!1e(\d)!2e3/)[1]);
 }
 
-/**
- * Run gmaps.jsh. `serve(url)` returns a fixture name, a raw string, or
- * { status, body }. Returns { exitCode, stdout, stderr, urls }.
- */
+const HANG = Symbol('never answers');
+
 async function run(argv, serve = () => 'walking', env = {}) {
-  const src = readFileSync(SCRIPT, 'utf8');
-  const stdout = [];
-  const stderr = [];
   const urls = [];
-  const proc = {
-    argv: ['node', SCRIPT, ...argv],
-    env,
-    exit(code = 0) {
-      throw new NodeExitError(code);
-    },
-    stdout: { isTTY: false },
-    stderr: { isTTY: false },
-  };
-  const cons = {
-    log: (...a) => stdout.push(a.join(' ')),
-    error: (...a) => stderr.push(a.join(' ')),
-    warn: (...a) => stderr.push(a.join(' ')),
-  };
-  const cli = {
-    die(msg, o = {}) {
-      stderr.push(o.prefix === '' ? String(msg) : `${o.prefix || 'Error'}: ${msg}`);
-      throw new NodeExitError(o.exitCode === undefined ? 1 : o.exitCode);
-    },
-  };
-  const req = (name) => {
-    if (name === 'sliccy:cli') return cli;
-    throw new Error(`jsh stub: unsupported require(${name})`);
-  };
-  const fetchStub = async (url) => {
+  const fetch = async (url, { signal } = {}) => {
     urls.push(String(url));
     const r = serve(String(url));
-    if (r === HANG) return new Promise(() => {});
+    if (r === HANG)
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
     const res = typeof r === 'object' ? r : { body: /^[a-z]+$/.test(r) ? FIX(r) : r };
     const status = res.status === undefined ? 200 : res.status;
     return { ok: status < 300, status, text: async () => res.body };
   };
-  const body = new AsyncFunction('require', 'process', 'console', 'fetch', src);
-  let exitCode = 0;
-  try {
-    await body(req, proc, cons, fetchStub);
-  } catch (err) {
-    if (err && err.name === 'NodeExitError') exitCode = err.code;
-    else {
-      exitCode = 1;
-      stderr.push(String(err && err.stack ? err.stack : err));
-    }
-  }
-  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), urls };
+  const r = await runScript('scripts/gmaps.jsh', argv, { env, fetch });
+  return { ...r, urls };
 }
 
-const HANG = Symbol('never answers');
 const O = 'Levelingstraße 2, 81673 München';
 const D = 'August-Everding-Straße 24, 81671 München';
 const byMode = (url) => ({ 0: 'driving', 2: 'walking', 3: 'transit' })[modeOf(url)] || 'walking';
@@ -304,6 +244,27 @@ test('link prints a Maps URL and makes no request', async () => {
     ],
     [O, D, 'transit']
   );
+});
+
+test('link --json lists every mode with its URL', async () => {
+  const r = await run(['link', O, D, '--json']);
+  is(r.exitCode, 0, r.stderr);
+  is(r.urls, []);
+  const links = JSON.parse(r.stdout);
+  is(
+    links.map((l) => [l.mode, new URL(l.url).searchParams.get('travelmode')]),
+    ['walking', 'transit', 'bicycling', 'driving'].map((m) => [m, m])
+  );
+});
+
+test('an unknown place exits 1 in --json mode too, with the error in the JSON', async () => {
+  const r = await run(
+    ['route', O, 'Xqzzvv Nowhere 99999', '--mode', 'walking', '--json'],
+    () => 'unknown'
+  );
+  is(r.exitCode, 1);
+  is(JSON.parse(r.stdout)[0].routes, []);
+  ok(JSON.parse(r.stdout)[0].error.includes('can\'t find "Xqzzvv Nowhere 99999"'), r.stdout);
 });
 
 test('--help exits 0 and lists the options', async () => {

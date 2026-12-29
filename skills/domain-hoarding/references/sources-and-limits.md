@@ -32,7 +32,7 @@ names not already taken, and only enriches (price + a second opinion); a failure
 
 ## 2. RDAP via the IANA bootstrap (secondary)
 
-`https://data.iana.org/rdap/dns.json` (cached 24 h in `$TMPDIR/domain-hoarding/`) maps TLD →
+`https://data.iana.org/rdap/dns.json` (cached 24 h, see §6) maps TLD →
 registry base URL; `GET <base>domain/<name>` with `Accept: application/rdap+json`. HTTPS entries are
 preferred. For `foo.co.uk` the full suffix is tried before the last label. Status mapping:
 200 → `registered` (+ `events[expiration]`, `status[]`), 404 → `unregistered`, 429/5xx/network →
@@ -58,8 +58,8 @@ public redirector) answered 429 after ~70 requests and is not used. IANA always 
 
 ## 3. WHOIS over HTTP (conservative fallback) and DNS (weaker last resort)
 
-The brief orders sources IDS → RDAP → WHOIS. Port-43 WHOIS is **not feasible in-runtime**: SLICC has no raw
-sockets (no `whois`/`nc`/`telnet`; a tray follower could run it, but none with exec was connected). The
+The brief orders sources IDS → RDAP → WHOIS. Port-43 WHOIS is not used: it needs a raw TCP
+connection to each registry, which SLICC's kernel has only through an uplink such as a linked `slicc`. The
 substitute is the public, keyless HTTP JSON service **`https://api.whois.vu/?q=<domain>`**:
 `{"domain","available":"yes"|"no","type","whois":"<raw WHOIS text>"}`.
 
@@ -73,17 +73,20 @@ the names sent are printed on stderr and listed in `stats.whois.namesSent`.
 - `live.nagoya` → `available:"no"` but the text was only *"Effective May 1, 2026, the WHOIS service has been retired … use RDAP"*.
   So a bare `no` is **not** evidence of registration; the client requires registration data (`Registrar:`,
   `Name servers:`, `Creation Date:`, …) in the text and rejects service notices (retired, rate limit, RDAP, …).
-- `live.zip` → the service hung >60 s and ended in an nginx **504 HTML** page, and SLICC `curl -m 15` did not bound it.
+- `live.zip` → the service hung >60 s and ended in an nginx **504 HTML** page.
   Hence the hard cap per lookup, strictly sequential calls at 1 s spacing, and a breaker after 2 consecutive failures.
 - `yes` is never stronger than `unregistered-needs-confirmation`; `no` is `taken` only with registration data, and never
   overrules an IDS `available/high` (that is `inconclusive` + `conflict`). The reply must also name the queried domain.
 - Registries are retiring WHOIS in favour of RDAP, so this fallback can only get weaker. A stronger no-key WHOIS
   option was not found: no other service was probed (the six-name live budget forbade probing with additional names).
 
-**DNS NS** runs `dig <domain> NS --json` (SLICC's DoH `dig`), only for names still `inconclusive` after WHOIS.
-`NS` present → `taken`; NXDOMAIN/no NS → `unregistered-needs-confirmation` (weak: registered-but-undelegated names
-exist). It is not a substitute for WHOIS and is reported separately (`dns:`). One call is capped at 8 s; DoH being blocked
-trips a breaker after the first failure. The DNS success path is tested only against fixtures.
+**DNS NS** asks Cloudflare's DNS-over-HTTPS JSON API, only for names still `inconclusive` after WHOIS:
+`GET https://cloudflare-dns.com/dns-query?name=<domain>&type=NS` with `Accept: application/dns-json` →
+`{"Status":0,"Answer":[{"type":2,"data":"ns1.google.com."}, …]}`. It needs no `dig` (on SLICC 7 that is the
+optional BIND package, which has no JSON output).
+An `NS` answer → `taken`; NXDOMAIN (`Status` 3) or no NS → `unregistered-needs-confirmation` (weak: registered-but-undelegated names
+exist); any other rcode → `inconclusive`. It is not a substitute for WHOIS and is reported separately (`dns:`).
+One call is capped at 8 s; an HTTP or network failure, or a reply that is no DNS answer, trips a breaker after the first one.
 
 ## 4. The TLD universe — decision: ship a snapshot, offer a live refresh
 
@@ -113,19 +116,24 @@ snapshot: `domain-hoarding tlds --live-tlds > new.txt` and review the diff.
 Hosts such as `rdap.donuts.co` serve hundreds of TLDs, so a big `scan` is bounded by that host's
 per-host limit, not by `--concurrency`. Nothing is retried in a loop beyond the table.
 
-## 6. Files and caches (all under `$TMPDIR/domain-hoarding/`, override with `DOMAIN_HOARDING_CACHE`)
+## 6. Files and caches
+
+All in `$XDG_STATE_HOME/domain-hoarding/` (default `~/.local/state/domain-hoarding/`), directory `0700`,
+files `0600`; `DOMAIN_HOARDING_CACHE` names another directory.
 
 `iana-rdap-dns.json` (24 h), `porkbun-pricing.json` (24 h, `--live-tlds` only), `ids-answers.json`
 (`--cache-ttl`, default 60 min, high-trust answers only). Availability results are **not** otherwise
-cached: a name can be registered at any moment. Cache dirs are per SLICC unit (`$TMPDIR` differs per
-cone/scoop), so a scoop does not see the cone's remembered answers.
+cached: a name can be registered at any moment.
 
 ## 7. Known gaps
 
 - The process ends with `process.exit` after output is written: an abandoned (timed-out) fetch otherwise kept the realm alive for >90 s.
 - WHOIS `yes` has never been observed live (the only `yes` candidates were names the tool would not send); its handling is unit-tested against the documented shape only.
 
-- reCAPTCHA-gated IDS responses and the live DNS success path are unverified.
+- reCAPTCHA-gated IDS responses are unverified.
+- On 2026-12-29 IDS gave no usable grade: `/services/check` answered 403 to Node's `User-Agent` (what the
+  kernel's `fetch` sends) and `unknown`/`low` for every name to a Chrome one. Both leave a name to RDAP,
+  WHOIS and DNS, so nothing reached `available-high-confidence`.
 - Multi-label suffixes (`co.uk`, `ac.nz`) are checked as the name `label.suffix`; IDS often drops them
   (`missing`) and many have no RDAP server, so they are frequently `inconclusive`.
 - `.ae.org`-style private suffixes: the parent registry's RDAP answers 400 → `inconclusive`.
