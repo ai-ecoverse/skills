@@ -56,9 +56,15 @@ test('progress counts what every parallel download received', async () => {
   const many = ['a', 'b', 'c', 'd', 'e', 'f'];
   const files = many.map((path) => ({ path, bytes: big.length }));
   const served = Object.fromEntries(many.map((name) => [`${BASE}/${name}`, big]));
+  const { writeFile } = fs.promises;
   await withWorld({ hub: { [`${BASE}/manifest.json`]: '{}', ...served } }, async () => {
     const said = [];
-    await ask({ filesOf: () => files, say: (text) => said.push(text) });
+    fs.promises.writeFile = (file, data) => writeFile(file, data.subarray(0, 1000));
+    try {
+      await ask({ filesOf: () => files, say: (text) => said.push(text) });
+    } finally {
+      fs.promises.writeFile = writeFile;
+    }
     is(said.length, 3);
     ok(said[0].startsWith('downloading 6 file(s) of b1 (240.0 MB)'), said[0]);
     is(said.slice(1), ['120.0 MB of 240.0 MB', '240.0 MB of 240.0 MB']);
