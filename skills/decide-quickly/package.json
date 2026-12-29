@@ -1,0 +1,24 @@
+{
+  "name": "@ai-ecoverse/decide-quickly",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The kev and cua-s1 CLIs for jsh: kev classifies, scores and rates text with a local Kev model, cua-s1 plans a web form fill from a document. Both run on onnxruntime-web, with weights downloaded from Hugging Face on first use. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put the commands on PATH.",
+  "bin": {
+    "cua-s1": "scripts/cua-s1.jsh",
+    "kev": "scripts/kev.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/cua-s1.js": "0.3.0",
+    "@ai-ecoverse/kev.js": "1.2.0",
+    "onnxruntime-web": "1.31.1"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
