@@ -111,6 +111,19 @@ test('a skill keeps its key until something that affects its evals changes', () 
   });
 });
 
+test('a package counts only when its commands change', () => {
+  repo(({ commit, plan }) => {
+    const pack = (more) => ({ 'skills/a/package.json': JSON.stringify({ name: 'a', ...more }) });
+    const key = () => plan('--skills', 'a').jobs[0].key;
+    const first = key();
+    commit(pack({ version: '2', dependencies: { x: '1' } }));
+    is([plan('--changed', 'base').jobs, key()], [[], first]);
+    commit(pack({ bin: { a: 'a.jsh' } }));
+    const [job] = plan('--changed', 'base').jobs;
+    is([job.skill, job.key === first], ['a', false]);
+  });
+});
+
 test('an unknown skill or a broken task file fails the plan', () => {
   repo(({ commit, plan }) => {
     is(

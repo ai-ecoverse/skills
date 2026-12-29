@@ -164,18 +164,23 @@ export const finished = (path) => existsSync(path) && !JSON.parse(readFileSync(p
 export async function runAll(runs, ctx) {
   const queue = runs.filter((run) => !finished(recordPath(ctx.out, run)));
   const ledger = openLedger(join(ctx.out, 'ledger.jsonl'), ctx);
+  const running = new Set();
   let halted = null;
+  const start = async (run) => {
+    const record = await (ctx.runOne ?? runOne)(run, ctx);
+    const cost = (record.metrics?.cost ?? 0) + (record.judge?.cost ?? 0);
+    ledger.settle({ run_id: record.run_id, cost });
+    if (cost > ctx.stopLine) halted = `a run cost $${cost.toFixed(2)}, over $${ctx.stopLine}`;
+  };
   const lane = async () => {
     while (queue.length && !halted) {
-      if (!ledger.reserve()) {
+      if (ledger.reserve()) {
+        const work = start(queue.shift()).finally(() => running.delete(work));
+        running.add(work);
+        await work;
+      } else if (running.size) await Promise.race(running);
+      else
         halted = `budget: $${ledger.spent().toFixed(2)} of $${ctx.budget} spent, ${queue.length} run(s) left`;
-        return;
-      }
-      const run = queue.shift();
-      const record = await (ctx.runOne ?? runOne)(run, ctx);
-      const cost = (record.metrics?.cost ?? 0) + (record.judge?.cost ?? 0);
-      ledger.settle({ run_id: record.run_id, cost });
-      if (cost > ctx.stopLine) halted = `a run cost $${cost.toFixed(2)}, over $${ctx.stopLine}`;
     }
   };
   await Promise.all(Array.from({ length: ctx.lanes }, lane));

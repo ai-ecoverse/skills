@@ -312,7 +312,7 @@ CI runs the skills the way SLICC 7 (seven) does: on [slicc-kernel](https://githu
 
 ## 17. Skill evals
 
-`skills/<name>/evals/tasks.json` asks whether an agent does the skill's job better with the skill than without it (`none` against `none+<name>`). `tools/skill-evals/` runs it on SLICC 7 in headless Chrome, and `.github/workflows/skill-evals.yml` runs it on every PR that changes the skill (tests, READMEs and package files alone don't count) with 3 repeats and at most $2 per skill. A low score never fails the PR; a failed run does. `skills/gmaps/evals/tasks.json` is an example.
+`skills/<name>/evals/tasks.json` asks whether an agent does the skill's job better with the skill than without it (`none` against `none+<name>`). `tools/skill-evals/` runs it on SLICC 7 in headless Chrome, and `.github/workflows/skill-evals.yml` runs it on every PR that changes the skill (tests, READMEs and a `package.json` whose `bin` stays the same don't count) with 3 repeats and at most $2 per skill. A low score never fails the PR; a failed run does. `skills/gmaps/evals/tasks.json` is an example.
 
 - **Task:** say what a user would say and don't name the skill. Pick a task the agent can't already do well alone, or the eval can only show cost. Write moving dates as `{{date:+1:YYYY-MM-DD}}`.
 - **Rubric items:** each weight key is defined in the rubric as `key — what must be true`, and the weights add up to 100. Give the most weight to the result the user needs, not to the tool used.

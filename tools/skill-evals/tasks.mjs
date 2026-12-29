@@ -59,10 +59,30 @@ export const skillsWithTasks = (root = process.cwd()) =>
     existsSync(join(root, 'skills', skill, TASKS))
   );
 
+const packageOf = (skill) => `skills/${skill}/package.json`;
+const commandsIn = (text) => JSON.stringify(JSON.parse(text).bin ?? null);
+
+function commands(skill, root) {
+  const file = join(root, packageOf(skill));
+  return commandsIn(existsSync(file) ? readFileSync(file, 'utf8') : '{}');
+}
+
+function commandsBefore(base, skill, root) {
+  const [fork] = git(root, 'merge-base', base, 'HEAD').map((sha) => sha.trim());
+  const [entry] = git(root, 'ls-tree', '-z', fork, '--', packageOf(skill));
+  return commandsIn(entry ? git(root, 'show', `${fork}:${packageOf(skill)}`)[0] : '{}');
+}
+
 export function changedSkills(base, root = process.cwd()) {
   const paths = git(root, 'diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`);
   const known = skillsWithTasks(root);
-  return skillsToRun(paths, (skill) => known.includes(skill));
+  const commandsChanged = known.filter(
+    (skill) =>
+      paths.includes(packageOf(skill)) &&
+      commandsBefore(base, skill, root) !== commands(skill, root)
+  );
+  const touched = skillsToRun(paths, (skill) => known.includes(skill));
+  return [...new Set([...touched, ...commandsChanged])].sort();
 }
 
 export function versionKey(skill, root = process.cwd()) {
@@ -71,5 +91,6 @@ export function versionKey(skill, root = process.cwd()) {
     const path = entry.split('\t')[1];
     return !NO_EFFECT.test(path) && !path.endsWith('.test.mjs');
   });
+  entries.push(commands(skill, root));
   return createHash('sha256').update(entries.join('\n')).digest('hex').slice(0, 16);
 }

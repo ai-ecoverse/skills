@@ -429,6 +429,27 @@ test('runs stop at the budget and after a run over the stop line', async () => {
   }
 });
 
+test('a lane waits for money that another run only holds', async () => {
+  const { dir, remove } = scratch();
+  try {
+    let most = 0;
+    let now = 0;
+    const runOne = async () => {
+      now += 1;
+      most = Math.max(most, now);
+      await new Promise((done) => setTimeout(done, 5));
+      now -= 1;
+      return { run_id: 'x', metrics: { cost: 0.1 } };
+    };
+    const limits = { lanes: 2, budget: 1, runCap: 0.5, stopLine: 8 };
+    const done = await runAll(schedule([TASK], { repeats: 2 }), { out: dir, ...limits, runOne });
+    is([done.halted, most], [null, 2]);
+    ok(near(done.spent, 0.4));
+  } finally {
+    remove();
+  }
+});
+
 test('the whole command runs a real skill both ways and writes every report', async () => {
   const { dir, remove } = scratch();
   const out = join(dir, 'out');
