@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/ai-writing-detector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The check-ai-words, check-ai-patterns, check-llm-cliches and pangram CLIs for jsh: compare a text's vocabulary with corpus rates, scan it for AI phrase patterns and LLM clichés, and classify it with the Pangram API. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put the commands on PATH.",
+  "bin": {
+    "check-ai-patterns": "scripts/check-ai-patterns.jsh",
+    "check-ai-words": "scripts/check-ai-words.jsh",
+    "check-llm-cliches": "scripts/check-llm-cliches.jsh",
+    "pangram": "scripts/pangram.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

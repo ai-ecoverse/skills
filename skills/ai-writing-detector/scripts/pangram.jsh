@@ -1,16 +1,7 @@
-// pangram.jsh — Pangram AI-text detection CLI
-// Docs: https://docs.pangram.com/api-reference/ai-detection
-//
-// Usage:
-//   pangram <file|-> [--json] [--model <selector>] [--dashboard] [--no-wait]
-//   pangram review --path <file> [--id <id>]
-//   pangram models
-//   pangram login
-//
-// Auth: PANGRAM_API_KEY, else skill.config().apiKey (pangram login).
-// Never pass the key on the command line.
-
+#!/usr/bin/env jsh
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const skill = require('sliccy:skill');
 const cli = require('sliccy:cli');
 
@@ -18,113 +9,148 @@ const BASE = 'https://text.external-api.pangram.com';
 const DEFAULT_MODEL = 'pangram-4';
 const MAX_POLLS = 60;
 const POLL_MS = 500;
+const BARE = { prefix: '' };
+const USAGE = { prefix: '', exitCode: 2 };
 
-// jsh setTimeout never fires. Spin so MAX_POLLS is an elapsed-time window
-// (~30s) rather than a burst of back-to-back GETs.
-function pause(ms) {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    /* spin */
+const HELP = `Usage: pangram <file|-> [--json] [--model <selector>] [--dashboard] [--no-wait]
+       pangram review --path <file> [--id <id>] [--model <selector>] [--dashboard]
+       pangram models [--json]
+       pangram login [--json]
+
+Detect AI-generated text via Pangram (async POST /task, poll GET /task/{id}).
+
+  --json         machine-readable result (review always prints JSON)
+  --model NAME   selector from \`pangram models\` (default: pangram-4)
+  --dashboard    request a public dashboard link
+  --no-wait      print task_id and exit without polling
+
+Auth: export PANGRAM_API_KEY, or run \`pangram login\` with that env set. login keeps
+the key in $XDG_STATE_HOME/ai-writing-detector/pangram.json (default ~/.local/state).
+`;
+
+const VALUE_FLAGS = new Set(['model', 'path', 'id']);
+const SWITCHES = new Set(['json', 'dashboard', 'no-wait', 'help']);
+
+function parseArgs(argv) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h') {
+      flags.help = true;
+      continue;
+    }
+    if (arg === '-' || !arg.startsWith('-')) {
+      positional.push(arg);
+      continue;
+    }
+    const [, name, inline] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(arg) || [];
+    if (SWITCHES.has(name) && inline === undefined) {
+      flags[name] = true;
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name)) cli.die(`unknown option: ${arg}`, USAGE);
+    const value = inline ?? argv[++i];
+    if (!value) cli.die(`--${name} needs a value`, USAGE);
+    flags[name] = value;
+  }
+  return { flags, positional };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function stateFile() {
+  const base = process.env.XDG_STATE_HOME || path.join(process.env.HOME || os.homedir(), '.local', 'state');
+  return path.join(base, 'ai-writing-detector', 'pangram.json');
+}
+
+async function writeState(state) {
+  const file = stateFile();
+  const dir = path.dirname(file);
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
   }
 }
 
-function helpText() {
-  return [
-    'Usage: pangram <file|-> [--json] [--model <selector>] [--dashboard] [--no-wait]',
-    '       pangram review --path <file> [--id <id>]',
-    '       pangram models',
-    '       pangram login',
-    '',
-    'Detect AI-generated text via Pangram (async POST /task, poll GET /task/{id}).',
-    '',
-    '  --json         machine-readable result',
-    '  --model NAME   selector from `pangram models` (default: pangram-4)',
-    '  --dashboard    request a public dashboard link',
-    '  --no-wait      print task_id and exit without polling',
-    '',
-    'Auth: export PANGRAM_API_KEY, or run `pangram login` with that env set.',
-  ].join('\n') + '\n';
+async function migrateLegacyKey() {
+  const legacy = (await skill.config().catch(() => null)) || {};
+  const key = String(legacy.apiKey || legacy.api_key || '').trim();
+  if (!key) return '';
+  await writeState({ apiKey: key });
+  try {
+    await skill.config({ apiKey: null, api_key: null });
+  } catch (err) {
+    cli.warn(`copied the key to ${stateFile()} but could not clear the old skill config: ${err.message}`);
+  }
+  return key;
 }
 
-async function loadConfig() {
-  return (await skill.config()) || {};
-}
-
-async function saveConfig(updates) {
-  const cur = await loadConfig();
-  return await skill.config({ ...cur, ...updates });
+async function storedKey() {
+  const file = stateFile();
+  let text;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return migrateLegacyKey();
+    throw err;
+  }
+  try {
+    return String(JSON.parse(text).apiKey || '').trim();
+  } catch {
+    cli.die(`${file} is not valid JSON. Run \`pangram login\` again with PANGRAM_API_KEY set.`, USAGE);
+  }
 }
 
 async function apiKey() {
-  const env = (process.env.PANGRAM_API_KEY || '').trim();
-  if (env) return env;
-  const cfg = await loadConfig();
-  const stored = (cfg.apiKey || cfg.api_key || '').trim();
-  if (stored) return stored;
-  return '';
+  const key = (process.env.PANGRAM_API_KEY || '').trim() || (await storedKey());
+  if (!key) {
+    cli.die('No Pangram API key. Export PANGRAM_API_KEY or run `pangram login` with that env set.', USAGE);
+  }
+  return key;
 }
 
-function requireKey(key) {
-  if (key) return;
-  cli.die(
-    'No Pangram API key. Export PANGRAM_API_KEY or run `pangram login` with that env set.',
-    { exitCode: 2, prefix: '' }
-  );
-}
-
-async function pangramFetch(path, key, opts) {
-  const res = await fetch(BASE + path, {
-    method: (opts && opts.method) || 'GET',
-    headers: {
-      'x-api-key': key,
-      ...(opts && opts.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: opts && opts.body ? JSON.stringify(opts.body) : undefined,
+async function pangramFetch(route, key, body) {
+  const res = await fetch(BASE + route, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'x-api-key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
   let json = null;
   try {
     json = text ? JSON.parse(text) : null;
-  } catch (e) {
-    json = null;
-  }
+  } catch {}
   if (!res.ok) {
-    const msg =
-      (json && (json.message || json.error || json.headline)) ||
-      text.slice(0, 240) ||
-      ('HTTP ' + res.status);
-    const err = new Error(msg);
-    err.status = res.status;
-    err.body = json || text;
-    throw err;
+    const message = json?.message || json?.error || json?.headline || text.slice(0, 240) || 'request failed';
+    throw Object.assign(new Error(message), { status: res.status });
   }
   return json;
 }
 
-async function submit(key, text, model, dashboard) {
-  return pangramFetch('/task', key, {
-    method: 'POST',
-    body: {
-      text,
-      model: model || DEFAULT_MODEL,
-      public_dashboard_link: !!dashboard,
-    },
+const submit = (key, text, flags) =>
+  pangramFetch('/task', key, {
+    text,
+    model: flags.model || DEFAULT_MODEL,
+    public_dashboard_link: !!flags.dashboard,
   });
-}
 
 async function poll(key, taskId) {
-  let last = null;
+  let stage;
   for (let i = 0; i < MAX_POLLS; i++) {
-    last = await pangramFetch('/task/' + encodeURIComponent(taskId), key);
-    const stage = last && last.stage;
-    if (stage === 'STAGE_SUCCESS' || stage === 'STAGE_FAILED') return last;
-    pause(POLL_MS);
+    const last = await pangramFetch(`/task/${encodeURIComponent(taskId)}`, key);
+    stage = last?.stage;
+    if (stage === 'STAGE_SUCCESS') return last;
+    if (stage === 'STAGE_FAILED') throw new Error(last.headline || 'Pangram task failed');
+    await sleep(POLL_MS);
   }
-  const err = new Error(
-    'Pangram task ' + taskId + ' still ' + ((last && last.stage) || 'unknown') + ' after ' + MAX_POLLS + ' polls'
-  );
-  err.body = last;
-  throw err;
+  throw new Error(`Pangram task ${taskId} still ${stage || 'unknown'} after ${MAX_POLLS} polls`);
 }
 
 function severityOf(result) {
@@ -230,94 +256,74 @@ function contribution(filePath, id, result) {
   };
 }
 
-// All of stdin as text. fs.readFileSync(0) reads it on SLICC 6, in slicc-jsh
-// (SLICC 7) and in Node alike; process.stdin.read() returns the whole buffer
-// only on SLICC 6 (a stream returns null until data arrives). A terminal is
-// not waited on: it counts as empty stdin.
-function readStdinText() {
-  if (process.stdin && process.stdin.isTTY) return '';
-  return require('fs').readFileSync(0, 'utf8');
+async function readInput(filePath) {
+  if (filePath !== '-') return fs.promises.readFile(filePath, 'utf8');
+  return process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8');
 }
 
-async function readInput(filePath) {
-  if (filePath === '-') {
-    return readStdinText();
-  }
-  return await fs.promises.readFile(filePath, 'utf8');
+async function submitFile(filePath, flags) {
+  const key = await apiKey();
+  const text = await readInput(filePath);
+  if (!text.trim()) cli.die('Input is empty.', USAGE);
+  const taskId = (await submit(key, text, flags))?.task_id;
+  if (!taskId) cli.die('Pangram POST /task returned no task_id', BARE);
+  return { key, taskId };
 }
 
 async function analyseFile(filePath, flags) {
-  const key = await apiKey();
-  requireKey(key);
-  const text = await readInput(filePath);
-  if (!String(text).trim()) cli.die('Input is empty.', { exitCode: 2, prefix: '' });
-  const submitted = await submit(key, text, flags.model, flags.dashboard);
-  const taskId = submitted && submitted.task_id;
-  if (!taskId) cli.die('Pangram POST /task returned no task_id', { exitCode: 1, prefix: '' });
-  if (flags['no-wait'] || flags.noWait) {
-    return { task_id: taskId, stage: 'submitted' };
-  }
-  process.stderr.write('[pangram] task ' + taskId + '\n');
-  const result = await poll(key, taskId);
-  if (result.stage === 'STAGE_FAILED') {
-    const err = new Error(result.headline || 'Pangram task failed');
-    err.body = result;
-    throw err;
-  }
-  return result;
+  const { key, taskId } = await submitFile(filePath, flags);
+  process.stderr.write(`[pangram] task ${taskId}\n`);
+  return poll(key, taskId);
 }
 
-const parsed = process.argv.parseFlags();
-const { positional, flags, subcommand } = parsed;
-const cmd = subcommand || positional[0];
-
-try {
-  if (flags.help || flags.h || cmd === 'help') {
-    process.stdout.write(helpText());
-    process.exit(0);
+async function cmdLogin(flags) {
+  const key = (process.env.PANGRAM_API_KEY || '').trim();
+  if (!key) {
+    cli.die(
+      'Set PANGRAM_API_KEY in the environment, then re-run `pangram login`. The key is not accepted as a flag.',
+      USAGE
+    );
   }
+  await writeState({ apiKey: key });
+  if (flags.json) cli.out({ stored: stateFile() });
+  else process.stderr.write(`[pangram] stored API key in ${stateFile()}\n`);
+}
 
-  if (cmd === 'login') {
-    const env = (process.env.PANGRAM_API_KEY || '').trim();
-    if (!env) {
-      cli.die(
-        'Set PANGRAM_API_KEY in the environment, then re-run `pangram login`. The key is not accepted as a flag.',
-        { exitCode: 2, prefix: '' }
-      );
-    }
-    await saveConfig({ apiKey: env });
-    process.stderr.write('[pangram] stored API key in skill config (gitignored).\n');
-    process.exit(0);
-  }
+async function cmdModels(flags) {
+  const body = await pangramFetch('/models', await apiKey());
+  if (flags.json) cli.out(body);
+  else cli.out((body?.models || []).join('\n'));
+}
 
-  if (cmd === 'models') {
-    const key = await apiKey();
-    requireKey(key);
-    const body = await pangramFetch('/models', key);
-    if (flags.json) process.stdout.write(JSON.stringify(body, null, 2) + '\n');
-    else process.stdout.write(((body && body.models) || []).join('\n') + '\n');
-    process.exit(0);
-  }
+async function cmdReview(positional, flags) {
+  const filePath = flags.path || positional[1];
+  if (!filePath) cli.die('usage: pangram review --path PATH [--id ID]', USAGE);
+  if (flags['no-wait']) cli.die('pangram review needs the result: drop --no-wait', USAGE);
+  console.log(JSON.stringify(contribution(filePath, flags.id, await analyseFile(filePath, flags))));
+}
 
-  if (cmd === 'review') {
-    const filePath = flags.path || positional[1];
-    if (!filePath) cli.die('usage: pangram review --path PATH [--id ID]', { exitCode: 2, prefix: '' });
-    const result = await analyseFile(filePath, flags);
-    process.stdout.write(JSON.stringify(contribution(filePath, flags.id, result)) + '\n');
-    process.exit(0);
-  }
-
-  const filePath = cmd === 'pangram' ? positional[1] : positional[0];
-  if (!filePath) {
-    process.stderr.write(helpText());
-    process.exit(2);
+async function cmdAnalyse(filePath, flags) {
+  if (flags['no-wait']) {
+    const { taskId } = await submitFile(filePath, flags);
+    cli.out(flags.json ? { task_id: taskId, stage: 'submitted' } : taskId);
+    return;
   }
   const result = await analyseFile(filePath, flags);
-  if (flags.json) process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  if (flags.json) cli.out(result);
   else process.stdout.write(formatMarkdown(filePath, result));
+}
+
+const { positional, flags } = parseArgs(process.argv.slice(2));
+const cmd = positional[0];
+if (flags.help || cmd === 'help') cli.help(HELP);
+if (!cmd) cli.die(HELP.trimEnd(), USAGE);
+
+try {
+  if (cmd === 'login') await cmdLogin(flags);
+  else if (cmd === 'models') await cmdModels(flags);
+  else if (cmd === 'review') await cmdReview(positional, flags);
+  else await cmdAnalyse(cmd, flags);
 } catch (err) {
-  if (err && err.name === 'NodeExitError') throw err;
-  const extra = err && err.status ? ' (HTTP ' + err.status + ')' : '';
-  process.stderr.write((err && err.message ? err.message : String(err)) + extra + '\n');
-  process.exit(err && err.status === 401 ? 2 : 1);
+  const status = err?.status ? ` (HTTP ${err.status})` : '';
+  cli.die(`${err?.message || err}${status}`, { prefix: '', exitCode: err?.status === 401 ? 2 : 1 });
 }

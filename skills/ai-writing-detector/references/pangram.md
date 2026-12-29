@@ -7,7 +7,9 @@ Optional classifier used by `pangram`. Docs: https://docs.pangram.com/api-refere
 `x-api-key` header. Resolution order:
 
 1. `PANGRAM_API_KEY` environment variable
-2. `apiKey` in this skill's `scripts/.config` (gitignored; set with `pangram login`)
+2. `apiKey` in `$XDG_STATE_HOME/ai-writing-detector/pangram.json` (default `~/.local/state/…`), written by `pangram login` with mode 0600
+
+A key that an older version left in this skill's `scripts/.config` moves there on first use.
 
 Never pass the key on the command line.
 
