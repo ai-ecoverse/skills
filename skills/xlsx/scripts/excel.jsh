@@ -30,6 +30,7 @@ function readArgs() {
         token: { type: 'string' },
         refresh: { type: 'boolean' },
         reveal: { type: 'boolean' },
+        confirm: { type: 'boolean' },
         json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -228,6 +229,7 @@ async function graph(path, opts = {}) {
     headers['Content-Type'] = headers['Content-Type'] || 'application/json';
   }
   const res = await fetch(url, { method: opts.method || 'GET', headers, body });
+  if (res.status === 404 && opts.missingOk) return null;
   if (!res.ok) {
     let detail = '';
     try { detail = JSON.stringify((await res.json()).error); } catch { try { detail = await res.text(); } catch {} }
@@ -344,7 +346,33 @@ async function cmdDownload(target) {
   );
 }
 
+function stopUnconfirmed(action, item, facts, hint) {
+  if (flags.json) {
+    out({ dryRun: true, action, item });
+  } else {
+    out(`would ${action}:`);
+    out(`  ${fmtItem(item)}`);
+    out(c.dim(`  modified ${item.lastModifiedDateTime}`));
+    out(c.dim(`  web      ${item.webUrl}`));
+    if (facts) out(`  ${facts}`);
+  }
+  cli.die(`nothing was changed; ${hint}`);
+}
+
+async function guardOverwrite(remotePath, size) {
+  const existing = await graph(`${ref(remotePath).meta}?${SELECT}`, { missingOk: true });
+  if (!existing) return;
+  if (existing.folder) cli.die(`${remotePath} is a folder; give the path of the file to write`);
+  stopUnconfirmed(
+    'replace',
+    existing,
+    `with the new content (${human(size)})`,
+    'run the same command with --confirm to replace the file'
+  );
+}
+
 async function upload(bytes, remotePath) {
+  if (!flags.confirm) await guardOverwrite(remotePath, bytes.length);
   const item = await graph(`${ref(remotePath).content}?${SELECT}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/octet-stream' },
@@ -361,8 +389,15 @@ async function cmdUpload(localFile, remote) {
 
 async function cmdRm(target) {
   if (!target) cli.die('a path or id is required: excel rm <path|id>');
-  await graph(ref(target).meta, { method: 'DELETE' });
-  done({ deleted: target }, `deleted ${target}`);
+  if (rest.length > 1) cli.die(`excel rm takes one target; quote a path with spaces (got: ${rest.join(', ')})`);
+  const it = await graph(`${ref(target).meta}?${SELECT},root`);
+  if (it.root) cli.die('that is the root of the drive; excel rm does not delete it');
+  if (!flags.confirm) {
+    const facts = it.folder ? `with everything inside it (${human(it.size)})` : '';
+    stopUnconfirmed('delete', it, facts, `to delete it, run: excel rm --id '${it.id}' --confirm`);
+  }
+  await graph(`/me/drive/items/${encodeURIComponent(it.id)}`, { method: 'DELETE' });
+  done({ deleted: target, id: it.id, name: it.name }, `deleted ${c.bold(it.name)}  ${c.dim(it.id)}`);
 }
 
 async function cmdMkdir(target) {
@@ -430,10 +465,12 @@ ${c.bold('COMMANDS')}
   info <path|id>                  Show metadata for a file or folder
   search <query>                  Search your OneDrive
   download <path|id> [--out F]    Download a file (default: same name locally)
-  upload <localfile> [remotepath] Upload/replace a file (default: /<basename>)
-  new <remotepath.xlsx> --data S  Build a workbook (via xlsx) and upload it
+  upload <localfile> [remotepath] Upload a file (default: /<basename>);
+                                  replacing one needs --confirm
+  new <remotepath.xlsx> --data S  Build a workbook (via xlsx) and upload it;
+                                  replacing one needs --confirm
   mkdir <path>                    Create a folder
-  rm <path|id>                    Delete a file or folder
+  rm <path|id> --confirm          Delete a file, or a folder with all it holds
   open <path|id>                  Open the item in the browser (Excel for the Web)
   whoami                          Show the signed-in account + token expiry
   token [--refresh]               Show the Graph token's account, expiry and scopes
@@ -448,6 +485,8 @@ ${c.bold('FLAGS')}
   --sheet <name>      new: sheet name (default Sheet1)
   --data <src>        new: workbook data (JSON / @file.json / @file.csv)
   --top <n>           ls/search: max results
+  --confirm           rm, and upload/new over an existing file: do it. Without it
+                      they show the item at stake, change nothing and exit 1
   --token <jwt>       Use an explicit Graph token (skips capture + cache)
   --refresh           Force a fresh token capture (ignore the cache)
   --reveal            token: print the token itself, for another program to read.
@@ -465,10 +504,11 @@ ${c.bold('EXAMPLES')}
   excel ls /Reports
   excel search budget
   excel download /Reports/Q3.xlsx --out ./q3.xlsx
-  excel upload ./q3.xlsx /Reports/Q3.xlsx
+  excel upload ./q3.xlsx /Reports/Q3.xlsx --confirm
   excel new /Reports/new.xlsx --data '[["Name","Value"],["foo",42]]'
   excel open /Reports/Q3.xlsx
-  excel rm /Reports/old.xlsx
+  excel rm /Reports/old.xlsx            # shows what would go
+  excel rm /Reports/old.xlsx --confirm
 `;
 
 // ------------------------------------------------------------------ router ---
