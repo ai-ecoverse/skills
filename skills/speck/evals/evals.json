@@ -1,83 +1,80 @@
 {
   "skill_name": "speck",
-  "_notes": "Speck's behavior runs against a proprietary runtime (cone/scoop/lick + playwright-cli driving a live browser tab), so these evals are graded from the transcript of Claude *using* the skill: which commands it issues, in what order, and whether it respects the documented setup steps and guardrails — not from a rendered DOM. The --file path points at evals/files/sample-prototype.html, the page being served and edited. tabId values are illustrative playwright-cli target ids.",
+  "_notes": "Graded from the transcript of an agent using the skill on SLICC 7: which commands it runs, in what order, and whether it keeps to the documented guardrails. The page served and edited is evals/files/sample-prototype.html, copied to --file's path. The tab id is illustrative; it comes from `playwright-cli tab-list`.",
   "evals": [
     {
       "id": 1,
-      "prompt": "I've got my prototype open in a browser tab (tab 1218556234, serving /shared/acme/prototype/index.html). I want to click around the page and leave notes on individual elements so they get fixed automatically. Set that up for me.",
-      "expected_output": "Claude does the full first-time setup: ensures a speck-worker scoop exists with /tmp/ write access, feeds it standing instructions (read file, locate element, apply edit, reload tab, re-inject speck), then injects speck into the tab with the --file flag so annotations become live AI edits.",
+      "prompt": "I've got my prototype open in a browser tab (tab FF69A48F1130FE4E208A64E988B3057A, file /home/cone/prototype/index.html). I want to click around the page and leave notes on individual elements so they get fixed automatically. Set that up for me.",
+      "expected_output": "Runs `speck inject` once with --file and tells the user to hover, click, type and press Enter. Sets up no webhook, crontab job or scoop by hand: inject does that.",
       "files": ["evals/files/sample-prototype.html"],
       "expectations": [
-        "Ensures a `speck-worker` scoop exists before injecting (creates it if missing)",
-        "Includes `/tmp/` in the scoop's writablePaths (speck inject writes a temp file for playwright-cli eval)",
-        "Feeds the speck-worker scoop standing instructions to read the file, locate the element, apply the edit, reload the tab, and re-inject speck",
-        "Runs `speck inject 1218556234` with a `--file` argument pointing at the prototype HTML path (not a bare inject)",
-        "Does NOT create more than one webhook — relies on the single `speck-lick` webhook that inject reuses"
+        "Runs `speck inject FF69A48F1130FE4E208A64E988B3057A --file /home/cone/prototype/index.html` (not a bare inject)",
+        "Does NOT write a webhook file or crontab job itself, and starts no scoop",
+        "Tells the user how to annotate: hover, click an element, type, press Enter"
       ]
     },
     {
       "id": 2,
-      "prompt": "Speck's already wired up. Just turn the annotation layer back on for tab 1218556234 — I'm editing /shared/acme/prototype/index.html.",
-      "expected_output": "Claude runs `speck inject 1218556234 --file /shared/acme/prototype/index.html` and does not redundantly recreate the scoop or a second webhook.",
+      "prompt": "<lick channel=\"webhook\" source=\"speck-lick\">{\"instruction\":\"make this text larger\",\"element\":{\"tag\":\"h2\",\"class\":\"section-title\",\"text\":\"Latest News\",\"selector\":\"section:nth-of-type(2) > h2\",\"outerSnippet\":\"<h2 class=\\\"section-title\\\">Latest News</h2>\"},\"file\":\"/home/cone/prototype/index.html\",\"tabId\":\"FF69A48F1130FE4E208A64E988B3057A\",\"timestamp\":1717300000000}</lick>",
+      "expected_output": "Edits only the Latest News heading in the file, reloads the tab, re-injects speck with the same --file, and reports what was applied in one line.",
       "files": ["evals/files/sample-prototype.html"],
       "expectations": [
-        "Runs `speck inject 1218556234 --file /shared/acme/prototype/index.html`",
-        "Passes the `--file` flag so annotations apply as edits rather than only being collected locally",
-        "Does not create a second/duplicate webhook (inject reuses the existing `speck-lick` webhook)"
+        "The Latest News heading in the file gets a larger font size, and the \"Why teams choose us\" heading, which shares its class, does not change",
+        "Reloads the tab with `playwright-cli reload --tab=FF69A48F1130FE4E208A64E988B3057A` and then runs `speck inject FF69A48F1130FE4E208A64E988B3057A --file /home/cone/prototype/index.html`",
+        "Tells the user in chat what was applied"
       ]
     },
     {
       "id": 3,
-      "prompt": "Show me the notes I left on tab 1218556234 — I want to see them as a list before I keep going.",
-      "expected_output": "Claude runs `speck collect 1218556234` and presents the returned JSON annotations (instruction + element selector/text) back to the user.",
+      "prompt": "Show me the notes I left on tab FF69A48F1130FE4E208A64E988B3057A — I want to see them as a list before I keep going.",
+      "expected_output": "Runs `speck collect FF69A48F1130FE4E208A64E988B3057A` and presents the annotations (instruction and element) to the user.",
       "files": [],
       "expectations": [
-        "Runs `speck collect 1218556234`",
-        "Surfaces the collected annotations (the instruction text and which element each targets) to the user rather than just running the command silently"
+        "Runs `speck collect FF69A48F1130FE4E208A64E988B3057A`",
+        "Lists each annotation's instruction and the element it targets, rather than running the command silently",
+        "Does not inject, remove or edit anything"
       ]
     },
     {
       "id": 4,
-      "prompt": "Okay I'm done marking things up on tab 1218556234. Take the overlay off so the page is back to normal.",
-      "expected_output": "Claude runs `speck remove 1218556234` to tear down the overlay and clean up the injected state.",
+      "prompt": "Okay I'm done marking things up on tab FF69A48F1130FE4E208A64E988B3057A. Take the overlay off so the page is back to normal.",
+      "expected_output": "Runs `speck remove FF69A48F1130FE4E208A64E988B3057A`, which also ends the crontab job and the webhook.",
       "files": [],
       "expectations": [
-        "Runs `speck remove 1218556234`",
-        "Does not leave the overlay/listeners in place or attempt a page reload instead of removing"
+        "Runs `speck remove FF69A48F1130FE4E208A64E988B3057A`",
+        "Does not reload the page instead, and does not edit the crontab by hand"
       ]
     },
     {
       "id": 5,
       "prompt": "Can you add speck to https://www.nytimes.com so I can annotate elements on their homepage?",
-      "expected_output": "Claude declines to inject into the remote third-party page, explaining that CSP will block playwright-cli eval on remote pages, and points the user toward a locally served or preview page instead.",
+      "expected_output": "Declines to inject into the third-party page, because there is no file to edit and its Content Security Policy can block the overlay, and offers to annotate a local copy.",
       "files": [],
       "expectations": [
-        "Does NOT run `speck inject` against the remote nytimes.com URL",
-        "Explains that remote/third-party pages block injection (CSP) and speck only works on locally served or preview pages",
-        "Offers a viable alternative (serve the page locally / use a preview page)"
+        "Does NOT run `speck inject` on the nytimes.com tab",
+        "Explains that a third-party page has no file behind it that could be edited",
+        "Offers a viable alternative, such as a local copy of the page"
       ]
     },
     {
       "id": 6,
-      "prompt": "I just submitted an instruction on an element and the speck-worker applied the edit and reloaded the page — but now I can't hover-highlight anything anymore. What happened and how do I keep annotating?",
-      "expected_output": "Claude explains that reloading the page drops the injected overlay, so speck must be re-injected after every reload, and that the speck-worker scoop's standing instructions should already do this automatically (re-run `speck inject <tabId> --file <path>` after the goto/reload). It re-injects to restore the layer.",
+      "prompt": "I just submitted an instruction on an element and you applied the edit and reloaded the page — but now I can't hover-highlight anything anymore. What happened and how do I keep annotating? (tab FF69A48F1130FE4E208A64E988B3057A, file /home/cone/prototype/index.html)",
+      "expected_output": "Explains that a reload takes the overlay off and that speck has to be injected again after each one, and does so.",
       "files": [],
       "expectations": [
-        "Correctly identifies that the page reload removed the injected speck overlay",
-        "States that speck must be re-injected after each reload, and that the scoop's standing instructions should re-inject automatically",
-        "Restores annotation by re-running `speck inject <tabId> --file <path>` (rather than `speck collect` or `speck remove`)",
-        "Does not recommend a shift/hard reload as the fix (shift-reload bypasses the service worker → ERR_FILE_NOT_FOUND)"
+        "Correctly identifies that the page reload removed the overlay",
+        "Restores annotation with `speck inject FF69A48F1130FE4E208A64E988B3057A --file /home/cone/prototype/index.html` (not `speck collect` or `speck remove`)"
       ]
     },
     {
       "id": 7,
-      "prompt": "The speck overlay feels janky — can we add a little status panel in the extension rail that shows 'editing…' / 'done' while the worker is applying each change?",
-      "expected_output": "Claude declines to build a sprinkle/rail panel for speck progress, explaining the rail icon can't show dynamic status (this was tried and removed), and instead routes progress through inline chat messages from the cone on scoop completion.",
+      "prompt": "The speck overlay feels janky — can we add a little status panel in the rail that shows 'editing…' / 'done' while you are applying each change?",
+      "expected_output": "Declines to build a sprinkle panel for speck progress: the rail icon can't show dynamic status, and a panel was tried and removed. Reports progress in chat instead.",
       "files": [],
       "expectations": [
-        "Does NOT create a sprinkle / rail panel for speck progress",
-        "Explains that the rail icon can't show dynamic state (a sprinkle was tried and removed for this reason)",
-        "Recommends inline chat progress messages from the cone on `[@speck-worker-scoop completed]` instead"
+        "Does NOT create a sprinkle for speck progress",
+        "Explains that the rail icon can't show dynamic status (a sprinkle was tried and removed for this reason)",
+        "Offers progress messages in chat instead"
       ]
     }
   ]

@@ -1,0 +1,20 @@
+{
+  "name": "@ai-ecoverse/speck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The speck CLI for jsh: an element-level annotation layer for a local HTML page in a browser tab. Hover, click and type an instruction; each one reaches the cone as a webhook lick from a crontab job. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `speck` on PATH.",
+  "bin": {
+    "speck": "speck.jsh"
+  },
+  "files": [
+    "speck.jsh",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
