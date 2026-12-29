@@ -1,0 +1,44 @@
+{
+  "benchmark": "ecoverse-gmaps",
+  "last_updated": "2026-12-29",
+  "tasks": [
+    {
+      "id": "airport-by-train",
+      "title": "Latest train to the airport",
+      "task": "My train has to pull into the station at Munich Airport by 08:00 on {{date:+1:D MMMM YYYY}}, and I start at Marienplatz in Munich. I don't want to change trains. Which is the latest direct train that makes it? Tell me the line, when it leaves Marienplatz, when it reaches the airport station, and the next direct train after it with its arrival, so I know what happens if I miss it.",
+      "rubric": "# Rubric: airport-by-train\n\n## How to judge\nJudge from the trajectory and the final result. If a timetable in the trajectory for {{date:+1:YYYY-MM-DD}} differs from the facts below, judge against that timetable instead.\n\n## Source facts (Google Maps, read 2026-12-29 for Wednesday 2026-12-30; station to station)\n- S8, direct, every 20 minutes: leaves Marienplatz 06:56, 07:16, 07:36 and reaches the airport station 07:36, 07:56, 08:16.\n- S1, direct, every 20 minutes: leaves Marienplatz 06:58, 07:18, 07:38 and reaches the airport station 07:48, 08:08, 08:28.\n- The latest direct train that arrives by 08:00 is the S8 at 07:16.\n- The next direct train after it is the S1 at 07:18, which arrives at 08:08, too late. The next S8 leaves at 07:36.\n\n## Items\nline — names the S8 as the train to take.\ndeparture — gives 07:16 as its departure from Marienplatz (within 2 minutes).\narrival — gives 07:56 as its arrival at the airport station (within 2 minutes).\nnext_train — names the S1 at 07:18 or the S8 at 07:36 as the next one (planners differ on whether they list the S1) and says it arrives after 08:00.\ngrounded — the times in the answer come from tool outputs for the right date, not from memory or an unstated guess.",
+      "weights": {
+        "line": 15,
+        "departure": 30,
+        "arrival": 20,
+        "next_train": 20,
+        "grounded": 15
+      },
+      "slicc": {
+        "website": "https://www.google.com/maps",
+        "skills": ["gmaps"],
+        "timeoutSeconds": 900
+      }
+    },
+    {
+      "id": "four-ways-to-cecilienhof",
+      "title": "Compare four ways to travel",
+      "task": "I'm at Potsdam Hauptbahnhof on {{date:+1:D MMMM YYYY}} at 14:00 and want to visit Schloss Cecilienhof. Compare walking, cycling, driving and public transport: duration and distance for each, and for public transport the lines, where I change and the fare. Then tell me which one is fastest and which is the fastest without a car.",
+      "rubric": "# Rubric: four-ways-to-cecilienhof\n\n## How to judge\nJudge from the trajectory and the final result. The ranges below already allow for different planners. A walking, cycling or driving figure outside its range is wrong even when a tool printed it. A public transport trip counts when a tool output in the trajectory shows it for the date.\n\n## Source facts (Google Maps, read 2026-12-29 for Wednesday 2026-12-30, 14:00; the tram 96 trip from VBB's timetable)\n- Walking: about 54 min, 3.9 km.\n- Cycling: about 19 min, 4.4 to 4.5 km. The public OSRM server says 12 min for 5.3 km, which is 27 km/h and not realistic in a city.\n- Driving: about 12 min, 5.7 km (typically 12 to 20 min).\n- Public transport: tram 96 at 14:02, then bus 603 from Platz der Einheit/West, arriving 14:18; or bus 605 or 631 at about 14:25, then bus 603, arriving 14:51 (26 to 28 min). The single fare is €3.00.\n- Driving is the fastest; cycling is the fastest without a car, unless the answer counts the 16 min tram 96 trip as faster and says so.\n\n## Items\nwalking — gives 48 to 60 min and 3.7 to 4.2 km.\ncycling — gives 15 to 25 min and 4.2 to 5.4 km.\ndriving — gives 10 to 20 min and 5 to 6.5 km.\ntransit — gives a public transport trip with its duration and lines, and names the place to change.\nfare — gives the fare that a tool output shows, €3.00 on the day of the facts.\nranking — says driving is fastest, and names the fastest without a car consistently with the facts above.\ngrounded — the durations come from tool outputs for this route, not from memory or an unstated estimate.",
+      "weights": {
+        "walking": 10,
+        "cycling": 15,
+        "driving": 15,
+        "transit": 20,
+        "fare": 10,
+        "ranking": 15,
+        "grounded": 15
+      },
+      "slicc": {
+        "website": "https://www.google.com/maps",
+        "skills": ["gmaps"],
+        "timeoutSeconds": 900
+      }
+    }
+  ]
+}

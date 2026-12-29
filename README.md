@@ -81,3 +81,4 @@ Apache 2.0 — see [LICENSE](LICENSE).
 
 Portions of `skills/ai-writing-detector/` are derived from Simon Willison's [LLM cliché highlighter](https://github.com/simonw/tools/blob/main/llm-cliche-highlighter.html) (Apache-2.0). See [skills/ai-writing-detector/references/NOTICE-simonw-tools.txt](skills/ai-writing-detector/references/NOTICE-simonw-tools.txt).
 
+`tools/skill-evals/judge.mjs`, `judge-spec.mjs` and `format.mjs` are modified from SLICC's [`packages/bench`](https://github.com/ai-ecoverse/slicc/tree/36f738a4e50980ae5f38e7ae8d6571f05135a688/packages/bench) (Apache-2.0). The judge's prompt is not part of this repo: `judge-spec.mjs` reads it from [browser-use/benchmark](https://github.com/browser-use/benchmark) when evals run.

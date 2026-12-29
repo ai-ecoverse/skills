@@ -1,0 +1,136 @@
+name: Skill evals
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['skills/**']
+  workflow_dispatch:
+    inputs:
+      skills:
+        description: Comma-separated skill names, or all
+        default: all
+      repeats:
+        description: Runs per task and condition
+        default: '5'
+      total:
+        description: Most to spend on all skills together, in dollars
+        default: '10'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skill-evals-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+
+      - id: plan
+        env:
+          BASE: ${{ github.base_ref }}
+          SKILLS: ${{ inputs.skills || 'all' }}
+          TOTAL: ${{ inputs.total || '6' }}
+          HAS_KEY: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' }}
+        run: |
+          set -euo pipefail
+          args=(--skills "$SKILLS" --total "$TOTAL")
+          if [ -n "$BASE" ]; then args+=(--changed "origin/$BASE"); fi
+          matrix="$(node tools/skill-evals/plan.mjs "${args[@]}")"
+          jq -r '.include[] | "\(.skill): up to $\(.budget)"' <<< "$matrix" | tee -a "$GITHUB_STEP_SUMMARY"
+          run=false
+          if [ "$matrix" = '{"include":[]}' ]; then
+            echo "no skill with evals changed in a way that affects the agent" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$HAS_KEY" = true ]; then
+            run=true
+          else
+            echo "::notice::no Bedrock key here, so the task files were only checked"
+          fi
+          { echo "matrix=$matrix"; echo "run=$run"; } >> "$GITHUB_OUTPUT"
+
+  eval:
+    name: evals (${{ matrix.skill }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 26
+
+      - run: npm ci --ignore-scripts
+
+      - name: Chrome
+        run: |
+          npx slicc-cdp install-browser --with-deps
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'pull_request'
+        with:
+          path: |
+            ${{ runner.temp }}/skill-evals/records
+            ${{ runner.temp }}/skill-evals/ledger.jsonl
+          key: skill-evals-${{ matrix.skill }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: skill-evals-${{ matrix.skill }}-${{ matrix.key }}-
+
+      - name: Run the evals
+        env:
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          AWS_REGION: ${{ vars.RUM_AWS_REGION || 'us-west-2' }}
+          SKILL: ${{ matrix.skill }}
+          BUDGET: ${{ matrix.budget }}
+          REPEATS: ${{ inputs.repeats || '3' }}
+          OUT: ${{ runner.temp }}/skill-evals
+        run: >-
+          node tools/skill-evals/run.mjs --skills "$SKILL" --repeats "$REPEATS"
+          --budget "$BUDGET" --run-cap 0.5 --lanes 2 --out "$OUT"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && github.event_name == 'pull_request'
+        with:
+          path: |
+            ${{ runner.temp }}/skill-evals/records
+            ${{ runner.temp }}/skill-evals/ledger.jsonl
+          key: skill-evals-${{ matrix.skill }}-${{ matrix.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summary
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/skill-evals
+        run: if [ -f "$OUT/report.md" ]; then cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: skill-evals-${{ matrix.skill }}
+          path: |
+            ${{ runner.temp }}/skill-evals/report.*
+            ${{ runner.temp }}/skill-evals/records
+            ${{ runner.temp }}/skill-evals/ledger.jsonl
+          retention-days: 30
+          if-no-files-found: ignore
