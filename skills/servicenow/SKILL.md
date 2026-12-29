@@ -8,14 +8,28 @@ allowed-tools: bash
 
 Direct API access to Adobe's ServiceNow Employee Service Center (ESC) at `adobe.service-now.com`. Bypasses the slow portal UI.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `servicenow` to the
+`#!/usr/bin/env jsh` script `scripts/servicenow.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the ServiceNow tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v servicenow
+```
+
 ## Quick start
 
 ```bash
-# List your open incidents
+# Once: sign in and remember who you are
+servicenow login
+
+# List your open tickets
 servicenow tickets
 
 # Create a new incident with attachment
-servicenow create --title "VPN broken on Mac" --description "Details..." --attach /tmp/screenshot.png
+servicenow create --title "VPN broken on Mac" --description "Details..." --attach ./screenshot.png
 
 # Attach a file to an existing ticket
 servicenow attach INC3616952 /path/to/screenshot.png
@@ -37,19 +51,27 @@ servicenow kb-article KB0023295
 
 Session-based via Okta SSO cookies. The user must be logged into `adobe.service-now.com` in a browser tab.
 
-If the session has expired, the user will see: "Session expired — log into adobe.service-now.com and try again."
+`servicenow login [--domain=<host>]` opens that tab if needed, waits up to two minutes for the sign-in, and stores who the user is (name, email, `sys_id`) and the domain in `$XDG_STATE_HOME/servicenow/config.json` (`~/.local/state/servicenow/config.json` by default), readable only by the user. No token or cookie is stored. Every other command needs that file, and exits 1 with "Not logged in" without it.
+
+If the session has expired, commands exit 1 with "Session expired. Log into adobe.service-now.com and try again."
 
 KB search uses a Coveo JWT token extracted from the portal page. This token expires after ~24h and is refreshed automatically by loading the portal page.
 
 ## Available commands
 
-### servicenow tickets [--state=STATE] [--table=TABLE]
+Every command takes `--json`: stdout is then only JSON, an empty list included. Errors go to stderr and exit non-zero.
+
+### servicenow whoami
+
+Show the user and domain that `login` stored.
+
+### servicenow tickets [--state=STATE] [--incidents | --requests | --table=TABLE]
 
 List your open tickets (incidents and requests). Default: open states (New, In Progress, On Hold).
 
 States: `new` (1), `in-progress` (2), `on-hold` (3), `resolved` (6), `closed` (7), `all`
 
-Tables: `incident` (default), `sc_req_item`, `sc_request`
+Both incidents and request items are listed by default. `--incidents` (or `--table=incident`) and `--requests` (or `--table=sc_req_item`) list one kind.
 
 ### servicenow get <NUMBER>
 
@@ -59,10 +81,10 @@ NUMBER can be an INC number (e.g., INC3616952) or a sys_id.
 
 ### servicenow create --title "..." [--description "..."] [--category ...] [--subcategory ...] [--attach FILE]
 
-Create a new incident. Returns the INC number and sys_id. Multiple `--attach` flags supported.
+Create a new incident. Returns the INC number and sys_id. Multiple `--attach` flags supported. The files are read before the incident is created; if ServiceNow then refuses one, the command names it and exits 1, and the incident exists.
 
 ```bash
-servicenow create --title "Outlook unable to sign in" --description "Native app fails at Okta SSO" --category Software --subcategory Email --attach /tmp/error.png
+servicenow create --title "Outlook unable to sign in" --description "Native app fails at Okta SSO" --category Software --subcategory Email --attach ./error.png
 ```
 
 ### servicenow attach <NUMBER> <FILE> [<FILE>...]
@@ -85,7 +107,7 @@ Search the Knowledge Base using Coveo. Returns titles, article numbers, and exce
 
 Fetch a specific KB article's full content (issue, solution, additional info).
 
-### servicenow monday [--limit N] [--date Nd]
+### servicenow monday [--limit N] [--date Nd|Nw]
 
 Output tickets in the monday aggregator protocol format. Compatible with the `monday` dispatcher for unified inbox/todo aggregation across services.
 

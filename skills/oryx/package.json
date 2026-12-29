@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/oryx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The oryx CLI for jsh: list, inspect, edit, compile and download ZSA keyboard layouts through the Oryx GraphQL API, with the token of an open zsa.io tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `oryx` on PATH.",
+  "bin": {
+    "oryx": "scripts/oryx.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "assets",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

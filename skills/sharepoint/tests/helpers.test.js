@@ -1,9 +1,5 @@
 import test, { is, ok, throws } from 'tst';
-import {
-  isSharePointHostname,
-  parseSiteUrl,
-  buildScopedSearchQuery,
-} from '../scripts/helpers.js';
+import { buildScopedSearchQuery, isSharePointHostname, parseSiteUrl } from '../scripts/helpers.js';
 
 // ─── isSharePointHostname ─────────────────────────────────────────────────────
 

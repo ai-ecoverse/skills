@@ -24,7 +24,7 @@ The source **must**:
 - Send all progress, logging, and errors to **stderr**.
 - Exit `0` on success. Sources that exit non-zero, print empty stdout, or emit
   non-array / invalid JSON are logged as a `WARNING` and dropped; aggregation
-  continues with the remaining sources.
+  continues with the remaining sources. When all of them fail, `monday` exits 1.
 
 Rating flags (`--rate-*`) are **local to `monday`** and are never forwarded to
 sources — sources only ever see `--limit`, `--depth`, and `--date`.
@@ -68,8 +68,7 @@ from the `github` source:
 ### Signal guard (normalized disposition flags)
 
 Independently of the rating agent, `monday` applies a small deterministic guard
-from **protocol-standard** `meta` flags (when `--trust-signals` is on — the
-default). Each source normalizes its own state into these; the aggregator reads
+from **protocol-standard** `meta` flags (unless `--no-trust-signals` is given). Each source normalizes its own state into these; the aggregator reads
 only these, never a source's raw fields:
 
 | `meta` flag | Meaning | Effect in `monday` |
@@ -121,8 +120,8 @@ three flags, fetch within the window, and print one JSON array:
 
 ```javascript
 // inside `mysource.jsh`, dispatched when argv is `monday ...`
-async function mondayMysource(args) {
-  const f = args.parseFlags();               // { limit, depth, date }
+async function mondayMysource() {
+  const { flags: f } = process.argv.parseFlags(); // { limit, depth, date }
   const limit = Number(f.limit ?? 50);
   const date  = f.date ?? '7d';
 
@@ -147,8 +146,8 @@ async function mondayMysource(args) {
 - **One-off / explicit:** name it as a positional arg — `monday mysource gh slack`.
   No registration needed; `monday` invokes any command you name.
 - **Auto-discovery:** add the command name to the `KNOWN_COMMANDS` array in
-  `scripts/monday.jsh`. With no positional args, `monday` runs `which <cmd>` for
-  each known name and aggregates whichever are found on `PATH`.
+  `scripts/monday.jsh`. With no positional args, `monday` runs `command -v <cmd>`
+  for each known name and aggregates whichever are found on `PATH`.
 
 The `monday` command itself is intentionally excluded from `KNOWN_COMMANDS` so it
 never recurses into itself.

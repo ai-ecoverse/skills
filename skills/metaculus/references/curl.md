@@ -12,7 +12,6 @@ reject anonymous access ("The API is only available to authenticated users").
 
 ```sh
 TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-AUTH="-H Authorization: Token $TOKEN"
 
 # who am I
 curl -s "https://www.metaculus.com/api/users/me/" -H "Authorization: Token $TOKEN"
@@ -99,9 +98,9 @@ curl -s -X POST "https://www.metaculus.com/api/questions/withdraw/" \
 ```sh
 # List comments — the list endpoint is restricted: you MUST scope it to your own
 # user id (author=<your id>) and/or author_is_staff=true, else HTTP 403.
-curl -s "https://www.metaculus.com/api/comments/?author=112033&limit=20" \
+curl -s "https://www.metaculus.com/api/comments/?author=<your user id>&limit=20" \
   -H "Authorization: Token $TOKEN"
-curl -s "https://www.metaculus.com/api/comments/?post=44975&author=112033" \
+curl -s "https://www.metaculus.com/api/comments/?post=44975&author=<your user id>" \
   -H "Authorization: Token $TOKEN"
 
 # Create a comment on a post

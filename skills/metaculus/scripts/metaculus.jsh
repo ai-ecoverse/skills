@@ -1,6 +1,7 @@
+#!/usr/bin/env jsh
 // metaculus.jsh — Metaculus API client (forecasting questions + tournaments).
 //
-//   metaculus auth <token> | --show
+//   metaculus auth <token> | --show [--json]
 //   metaculus me
 //   metaculus mine [--status active|withdrawn|all] [--json]
 //   metaculus questions [--search q] [--status open|closed|resolved|upcoming]
@@ -17,12 +18,12 @@
 //   metaculus tournament <id|slug> [--json]
 //   metaculus api <METHOD> <path> [--data '<json>'] [--query k=v ...] [--json]
 //
-// Auth priority: --token <t> | METACULUS_TOKEN | skill config (`metaculus auth`).
+// Auth priority: --token <t> | METACULUS_TOKEN | the token `metaculus auth` stored.
 // Get a token at https://www.metaculus.com/accounts/settings/ (API section).
 
 const cli   = require('sliccy:cli');
 const fmt   = require('sliccy:fmt');
-const skill = require('sliccy:skill');
+const { tokenStore } = require('./token-store.js');
 
 const BASE = 'https://www.metaculus.com/api';
 
@@ -43,10 +44,15 @@ function questionsInPost(p) {
 }
 
 // ─── config / auth ──────────────────────────────────────────────────────────
-async function loadConfig() { return (await skill.config()) || {}; }
-async function saveConfig(u) { await skill.config({ ...(await loadConfig()), ...u }); }
+const store = tokenStore({
+  fs: require('fs'),
+  os: require('os'),
+  env: process.env,
+  skill: require('sliccy:skill'),
+  warn: (msg) => cli.warn(msg, { prefix: 'metaculus' }),
+});
 async function getToken(override) {
-  const t = override || process.env.METACULUS_TOKEN || (await loadConfig()).token;
+  const t = override || process.env.METACULUS_TOKEN || (await store.load());
   if (!t) cli.die('No API token. Run `metaculus auth <token>` or set METACULUS_TOKEN.\n' +
                   'Create one at https://www.metaculus.com/accounts/settings/');
   return t;
@@ -99,8 +105,8 @@ function questionRow(p) {
 // ─── main ─────────────────────────────────────────────────────────────────────
 const HELP = `metaculus — Metaculus forecasting API
 
-  metaculus auth <token> | --show
-  metaculus me
+  metaculus auth <token> | --show [--json]
+  metaculus me [--json]
   metaculus mine [--status active|withdrawn|all] [--json]
   metaculus questions [--search q] [--status open|closed|resolved|upcoming]
                       [--type binary|multiple_choice|numeric|date|group]
@@ -116,7 +122,9 @@ const HELP = `metaculus — Metaculus forecasting API
   metaculus tournament <id|slug> [--json]
   metaculus api <METHOD> <path> [--data '<json>'] [--query k=v] [--json]
 
-Auth: --token <t> | METACULUS_TOKEN | \`metaculus auth <token>\`.
+Auth: --token <t> | METACULUS_TOKEN | \`metaculus auth <token>\`, which stores the token in
+$XDG_STATE_HOME/metaculus/auth.json (default ~/.local/state/metaculus/auth.json).
+forecast, withdraw, comment and api always print JSON; --json gives the API's own response.
 Forecast payload shapes:
   binary          {"question":<id>,"probability_yes":0.65}
   multiple_choice {"question":<id>,"probability_yes_per_category":{"Yes":0.6,"No":0.4}}
@@ -130,15 +138,15 @@ async function main() {
   // auth: no token needed
   if (cmd === 'auth') {
     if (flags.show) {
-      const cfg = await loadConfig();
-      if (!cfg.token) return cli.out('No token stored.');
-      const t = cfg.token;
-      return cli.out(`Stored token: ${t.slice(0, 6)}…${t.slice(-4)}`);
+      const t = await store.load();
+      const masked = t ? `${t.slice(0, 6)}…${t.slice(-4)}` : null;
+      if (flags.json) return cli.out({ stored: Boolean(t), token: masked });
+      return cli.out(t ? `Stored token: ${masked}` : 'No token stored.');
     }
     const token = str(flags.token) || positional[1];
     if (!token) return cli.die('usage: metaculus auth <token>  (or: metaculus auth --show)');
-    await saveConfig({ token });
-    return cli.out('API token saved to skill config.');
+    await store.save(token);
+    return cli.out(flags.json ? { stored: true, file: store.file } : `API token saved to ${store.file}.`);
   }
 
   const token = await getToken(str(flags.token));
@@ -351,6 +359,5 @@ async function main() {
 }
 
 await main().catch((e) => {
-  if (e?.name === 'NodeExitError') throw e;
   cli.die(e.message + (e.status ? ` (HTTP ${e.status})` : ''), { prefix: 'metaculus' });
 });

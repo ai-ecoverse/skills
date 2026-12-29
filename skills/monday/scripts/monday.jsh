@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // monday.jsh — Aggregator/dispatcher for inbox and todo sources
 //
 // Usage:
@@ -6,43 +7,52 @@
 // Examples:
 //   monday gh slack --limit 20 --date 3d
 //   monday --rate-importance 9-4 --rate-urgency 8-3 --rate-summary 500
-//   monday gh --limit 10 --rate-importance 8-3 --rate-model us.anthropic.claude-haiku
+//   monday gh --limit 10 --rate-importance 8-3 --rate-model claude-haiku
 //
 // With no positional args, auto-discovers monday-compatible commands on PATH.
 
-// Runtime bridge: the jsh runtime no longer injects `exec` as a bare global;
-// obtain it explicitly. `exec` is callable directly.
 const exec = require('sliccy:exec');
-// `fs` is used for the persistent rating cache and the done/ignore list only —
-// the rating agents still write nothing (prompts are passed as argv).
+const cli = require('sliccy:cli');
 const fs = require('fs');
-
-// Single POSIX-shell-quote a value for safe interpolation into an exec()
-// command line (exec runs through the jsh shell bridge).
-function escapeShellArg(value) {
-  return "'" + String(value).replace(/'/g, "'\\''") + "'";
-}
+const os = require('os');
+const path = require('path');
 
 // ─── Persistent state (rating cache + done/ignore list) ──────────────────────
-// Both live outside the repo, keyed off $MONDAY_HOME or ~/.monday, so a rerun
-// doesn't re-pay for unchanged items and dismissed items stay dismissed.
-const STATE_DIR =
+// Both live outside the repo, so a rerun doesn't re-pay for unchanged items and
+// dismissed items stay dismissed.
+const HOME = process.env.HOME || os.homedir();
+const STATE_DIR = path.resolve(
   process.env.MONDAY_HOME ||
-  (process.env.HOME && process.env.HOME !== '/'
-    ? `${process.env.HOME}/.monday`
-    : '/shared/monday');
-const CACHE_FILE = `${STATE_DIR}/rating-cache.json`;
-const SUPPRESS_FILE = `${STATE_DIR}/suppress.json`;
+    path.join(process.env.XDG_STATE_HOME || path.join(HOME, '.local', 'state'), 'monday')
+);
+const CACHE_FILE = path.join(STATE_DIR, 'rating-cache.json');
+const SUPPRESS_FILE = path.join(STATE_DIR, 'suppress.json');
 
-function ensureStateDir() {
-  try { fs.mkdirSync(STATE_DIR, { recursive: true }); } catch { /* best effort; writeFile will surface real errors */ }
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
-function readJson(path, fallback) {
-  try { return JSON.parse(fs.readFileSync(path, 'utf8')); } catch { return fallback; }
+function writeJson(file, obj) {
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  fs.chmodSync(STATE_DIR, 0o700);
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
 }
-function writeJson(path, obj) {
-  ensureStateDir();
-  fs.writeFileSync(path, JSON.stringify(obj, null, 2));
+function moveOldState() {
+  if (process.env.MONDAY_HOME) return;
+  for (const file of [CACHE_FILE, SUPPRESS_FILE]) {
+    const old = path.join(HOME, '.monday', path.basename(file));
+    const saved = fs.existsSync(file) ? null : readJson(old, null);
+    if (!saved) continue;
+    writeJson(file, saved);
+    fs.rmSync(old);
+    console.error(`[monday] moved ${old} to ${file}`);
+  }
 }
 
 // Stable, dependency-free string hash (djb2/xor) for cache keys.
@@ -55,6 +65,10 @@ function hashKey(s) {
 // ─── Argument Parsing ────────────────────────────────────────────────────────
 
 const args = process.argv.slice(2); // argv[0]=node, argv[1]=script path, argv[2+]=actual args
+
+const BOOLEAN_FLAGS = new Set([
+  'help', 'json', 'rate-effort', 'no-cache', 'include-ignored', 'no-trust-signals',
+]);
 
 /**
  * Parse CLI arguments into { subcommands, flags }.
@@ -70,6 +84,9 @@ function parseArgs(args) {
 
     if (arg === '-h') {
       flags.h = 'true';
+      i++;
+    } else if (BOOLEAN_FLAGS.has(arg.slice(2)) && arg.startsWith('--')) {
+      flags[arg.slice(2)] = 'true';
       i++;
     } else if (arg.startsWith('--')) {
       // Handle --flag=value
@@ -111,7 +128,7 @@ if (flags.help || flags.h) {
 
 USAGE
   monday [source...] [flags]
-  monday done|ignore|mute <id>...   # never show these items again
+  monday done|ignore|mute <id>... [--title TEXT]   # never show these items again
   monday restore <id>...            # undo a done/ignore/mute
   monday ignored                    # list what's silenced
   monday cache-clear                # wipe the rating cache
@@ -132,11 +149,13 @@ RATING (each rated item costs one model call — start small)
   --rate-effort             Estimate effort per item (effort_minutes + a
                             quick/short/deep band). Feeds --sort roi & --budget.
   --rate-model NAME         Model for rating. Accepts an exact id from \`models\`
-                            or a unique substring (e.g. "us.anthropic.claude-haiku"). Validated
-                            before any call; defaults to the cheapest model.
-  --rate-context PATH       Read-only knowledge base the rater may grep
-  --rate-concurrency N      Parallel rating agents (default 4)
-  --rate-max N              Refuse to rate more than N items (default 60)
+                            or a unique substring (e.g. "claude-haiku"). Validated
+                            before any call; defaults to a small model (haiku
+                            first), else to your current one.
+  --rate-context PATH       Read-only knowledge base the rater may read
+  --rate-concurrency N      Parallel rating agents (default 4; SLICC allows 16)
+  --rate-max N              Refuse to rate more than N items (default 60; SLICC
+                            starts at most 64 agents per turn)
 
 RANKING & BACKPRESSURE (turn a wall of items into a plan of attack)
   --sort MODE               roi (impact per minute — best bang-for-buck first;
@@ -155,7 +174,7 @@ RANKING & BACKPRESSURE (turn a wall of items into a plan of attack)
   you are the author (still open) or were asked to review/act are kept
   actionable even if the rater guessed FYI (disable with --no-trust-signals).
 
-STATE (persisted under $MONDAY_HOME or ~/.monday)
+STATE (in $MONDAY_HOME, else $XDG_STATE_HOME/monday, else ~/.local/state/monday)
   --no-cache             Don't reuse or write cached ratings this run
   --include-ignored      Show items on the done/ignore list anyway
   --no-trust-signals     Don't override the rater from source relationship meta
@@ -166,6 +185,8 @@ STATE (persisted under $MONDAY_HOME or ~/.monday)
 
 OUTPUT
   JSON array on stdout; progress, plan summary, and warnings on stderr.
+  Exits 1 when every source failed. With --json, done, ignore, mute, restore and
+  cache-clear print their result as JSON too.
   Sorted by the chosen --sort mode. Rated items carry a "category"
   (fyi/confirm/review/respond/act) and derived "actionable" flag;
   when a plan is active each item carries a "bucket" field
@@ -191,17 +212,13 @@ const date  = flags['date']  || '7d';
 const rateImportance = flags['rate-importance'] || null;   // e.g. "8-3"
 const rateUrgency    = flags['rate-urgency']    || null;   // e.g. "9-2"
 const rateSummary    = flags['rate-summary']     || null;   // e.g. "1000"
-// Rating model. Resolved against `models --json` in main() before any agent
-// spawns — see resolveRateModel(). We deliberately do NOT hardcode a default
-// model id here: exact ids carry a version+date suffix that drifts, and the
-// bare alias `claude-haiku-4-5` is a trap (it passes `agent`'s validation but
-// the spawned scoop silently falls back to the parent model, e.g. opus at ~5x
-// the cost — see ai-ecoverse/slicc#1752). Instead we look up the live model
-// list and resolve the user's request (or auto-pick the cheapest model) to an
-// exact `models` id, which is proven to carry through to the scoop.
+// Rating model. Resolved to an exact `models` id in main() before any agent
+// spawns — see resolveRateModel(). No default id is hardcoded here: exact ids
+// carry a version and date that drift.
 const rateModelArg   = flags['rate-model']       || null;   // user request (may be a substring)
 let   rateModel      = rateModelArg;                          // resolved to an exact id in main()
-const rateContext    = flags['rate-context']      || null;  // e.g. "/workspace/kb"
+const rateContext    = flags['rate-context']      || null;  // e.g. "~/kb"
+let   rateContextPath = '';
 const rateConcurrency = flags['rate-concurrency'] || '4';   // parallel rating agents
 const rateMax        = flags['rate-max']          || '60';  // hard ceiling on rated items
 const rateEffort     = !!flags['rate-effort'];              // estimate effort_minutes per item
@@ -233,9 +250,9 @@ const OPT_IN_COMMANDS = ['linkedin', 'tiktok'];
  * Discover which known commands are available on PATH.
  * Returns an array of command names.
  */
-async function discoverCommands() {
-  const checks = KNOWN_COMMANDS.map(async (cmd) => {
-    const r = await exec(`which ${escapeShellArg(cmd)} 2>/dev/null`);
+async function discoverCommands(names) {
+  const checks = names.map(async (cmd) => {
+    const r = await exec(`command -v ${cmd}`);
     return r.exitCode === 0 ? cmd : null;
   });
   const results = await Promise.all(checks);
@@ -246,32 +263,33 @@ async function discoverCommands() {
 
 /**
  * Invoke a single sub-command with the monday protocol flags.
- * Returns parsed JSON array of items, or [] on failure.
+ * Returns parsed JSON array of items, or null on failure.
  */
 async function invokeSource(cmd) {
-  const fullCmd = `${cmd} monday --limit ${limit} --depth ${depth} --date ${date}`;
+  const argv = [cmd, 'monday', '--limit', limit, '--depth', depth, '--date', date];
+  const fullCmd = argv.join(' ');
   console.error(`[monday] invoking: ${fullCmd}`);
 
-  const result = await exec(fullCmd);
+  const result = await exec.spawn(argv);
 
   if (result.exitCode !== 0) {
     console.error(`[monday] WARNING: "${fullCmd}" exited ${result.exitCode}`);
     if (result.stderr) console.error(`  stderr: ${result.stderr.trim()}`);
-    return [];
+    return null;
   }
 
   // Try to parse JSON from stdout
   const raw = result.stdout.trim();
   if (!raw) {
     console.error(`[monday] WARNING: "${cmd}" returned empty stdout`);
-    return [];
+    return null;
   }
 
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
       console.error(`[monday] WARNING: "${cmd}" returned non-array JSON`);
-      return [];
+      return null;
     }
     // Enforce --limit ourselves. It is documented as "max items per source", but a
     // source that ignores the flag would otherwise silently inflate the run — and
@@ -289,7 +307,7 @@ async function invokeSource(cmd) {
     console.error(`[monday] WARNING: "${cmd}" returned invalid JSON: ${e.message}`);
     // Log the first 200 chars for debugging
     console.error(`  output preview: ${raw.slice(0, 200)}`);
-    return [];
+    return null;
   }
 }
 
@@ -318,14 +336,15 @@ function mergeItems(arrays) {
 
 /**
  * Fetch the live model catalog via `models --json`.
- * Returns an array of { id, cost: { input, output, ... }, reasoning, ... }.
+ * Returns an array of { id: 'provider/model', label, reasoning, current, ... }.
  * Throws with a clear message if the command is unavailable or unparsable.
  */
 async function getModels() {
-  const r = await exec('models --json 2>/dev/null');
+  const r = await exec.spawn(['models', '--json']);
   if (r.exitCode !== 0 || !r.stdout.trim()) {
     throw new Error(
-      "could not read the model catalog via `models --json`. Is the `models` command available?"
+      'could not read the model catalog via `models --json`' +
+      (r.stderr.trim() ? `: ${r.stderr.trim()}` : '. Rating needs SLICC\'s `models` and `agent` commands.')
     );
   }
   let parsed;
@@ -343,11 +362,8 @@ async function getModels() {
 /**
  * Resolve a requested rating model to an EXACT `models` id.
  *
- * Why resolve here instead of trusting `agent --model`? Because `agent` accepts
- * some aliases that it then fails to apply — notably the bare `claude-haiku-4-5`
- * validates fine but silently spawns the parent model (opus) at ~5x the cost
- * (ai-ecoverse/slicc#1752). Exact ids from `models` are proven to carry through,
- * so we always hand `agent` an exact id and never rely on alias resolution.
+ * Resolving here lets the user pass a short fragment, and makes a typo fail
+ * before the first paid call instead of once per item.
  *
  * @param {string|null} requested  user's --rate-model value, or null to auto-pick.
  * @returns {Promise<string>} an exact model id from the catalog.
@@ -355,13 +371,12 @@ async function getModels() {
 async function resolveRateModel(requested) {
   const catalog = await getModels();
   const ids = catalog.map((m) => m.id);
-  const costOf = (m) => (m.cost?.input || 0) + (m.cost?.output || 0);
 
   if (requested) {
     // 1. Exact id match — the ideal case.
     if (ids.includes(requested)) return requested;
     // 2. Unique case-insensitive substring match (lets the user pass a short,
-    //    memorable fragment like "us.anthropic.claude-haiku").
+    //    memorable fragment like "claude-haiku").
     const needle = requested.toLowerCase();
     const matches = ids.filter((id) => id.toLowerCase().includes(needle));
     if (matches.length === 1) {
@@ -382,18 +397,19 @@ async function resolveRateModel(requested) {
     );
   }
 
-  // Auto-pick: cheapest model, preferring a haiku-class model when present
-  // (fast + cheap is the right default for bulk triage rating).
-  const byCost = [...catalog].sort((a, b) => costOf(a) - costOf(b));
-  const haiku = byCost.filter((m) => m.id.toLowerCase().includes('haiku'));
-  const pick = (haiku.length ? haiku : byCost)[0];
-  console.error(
-    `[monday] no --rate-model given; auto-selected cheapest ${haiku.length ? 'haiku-class ' : ''}` +
-    `model: ${pick.id} (${pick.cost?.input}/${pick.cost?.output} per MTok)`
-  );
-  return pick.id;
+  // Auto-pick: `models` lists no prices, so go by the names of small models. That
+  // is the right default for bulk triage rating (fast + cheap).
+  const pick =
+    ids.find((id) => /haiku/i.test(id)) ||
+    ids.find((id) => /(^|[-./])(flash|mini|nano|lite|small)([-.:]|$)/i.test(id));
+  if (pick) {
+    console.error(`[monday] no --rate-model given; using the small model ${pick}`);
+    return pick;
+  }
+  const fallback = (catalog.find((m) => m.current) || catalog[0]).id;
+  console.error(`[monday] no --rate-model given and no small model found; using ${fallback}`);
+  return fallback;
 }
-
 
 /**
  * Build the agent prompt for rating a single item.
@@ -411,7 +427,7 @@ function buildRatingPrompt(item) {
 
   if (rateContext) {
     parts.push(`## Knowledge Base`);
-    parts.push(`You have read-only access to a knowledge base at ${rateContext}. Use grep or read_file to pull in relevant context before rating.`);
+    parts.push(`You have read-only access to a knowledge base at ${rateContextPath}. Use read or grep to pull in relevant context before rating.`);
     parts.push('');
   }
 
@@ -565,26 +581,15 @@ async function rateItem(item) {
   }
   const prompt = buildRatingPrompt(item);
 
-  // Build the agent command
-  let cmd = `agent --model ${escapeShellArg(rateModel)}`;
-
-  // Set read-only paths if rate-context is provided
-  if (rateContext) {
-    cmd += ` --read-only ${escapeShellArg(`${rateContext},/workspace/`)}`;
-  }
-
-  // CWD, allowed commands, and the prompt
-  // The agent needs grep and read_file for context lookups
-  const allowedCmds = rateContext ? 'grep,rg,cat,find,ls' : 'true';
-  cmd += ` . ${allowedCmds}`;
-
-  // Pass the prompt as a single quoted argv, NOT via a temp file. `agent` takes the
-  // prompt as its third positional argument, so a file buys nothing — and writing
-  // one scratch file per item is actively harmful: in a sandbox that gates writes,
-  // each write raises its own approval request (a 147-item run produced 128 of them
-  // and never finished). No filesystem writes here means nothing to approve.
-  const fullCmd = `${cmd} ${escapeShellArg(prompt)}`;
-  const result = await exec(fullCmd);
+  const argv = [
+    'agent', '--name', 'monday-rating', '--model', rateModel, '--no-persist-session',
+    '--tools', rateContext ? 'read,bash' : '',
+    ...(rateContext ? ['--read-only', rateContextPath] : []),
+    '-',
+  ];
+  const agent = exec.start(argv, { stdin: prompt });
+  agent.stdin.end();
+  const result = await agent.done;
 
   if (result.exitCode !== 0) {
     console.error(`[monday] WARNING: rating agent failed for item ${item.id}`);
@@ -842,8 +847,9 @@ async function handleManagement(action, ids) {
     return;
   }
   if (action === 'cache-clear' || action === 'forget-cache') {
-    try { writeJson(CACHE_FILE, {}); console.error('[monday] rating cache cleared.'); }
-    catch (e) { console.error(`[monday] could not clear cache: ${e.message}`); }
+    writeJson(CACHE_FILE, {});
+    console.error('[monday] rating cache cleared.');
+    if (flags.json) cli.out({ action: 'cache-clear' });
     return;
   }
   // done | ignore | mute | unignore | unmute | restore
@@ -852,22 +858,24 @@ async function handleManagement(action, ids) {
     process.exit(2);
   }
   const store = loadSuppress();
+  const changed = [];
   const remove = action === 'unignore' || action === 'unmute' || action === 'restore';
   const label = action === 'done' ? 'done' : action === 'mute' ? 'mute' : 'ignore';
-  let n = 0;
   for (const id of ids) {
     if (remove) {
-      if (store.items[id]) { delete store.items[id]; n++; }
+      if (store.items[id]) { delete store.items[id]; changed.push(id); }
     } else {
       store.items[id] = {
         action: label,
         at: new Date().toISOString(),
         ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
       };
-      n++;
+      changed.push(id);
     }
   }
   writeJson(SUPPRESS_FILE, store);
+  const n = changed.length;
+  if (flags.json) cli.out({ action: remove ? 'restore' : label, ids: changed });
   console.error(
     remove
       ? `[monday] un-silenced ${n} item(s); they can resurface in future runs.`
@@ -876,6 +884,8 @@ async function handleManagement(action, ids) {
 }
 
 async function main() {
+  moveOldState();
+
   // Management subcommands (done/ignore/restore/ignored/cache-clear) short-circuit
   // the aggregation pipeline entirely.
   if (subcommands.length && MGMT_COMMANDS.has(subcommands[0])) {
@@ -888,20 +898,14 @@ async function main() {
 
   if (commands.length === 0) {
     console.error('[monday] no sources specified, auto-discovering...');
-    commands = await discoverCommands();
+    commands = await discoverCommands(KNOWN_COMMANDS);
     if (commands.length === 0) {
       console.error('[monday] no monday-compatible commands found on PATH');
       console.log('[]');
       return;
     }
     console.error(`[monday] discovered: ${commands.join(', ')}`);
-    const optIn = await Promise.all(
-      OPT_IN_COMMANDS.map(async (c) => {
-        const r = await exec(`which ${escapeShellArg(c)} 2>/dev/null`);
-        return r.exitCode === 0 ? c : null;
-      })
-    );
-    const available = optIn.filter(Boolean);
+    const available = await discoverCommands(OPT_IN_COMMANDS);
     if (available.length) {
       console.error(`[monday] not included (name explicitly to opt in): ${available.join(', ')}`);
     }
@@ -911,7 +915,7 @@ async function main() {
   const results = await Promise.all(commands.map(invokeSource));
 
   // 3. Merge and deduplicate
-  let items = mergeItems(results);
+  let items = mergeItems(results.filter(Boolean));
   console.error(`[monday] merged ${items.length} items from ${commands.length} sources`);
 
   // 3b. Drop items on the permanent done/ignore list (unless --include-ignored).
@@ -947,16 +951,16 @@ async function main() {
         '[monday] --rate-max 0: rating disabled, all items pass through unrated.'
       );
     } else {
-      // Resolve the rating model to an exact `models` id up front. This both
-      // validates the user's --rate-model (fail fast on a typo instead of paying
-      // for a wrong model) and sidesteps the alias-fallback trap in `agent`
-      // (ai-ecoverse/slicc#1752).
+      // Resolve the rating model to an exact `models` id up front, so a typo in
+      // --rate-model fails fast.
       try {
         rateModel = await resolveRateModel(rateModelArg);
       } catch (e) {
         console.error(`[monday] ${e.message}`);
         process.exit(1);
       }
+      if (rateContext) rateContextPath = path.resolve(rateContext);
+      process.chdir(os.tmpdir());
       if (items.length > cap) {
         console.error(
           `[monday] WARNING: ${items.length} items exceeds --rate-max ${cap}. ` +
@@ -1023,6 +1027,14 @@ async function main() {
 
   // 7. Output
   console.log(JSON.stringify(items, null, 2));
+  if (!results.some(Boolean)) {
+    console.error('[monday] every source failed.');
+    process.exit(1);
+  }
 }
 
-await main();
+try {
+  await main();
+} catch (e) {
+  cli.die(e.message, { prefix: 'monday' });
+}
