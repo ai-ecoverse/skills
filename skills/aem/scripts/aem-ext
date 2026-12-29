@@ -1611,10 +1611,6 @@ async function cmdPut() {
   const file = words[2];
   if (!file) cli.die('usage: aem-ext put <url-or-path> <vfs-file>', { prefix: PREFIX });
   const path = documentPath(t.path);
-  // Byte-faithful upload. fs.readFile returns a byte-per-codepoint string, so handing it
-  // to fetch re-UTF-8-encodes every byte and stores mojibake for any non-ASCII content
-  // (verified: em-dash e28094 -> c3a2c280c294). curl --data-binary @file streams the real
-  // bytes off the VFS, which also avoids holding the file in memory (review: Codex P1).
   // Helix 5's source endpoint additionally needs a multipart 'data' part rather than a
   // raw body, so branch on the backend (review: Codex P1).
   const raw = await fs.promises.readFile(file);
@@ -1627,6 +1623,16 @@ async function cmdPut() {
     // Bytes, not a string: the browser fetch sends them unchanged (no re-encoding).
     if (isHelix5()) cli.die('--tab is for Helix 6 (api.aem.live); Helix 5 needs another credential', { prefix: PREFIX });
     const res = await tabFetch(cred, 'PUT', url, { contentType: 'text/html', body: new Uint8Array(raw) });
+    status = res.status;
+    body = res.text;
+  } else if (cred.kind !== 'cookie') {
+    let content = { contentType: 'text/html', body: raw };
+    if (isHelix5()) {
+      const form = new FormData();
+      form.append('data', new Blob([raw], { type: 'text/html' }), file.split('/').pop());
+      content = { body: form };
+    }
+    const res = await apiFetch('PUT', url, { ...content, cred });
     status = res.status;
     body = res.text;
   } else {
