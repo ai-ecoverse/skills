@@ -1,15 +1,15 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test, { is, ok, rejects, throws } from 'tst';
 import { judgeCost, openLedger } from './budget.mjs';
 import { keepShots, limitHit, promptArgs, readEvents } from './prompt.mjs';
 import { claim, pairedLift, pairsNeeded } from './report.mjs';
 import { main, recordPath, runAll, runOne } from './run.mjs';
 import { attachArgs, hostEnv } from './seven.mjs';
-import { loadTasks, schedule, shippedFiles, skillsToRun } from './tasks.mjs';
+import { loadTasks, schedule, shippedFiles, skillsToRun, skillsWithTasks } from './tasks.mjs';
 import { metricsFrom, modelsUsed, traceFrom } from './trace.mjs';
 
 const MODEL = 'amazon-bedrock/us.anthropic.claude-sonnet-5-5';
@@ -18,6 +18,53 @@ const near = (a, b) => Math.abs(a - b) < 1e-9;
 function scratch() {
   const dir = mkdtempSync(join(tmpdir(), 'skill-evals-test-'));
   return { dir, remove: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+
+function skillRepo(dir, { packaged }) {
+  const envelope = {
+    benchmark: 'ecoverse-demo',
+    tasks: [
+      {
+        id: 'one',
+        task: 't',
+        rubric: 'a — r',
+        weights: { a: 100 },
+        slicc: { skills: ['demo'], timeoutSeconds: 5 },
+      },
+    ],
+  };
+  const files = {
+    'skills/demo/SKILL.md': '---\nname: demo\n---\n',
+    'skills/demo/evals/tasks.json': JSON.stringify(envelope),
+    'skills/demo/scripts/demo.jsh': '#!/usr/bin/env jsh\n',
+    ...(packaged
+      ? {
+          'skills/demo/package.json': JSON.stringify({
+            name: 'demo',
+            bin: { demo: 'scripts/demo.jsh' },
+          }),
+        }
+      : {}),
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+  const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', ...Object.keys(files));
+}
+
+async function inRepo(dir, use) {
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    await use();
+  } finally {
+    process.chdir(cwd);
+  }
 }
 
 const bash = (input, output, code = 0) => ({
@@ -450,9 +497,11 @@ test('a lane waits for money that another run only holds', async () => {
   }
 });
 
-test('the whole command runs a real skill both ways and writes every report', async () => {
+async function wholeCommand({ packaged, shipped }) {
   const { dir, remove } = scratch();
   const out = join(dir, 'out');
+  const root = join(dir, 'repo');
+  skillRepo(root, { packaged });
   const removed = [];
   let installed = null;
   const api = {
@@ -472,28 +521,43 @@ test('the whole command runs a real skill both ways and writes every report', as
     seconds: 7,
     screenshots: [{ label: '1 s', base64: 'x' }],
   });
-  const args = ['--out', out, '--skills', 'gmaps', '--tasks', 'airport-by-train'];
+  const args = ['--out', out, '--skills', 'demo', '--tasks', 'one'];
   const once = [...args, '--repeats', '1', '--lanes', '1'];
   const env = { AWS_BEARER_TOKEN_BEDROCK: 'k' };
   const fakes = { api, prompt, judge: judgeFake, spec: async () => ({}) };
   try {
-    is(await main(once, env, fakes), 0);
-    is(removed, ['template']);
-    is([installed.packaged, installed.archive.length > 1000], [false, true]);
-    ok(readFileSync(join(out, 'report.md'), 'utf8').includes('2 runs, 0 failed, $1.60 in total'));
-    is(JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')).runs, 2);
-    ok(readFileSync(join(out, 'report.html'), 'utf8').startsWith('<!doctype html>'));
-    const traces = join(out, 'traces/ecoverse-gmaps/airport-by-train/none-r1.json');
-    is(JSON.parse(readFileSync(traces, 'utf8')).shots, ['1 s']);
-    is(await main(['--out', out, '--report'], {}), 0);
-    const poor = [...args, '--repeats', '2', '--lanes', '1', '--budget', '1', '--run-cap', '2'];
-    is(await main(poor, env, fakes), 1);
-    await rejects(() => main(once, {}, fakes), /AWS_BEARER_TOKEN_BEDROCK/);
-    await rejects(() => main(once.toSpliced(0, 2), env, fakes), /--out/);
+    await inRepo(root, async () => {
+      is(await main(once, env, fakes), 0);
+      is(removed, ['template']);
+      const listed = execFileSync('tar', ['-tzf', '-'], {
+        input: installed.archive,
+        encoding: 'utf8',
+      });
+      is([installed.packaged, listed.trim().split('\n').sort()], [packaged, shipped]);
+      ok(readFileSync(join(out, 'report.md'), 'utf8').includes('2 runs, 0 failed, $1.60 in total'));
+      is(JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')).runs, 2);
+      ok(readFileSync(join(out, 'report.html'), 'utf8').startsWith('<!doctype html>'));
+      const traces = join(out, 'traces/ecoverse-demo/one/none-r1.json');
+      is(JSON.parse(readFileSync(traces, 'utf8')).shots, ['1 s']);
+      is(await main(['--out', out, '--report'], {}), 0);
+      const poor = [...args, '--repeats', '2', '--lanes', '1', '--budget', '1', '--run-cap', '2'];
+      is(await main(poor, env, fakes), 1);
+      await rejects(() => main(once, {}, fakes), /AWS_BEARER_TOKEN_BEDROCK/);
+      await rejects(() => main(once.toSpliced(0, 2), env, fakes), /--out/);
+    });
   } finally {
     remove();
   }
-});
+}
+
+test('the whole command runs an unpackaged skill both ways and writes every report', () =>
+  wholeCommand({ packaged: false, shipped: ['demo/SKILL.md', 'demo/scripts/demo.jsh'] }));
+
+test('the whole command runs a packaged skill both ways and writes every report', () =>
+  wholeCommand({
+    packaged: true,
+    shipped: ['demo/SKILL.md', 'demo/package.json', 'demo/scripts/demo.jsh'],
+  }));
 
 test('the command line checks task files without a key and says what is missing', () => {
   const run = (...args) =>
@@ -503,12 +567,25 @@ test('the command line checks task files without a key and says what is missing'
     });
   const all = run('--check');
   is(all.status, 0);
-  ok(all.stdout.includes('domain-hoarding, gmaps'));
+  ok(all.stdout.trim().endsWith(`: ${skillsWithTasks().join(', ')}`));
   const none = run('--changed', 'HEAD', '--check');
   is([none.status, none.stdout.trim()], [0, '0 task(s), 0 run(s): none']);
-  const missing = run('--skills', 'gmaps');
-  is(missing.status, 1);
-  ok(missing.stderr.startsWith('skill-evals: --out'));
+  const { dir, remove } = scratch();
+  try {
+    skillRepo(dir, { packaged: false });
+    const inFixture = (...args) =>
+      spawnSync(process.execPath, [resolve('tools/skill-evals/run.mjs'), ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, AWS_BEARER_TOKEN_BEDROCK: '' },
+      });
+    ok(inFixture('--check').stdout.endsWith(': demo\n'));
+    const missing = inFixture('--skills', 'demo');
+    is(missing.status, 1);
+    ok(missing.stderr.startsWith('skill-evals: --out'));
+  } finally {
+    remove();
+  }
 });
 
 test('a run stopped at its cap is still judged and says so', async () => {
