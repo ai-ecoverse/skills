@@ -90,14 +90,17 @@ Adding `Prefer: wait=60` blocks the POST request for up to 60 seconds.
 If the model finishes within that window, the response is the completed prediction.  
 Otherwise the response has `status: "starting"` and you must poll.
 
-```bash
-curl -s -X POST \
-  -H 'Prefer: wait=60' \
-  -H "Authorization: Bearer $REPLICATE_API_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"version":"...", "input":{"prompt":"..."}}' \
-  https://api.replicate.com/v1/predictions
+```http
+POST /v1/predictions HTTP/1.1
+Host: api.replicate.com
+Authorization: Bearer <token>
+Content-Type: application/json
+Prefer: wait=60
+
+{"version":"...", "input":{"prompt":"..."}}
 ```
+
+`replicate run` sends this header unless `--no-wait` is given.
 
 ## Polling Pattern
 
@@ -138,7 +141,7 @@ Files: pass as HTTPS URLs (or data URLs ≤256 KB). The Replicate file upload AP
 ```
 HTTP 422 for validation errors. HTTP 401 for auth. HTTP 404 for not found.
 
-## Verified live (with read-only token r8_4UKb...)
+## Verified live (with a read-only token)
 
 All GET endpoints below were verified to return expected data:
 - `GET /account` → `{ type, username, name, github_url }` ✓

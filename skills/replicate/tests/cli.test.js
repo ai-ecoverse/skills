@@ -1,0 +1,222 @@
+import { readFileSync } from 'node:fs';
+import test, { is, ok } from 'tst';
+import { nodeFs } from './node-fs.js';
+import { run } from './run.js';
+
+const TOKEN = 'r8_test_abcdefghijklmnopqrstuvwxyz01';
+const STATE = '/home/tester/.local/state/replicate/auth.json';
+const MODEL = { owner: 'acme', name: 'cat', latest_version: { id: 'v'.repeat(64) } };
+const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+
+function legacyStore(initial, { readOnly = false } = {}) {
+  let current = initial;
+  const writes = [];
+  return {
+    writes,
+    current: () => current,
+    config: async (updates) => {
+      if (updates) {
+        if (readOnly) throw new Error('EACCES: permission denied');
+        writes.push(updates);
+        current = { ...(current || {}), ...updates };
+      }
+      return current;
+    },
+  };
+}
+
+async function replicate(
+  words,
+  { routes = {}, fs = nodeFs(), legacy = legacyStore(null), env = {}, stored = TOKEN } = {}
+) {
+  if (stored && !(STATE in fs.files))
+    fs.writeFileSync(STATE, `${JSON.stringify({ token: stored })}\n`);
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    const { origin, pathname, searchParams } = new URL(url);
+    const key = `${init.method || 'GET'} ${pathname.replace('/v1', '')}`;
+    calls.push({ key, origin, query: [...searchParams], headers: init.headers, body: init.body });
+    const [status, body] = routes[key] || [404, { detail: `no route ${key}` }];
+    return new Response(JSON.stringify(body), { status });
+  };
+  const r = await run('scripts/replicate.jsh', words, {
+    env,
+    fetch,
+    modules: { 'sliccy:skill': { config: legacy.config }, fs },
+  });
+  return { ...r, calls, fs, legacy };
+}
+
+const RUNS = {
+  'GET /models/acme/cat': [200, MODEL],
+  'POST /predictions': [
+    201,
+    { id: 'p1', status: 'succeeded', output: ['https://r.example/1.png'] },
+  ],
+};
+const posts = (r) => r.calls.filter((c) => c.key.startsWith('POST'));
+
+test('auth login stores the token under ~/.local/state/replicate, 0600 in 0700', async () => {
+  const r = await replicate(['auth', 'login', TOKEN], { stored: null });
+  is(r.exitCode, 0, r.stderr);
+  is(JSON.parse(r.fs.text(STATE)), { token: TOKEN });
+  is(r.fs.modes['/home/tester/.local/state/replicate'], 0o700);
+  is(r.fs.modes[STATE], 0o600);
+  ok(!r.fs.ops.some(([op, p]) => op === 'writeFile' && p === STATE), 'never written in place');
+  is(Object.keys(r.fs.files), [STATE]);
+  is(r.legacy.writes, []);
+  ok(!`${r.stdout}${r.stderr}`.includes(TOKEN));
+});
+
+test('$XDG_STATE_HOME wins over ~/.local/state', async () => {
+  const r = await replicate(['auth', 'login', TOKEN, '--json'], {
+    stored: null,
+    env: { XDG_STATE_HOME: '/xdg' },
+  });
+  is(JSON.parse(r.stdout), { stored: true });
+  is(JSON.parse(r.fs.text('/xdg/replicate/auth.json')), { token: TOKEN });
+  is(r.fs.text(STATE), undefined);
+});
+
+test('a token left in skill.config() moves once, and logout keeps it gone', async () => {
+  const legacy = legacyStore({ token: TOKEN });
+  const fs = nodeFs();
+  const opts = { fs, legacy, stored: null };
+  const first = await replicate(['account', '--json'], {
+    ...opts,
+    routes: { 'GET /account': [200, { username: 'ada' }] },
+  });
+  is(first.exitCode, 0, first.stderr);
+  is(first.calls[0].headers.Authorization, `Bearer ${TOKEN}`);
+  is(JSON.parse(fs.text(STATE)), { token: TOKEN });
+  is(legacy.current(), { token: null });
+  const out = await replicate(['auth', 'logout', '--json'], opts);
+  is(JSON.parse(out.stdout), { stored: false, removed: true });
+  is(JSON.parse(fs.text(STATE)), {});
+  const after = await replicate(['account'], opts);
+  is(after.exitCode, 1);
+  is(after.stderr.split('No Replicate API token found').length, 2, after.stderr);
+  is(legacy.writes.length, 1, 'the old store is written once');
+});
+
+test('a read-only old store is reported without the token, and the run goes on', async () => {
+  const r = await replicate(['account', '--json'], {
+    stored: null,
+    legacy: legacyStore({ token: TOKEN }, { readOnly: true }),
+    routes: { 'GET /account': [200, { username: 'ada' }] },
+  });
+  is(r.exitCode, 0, r.stderr);
+  ok(r.stderr.includes('could not clear the old skill config'), r.stderr);
+  ok(!r.stderr.includes(TOKEN));
+});
+
+test('a broken state file stops with its path instead of reading the old store', async () => {
+  const legacy = legacyStore({ token: TOKEN });
+  const r = await replicate(['account'], { fs: nodeFs({ [STATE]: '{not json' }), legacy });
+  is(r.exitCode, 1);
+  ok(r.stderr.includes(STATE), r.stderr);
+  is(r.calls, []);
+  is(legacy.writes, []);
+});
+
+test('auth and auth token answer --json without the token', async () => {
+  const status = await replicate(['auth', '--json'], { env: { REPLICATE_API_TOKEN: 'r8_env' } });
+  is(JSON.parse(status.stdout), { stored: true, env: true });
+  const token = await replicate(['auth', 'token', '--json']);
+  is(JSON.parse(token.stdout), { stored: true, token: 'r8_tes…yz01' });
+  const none = await replicate(['auth', 'token', '--json'], { stored: null });
+  is(JSON.parse(none.stdout), { stored: false, token: null });
+});
+
+test('run without --confirm posts nothing; --json puts the preview on stdout', async () => {
+  const text = await replicate(['run', 'acme/cat', 'prompt=a cat'], { routes: RUNS });
+  is(text.exitCode, 0, text.stderr);
+  is(posts(text), []);
+  ok(text.stdout.includes('no prediction created yet'));
+  const r = await replicate(['run', 'acme/cat', 'prompt:str=007', '--json'], { routes: RUNS });
+  is(r.exitCode, 0, r.stderr);
+  is(posts(r), []);
+  const preview = JSON.parse(r.stdout);
+  is([preview.preview, preview.submitted], [true, false]);
+  is(preview.body, { version: MODEL.latest_version.id, input: { prompt: '007' } });
+});
+
+test('--dry-run wins over --confirm', async () => {
+  const r = await replicate(['run', 'acme/cat', 'n=2', '--confirm', '--dry-run', '--json'], {
+    routes: RUNS,
+  });
+  is(posts(r), []);
+  is(JSON.parse(r.stdout).body.input, { n: 2 });
+});
+
+test('run --confirm posts once and prints the output', async () => {
+  const r = await replicate(['run', 'acme/cat', 'prompt=a cat', '--confirm'], { routes: RUNS });
+  is(r.exitCode, 0, r.stderr);
+  is(posts(r).length, 1);
+  is(posts(r)[0].headers.Prefer, 'wait=60');
+  is(r.stdout, 'https://r.example/1.png\n');
+});
+
+test('a failed prediction exits 1, and --json still prints it', async () => {
+  const routes = {
+    ...RUNS,
+    'POST /predictions': [201, { id: 'p1', status: 'failed', error: 'NSFW' }],
+  };
+  const text = await replicate(['run', 'acme/cat', '--confirm'], { routes });
+  is(text.exitCode, 1);
+  ok(text.stderr.includes('Prediction failed: NSFW'));
+  const r = await replicate(['run', 'acme/cat', '--confirm', '--json'], { routes });
+  is(r.exitCode, 1);
+  is(JSON.parse(r.stdout).status, 'failed');
+});
+
+test('an API error exits 1 with its message once, in --json mode too', async () => {
+  const r = await replicate(['account', '--json'], {
+    routes: { 'GET /account': [401, { detail: 'Invalid token' }] },
+  });
+  is(r.exitCode, 1);
+  is(r.stdout, '');
+  is(r.stderr, 'replicate: Invalid token (HTTP 401)\n');
+});
+
+test('api keeps every --query and never sends the token to another host', async () => {
+  const r = await replicate(
+    ['api', 'GET', '/search', '--query', 'query=a=b', '--query', 'limit=5'],
+    { routes: { 'GET /search': [200, { models: [] }] } }
+  );
+  is(r.exitCode, 0, r.stderr);
+  is(r.calls[0].query, [
+    ['query', 'a=b'],
+    ['limit', '5'],
+  ]);
+  const evil = await replicate(['api', 'https://evil.example/v1/account']);
+  is(evil.exitCode, 1);
+  is(evil.calls, []);
+});
+
+test('models search passes --limit', async () => {
+  const r = await replicate(['models', 'search', 'flux', '--limit', '3', '--json'], {
+    routes: { 'GET /search': [200, { models: [] }] },
+  });
+  is(r.calls[0].query, [
+    ['query', 'flux'],
+    ['limit', '3'],
+  ]);
+});
+
+test('package.json bin installs replicate from the shipped jsh script', () => {
+  const manifest = JSON.parse(read('package.json'));
+  is(manifest.name, '@ai-ecoverse/replicate');
+  is(manifest.bin, { replicate: 'scripts/replicate.jsh' });
+  is(manifest.files, ['scripts', 'references', 'SKILL.md']);
+  ok(read('scripts/replicate.jsh').startsWith('#!/usr/bin/env jsh\n'));
+  ok(read('SKILL.md').includes('cd /opt/user && pnpm add'));
+});
+
+test('replicate --help prints the usage and exits 0 without a token', async () => {
+  const r = await replicate(['--help'], { stored: null });
+  is(r.exitCode, 0);
+  ok(r.stdout.startsWith('replicate — Replicate.com CLI client'));
+  is(r.stderr, '');
+  is(r.fs.ops, []);
+});

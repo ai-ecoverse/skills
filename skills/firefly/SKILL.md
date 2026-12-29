@@ -22,6 +22,16 @@ Generate images from text prompts via the Adobe Firefly Services API
 polls the returned status URL, then prints the output image URLs (and can download
 the PNGs).
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `firefly` to the
+`#!/usr/bin/env jsh` script `scripts/firefly.jsh`. It needs no other package.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which firefly
+```
+
 ## One-time setup
 
 Firefly uses **Adobe IMS server-to-server** auth (`client_credentials`). You need
@@ -34,12 +44,16 @@ firefly login --client-id <IMS_CLIENT_ID> --client-secret <IMS_CLIENT_SECRET> --
 Or load them from a JSON file (`{client_id, client_secret, org_id?, scopes?}`):
 
 ```bash
-firefly login --from /workspace/firefly-creds.json
+firefly login --from ~/firefly-creds.json
 ```
 
 `login` verifies the credentials by exchanging an IMS token immediately. The
-credentials and the cached bearer token are stored in the skill config; the token
-lives ~24h and is refreshed automatically. The secret and token are never printed.
+credentials and the cached bearer token are stored in
+`$XDG_STATE_HOME/firefly/auth.json` (default `~/.local/state/firefly/`, directory
+0700, file 0600), outside the package folder, so an update keeps you logged in.
+Credentials an older version saved in `scripts/.config` move there on first use.
+The token lives ~24h and is refreshed automatically. The secret and token are
+never printed.
 
 ## Commands
 
@@ -54,16 +68,16 @@ lives ~24h and is refreshed automatically. The secret and token are never printe
 | `--negative <text>` | Negative prompt. |
 | `--model <v>` | Model: `image3`, `image4_standard`, `image4_ultra`, or `image4_custom`. Omit for the server default (`image4_standard`). |
 | `--custom-model <assetId>` | Custom model assetId (from `firefly models`). Implies `--model image4_custom`. |
-| `--download [dir]` | Download outputs to `dir` (default `/workspace`) as `firefly-<jobid>-<i>.png`. |
-| `--json` | Output the raw job result and exit. |
+| `--download [dir]` | Download outputs to `dir` (default `~/firefly-images`) as `firefly-<jobid>-<i>.png`. Exits 1 when an image could not be saved. |
+| `--json` | Output the raw job result. With `--download` it also has `saved`, the file of each output (`null` when it failed). |
 
 Common sizes: `1024x1024`, `2048x2048`, `1792x1024`, `1024x1792`, `1344x768`, `768x1344`.
 
 ```bash
 firefly generate "a red panda astronaut floating in space, photorealistic" --size 1024x1024 --n 1
-firefly generate "neon city skyline at night" --n 2 --content-class art --download /shared
-firefly generate "a tiny robot watering a plant, isometric" --model image4_ultra --download /shared
-firefly generate "portrait in my brand style" --custom-model <assetId> --download /shared
+firefly generate "neon city skyline at night" --n 2 --content-class art --download ~/art
+firefly generate "a tiny robot watering a plant, isometric" --model image4_ultra --download ~/art
+firefly generate "portrait in my brand style" --custom-model <assetId> --download ~/art
 firefly generate "a calm forest" --json | jq -r '.result.outputs[0].image.url'
 ```
 
@@ -85,7 +99,7 @@ The status host is region-specific and cannot be reconstructed from a bare job i
 so pass the whole URL.
 
 ```bash
-firefly status "https://firefly-epo853211.adobe.io/v3/status/urn:ff:jobs:..." --download /shared
+firefly status "https://firefly-epo853211.adobe.io/v3/status/urn:ff:jobs:..." --download ~/art
 ```
 
 ## Models
@@ -112,7 +126,7 @@ returns HTTP 404. Only the four values above are accepted.
 ## Notes
 
 - **Auth:** Adobe IMS server-to-server (`client_credentials`); access token ~24h,
-  cached in skill config and auto-refreshed.
+  cached and auto-refreshed.
 - **Expiring URLs:** output image URLs are pre-signed S3 links that expire in
   **~1 hour** — pass `--download` to keep the PNGs.
 - Every command supports `--json` for the raw API response and exits non-zero on

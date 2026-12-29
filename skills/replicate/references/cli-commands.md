@@ -104,7 +104,7 @@ The official CLI (`internal/util/input.go`):
 
 ## Differences in jsh implementation
 
-This skill's `replicate.jsh` mirrors the official CLI command surface with these differences:
+This skill's `replicate` command (`scripts/replicate.jsh`) mirrors the official CLI command surface with these differences:
 
 | Feature | Official CLI | replicate.jsh |
 |---------|-------------|---------------|
