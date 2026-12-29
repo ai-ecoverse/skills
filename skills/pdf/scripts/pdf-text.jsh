@@ -1,28 +1,9 @@
-// pdf-text.jsh — Extract real text from a PDF with a validated escalation ladder.
-//
-// Usage: pdf-text <file.pdf> [--layout] [--tier1-only] [--no-ssh] [--json] [--pages N-M]
-//
-// Why this exists: `pdftk <f> dump_data_utf8` (SLICC's built-in, unpdf-backed
-// extractor) silently returns raw glyph indices as if they were characters when a
-// PDF uses a subset CID font with no /ToUnicode CMap. It exits 0 with plausible
-// looking output, so callers trust it. This tool validates every extraction and
-// escalates instead of returning junk.
-//
-// Tier 1  local extraction (pdftk dump_data_utf8 + independent zlib stream inflation)
-// Tier 2  offload to an `ssh` exec follower running poppler `pdftotext -layout`
-// Tier 3  rasterise with pdftoppm for visual inspection — explicitly NOT text
-//
-// The tier that produced the output is always reported.
-
+#!/usr/bin/env jsh
 var fs   = require('fs');
 var os   = require('os');
 var path = require('path');
 var zlib = require('zlib');
 var cp   = require('child_process');
-
-// NOTE: SLICC path.resolve() ignores process.cwd() and resolves against "/",
-// so relative arguments must be joined to cwd explicitly.
-function abs(p) { return path.isAbsolute(p) ? p : path.join(process.cwd(), p); }
 
 // ---------------------------------------------------------------- arg parsing
 
@@ -33,9 +14,8 @@ for (var ai = 0; ai < argv.length; ai++) {
   var a = argv[ai];
   if (a === '--layout')     { flags.layout = true; }
   else if (a === '--tier1-only') { flags.tier1Only = true; }
-  else if (a === '--no-ssh')     { flags.noSsh = true; }
   else if (a === '--json')       { flags.json = true; }
-  else if (a === '--pages')      { flags.pages = argv[++ai]; }
+  else if (a === '--pages')      { flags.pages = argv[++ai] || ''; }
   else if (a.indexOf('--pages=') === 0) { flags.pages = a.slice(8); }
   else if (a === '-h' || a === '--help') { flags.help = true; }
   else if (a.indexOf('-') === 0) { flags.unknown = a; }
@@ -43,47 +23,47 @@ for (var ai = 0; ai < argv.length; ai++) {
 }
 
 var USAGE = [
-  'usage: pdf-text <file.pdf> [--layout] [--tier1-only] [--no-ssh] [--json] [--pages N-M]',
+  'usage: pdf-text <file.pdf> [--layout] [--tier1-only] [--json] [--pages N-M]',
   '',
-  '  --layout      preserve visual column layout (tier 2 only; poppler -layout)',
-  '  --tier1-only  never leave this machine; fail loudly if local extraction is junk',
-  '  --no-ssh      skip tier 2 (ssh follower offload), allow tier 3 raster',
+  '  --layout      preserve visual column layout (tier 1a; poppler -layout)',
+  '  --tier1-only  text tiers only: never render page images when no text is found',
   '  --json        machine-readable result incl. the tier that produced it',
   '  --pages N-M   restrict to a page range first (1-based, "3-end" allowed)',
+  '',
+  'Tiers: 1a pdftotext (poppler) · 1b zlib stream inflation + /ToUnicode ·',
+  '2 page images from pdftoppm, for looking at, not text',
   '',
   'Exit codes: 0 text extracted · 3 no tier could produce trustworthy text · 1 usage/IO error'
 ].join('\n');
 
-if (flags.help || operands.length === 0) { console.log(USAGE); process.exit(flags.help ? 0 : 1); }
+if (flags.help) { console.log(USAGE); process.exit(0); }
 if (flags.unknown) { console.error('pdf-text: unknown flag ' + flags.unknown + '\n'); console.error(USAGE); process.exit(1); }
+if (operands.length !== 1) { console.error(USAGE); process.exit(1); }
 
-var inputFile = abs(operands[0]);
+var inputFile = path.resolve(operands[0]);
 if (!fs.existsSync(inputFile)) { console.error('pdf-text: no such file: ' + inputFile); process.exit(1); }
 
-var TMPROOT = process.env.PDF_TEXT_TMP || (fs.existsSync('/scoops') ? null : os.tmpdir());
-if (!TMPROOT) {
-  // Prefer a scoop-writable scratch dir; /tmp may not exist inside a sandbox.
-  var guess = inputFile.split('/').slice(0, 3).join('/') + '/tmp';
-  TMPROOT = fs.existsSync(guess) ? guess : path.dirname(inputFile);
+var scratchRoot = null;
+var subset      = null;
+function cleanUp() {
+  if (subset) fs.rmSync(subset, { force: true });
+  if (fs.readdirSync(scratchRoot).length === 0) fs.rmdirSync(scratchRoot);
 }
-// Scratch files are written flat into TMPROOT with a pid prefix. Creating a
-// subdirectory can trip a sandbox write gate, so deliberately never mkdir.
-var SCRATCH = [];
 function scratch(name) {
-  var f = path.join(TMPROOT, 'pdf-text-' + RUNID + '-' + name);
-  SCRATCH.push(f);
-  return f;
+  if (!scratchRoot) {
+    scratchRoot = fs.mkdtempSync(path.join(process.env.PDF_TEXT_TMP || os.tmpdir(), 'pdf-text-'));
+    process.on('exit', cleanUp);
+  }
+  return path.join(scratchRoot, name);
 }
 
-// SLICC .jsh does not populate process.pid, so derive a unique run id ourselves.
-var RUNID = String(process.pid || '') || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
-
-// NOTE: spawnSync's `cwd` option is IGNORED by the SLICC runtime, so it is not
-// offered here — every path handed to a child process must already be absolute.
 function run(bin, args) {
-  var r = cp.spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  var r = cp.spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (r.error && r.error.code === 'ENOENT') {
+    return { status: 127, stdout: '', stderr: bin + ' is not installed (reinstall this skill with pnpm add, or on a host install poppler and qpdf)' };
+  }
   return {
-    status: r.status === null || r.status === undefined ? (r.error ? 127 : 1) : r.status,
+    status: r.status === null || r.status === undefined ? 1 : r.status,
     stdout: String(r.stdout || ''),
     stderr: String(r.stderr || '') + (r.error ? String(r.error.message || r.error) : '')
   };
@@ -93,18 +73,18 @@ function run(bin, args) {
 
 var workFile = inputFile;
 var notes    = [];
-if (flags.pages) {
+if (flags.pages !== undefined) {
   if (!/^[0-9]+(-([0-9]+|end))?$/.test(flags.pages)) {
     console.error('pdf-text: --pages expects N, N-M or N-end (got "' + flags.pages + '")');
     process.exit(1);
   }
-  var sub = scratch('pages.pdf');
-  var cut = run('pdftk', [inputFile, 'cat', flags.pages, 'output', sub]);
-  if (cut.status !== 0 || !fs.existsSync(sub)) {
+  subset = scratch('pages.pdf');
+  var cut = run('qpdf', [inputFile, '--pages', '.', flags.pages.replace('end', 'z'), '--', subset]);
+  if ((cut.status !== 0 && cut.status !== 3) || !fs.existsSync(subset)) {
     console.error('pdf-text: could not extract pages ' + flags.pages + ': ' + (cut.stderr || cut.stdout).trim());
     process.exit(1);
   }
-  workFile = sub;
+  workFile = subset;
   notes.push('restricted to pages ' + flags.pages);
 }
 
@@ -196,22 +176,10 @@ function assess(text) {
   };
 }
 
-// Exposed for the test harness (see references/text-extraction.md).
-if (process.env.PDF_TEXT_SELFTEST) {
-  var cases = JSON.parse(fs.readFileSync(process.env.PDF_TEXT_SELFTEST, 'utf8'));
-  var out = cases.map(function (c) { var a = assess(c.text); return { name: c.name, expectOk: c.expectOk, ok: a.ok, reasons: a.reasons }; });
-  console.log(JSON.stringify(out, null, 2));
-  var bad = out.filter(function (r) { return r.ok !== r.expectOk; });
-  process.exit(bad.length ? 1 : 0);
-}
-
-// ====================================================== TIER 1a — built-in
-// pdftk dump_data_utf8 is SLICC's unpdf-backed text extractor. It honours a
-// /ToUnicode CMap when the PDF has one, which makes it the best first attempt.
-
-function tier1Builtin(file) {
-  var r = run('pdftk', [file, 'dump_data_utf8']);
-  if (r.status !== 0) return { text: '', err: (r.stderr || r.stdout).trim() || 'pdftk exited ' + r.status };
+function tier1Poppler(file) {
+  var args = ['-enc', 'UTF-8', '-nopgbrk'].concat(flags.layout ? ['-layout'] : [], [file, '-']);
+  var r = run('pdftotext', args);
+  if (r.status !== 0) return { text: '', err: (r.stderr || r.stdout).trim() || 'pdftotext exited ' + r.status };
   return { text: r.stdout, err: null };
 }
 
@@ -491,86 +459,12 @@ function tier1Inflate(file) {
   return { text: cleaned, err: null, undecodable: undecodable };
 }
 
-// ========================================================= TIER 2 — ssh/poppler
-
-// PDF_TEXT_SSH_BIN overrides the ssh binary (testing / alternate transports).
-var SSH_BIN = process.env.PDF_TEXT_SSH_BIN || 'ssh';
-
-function sshTargets() {
-  var r = run(SSH_BIN, ['--list']);
-  if (r.status !== 0) return [];
-  var ids = r.stdout.match(/follower-[0-9a-f-]{36}/g) || [];
-  var seen = {}, out = [];
-  ids.forEach(function (i) { if (!seen[i]) { seen[i] = 1; out.push(i); } });
-  return out;
-}
-
-function tier2(file) {
-  var targets = sshTargets();
-  if (!targets.length) {
-    return { text: '', err: 'no ssh exec follower attached — nothing to offload to. ' +
-      'Attach one with `slicc … follow "bash -c"` on a machine that has poppler ' +
-      '(`brew install poppler`), then re-run. `host` lists followers tagged [ssh].' };
-  }
-  var target = targets[0];
-
-  var probe = run(SSH_BIN, ['--timeout', '20', target, 'command -v pdftotext || echo __MISSING__']);
-  if (probe.status !== 0) return { text: '', err: 'ssh probe failed on ' + target + ': ' + (probe.stderr || probe.stdout).trim() };
-  if (/__MISSING__/.test(probe.stdout) || !/pdftotext/.test(probe.stdout)) {
-    return { text: '', err: 'follower ' + target + ' has no pdftotext. One-line fix on that machine: ' +
-      '`brew install poppler` (macOS) / `apt-get install -y poppler-utils` (Debian/Ubuntu).' };
-  }
-
-  // Transfer: base64 locally, append in ~25 KB chunks. A single ssh call carrying
-  // the whole payload as one argument fails on large PDFs, so chunk it. The local
-  // `split` command is unreliable here, so slice the string in JS instead.
-  var b64 = fs.readFileSync(file).toString('base64');
-  var remoteDir = '$HOME/.slicc-pdf-text-' + RUNID;
-  var mk = run(SSH_BIN, ['--timeout', '20', target, 'mkdir -p ' + remoteDir + ' && rm -f ' + remoteDir + '/f.b64 ' + remoteDir + '/f.pdf && echo OK']);
-  if (mk.status !== 0 || !/OK/.test(mk.stdout)) {
-    return { text: '', err: 'could not create remote scratch dir: ' + (mk.stderr || mk.stdout).trim() };
-  }
-
-  var CHUNK = 25 * 1024;
-  for (var off = 0; off < b64.length; off += CHUNK) {
-    var piece = b64.slice(off, off + CHUNK);
-    var put = run(SSH_BIN, ['--timeout', '60', target, "printf '%s' '" + piece + "' >> " + remoteDir + '/f.b64']);
-    if (put.status !== 0) {
-      run(SSH_BIN, ['--timeout', '20', target, 'rm -rf ' + remoteDir]);
-      return { text: '', err: 'chunk upload failed at byte ' + off + ': ' + (put.stderr || put.stdout).trim() };
-    }
-  }
-
-  // macOS base64 wants -i/-o; GNU coreutils wants --decode. Try both.
-  var dec = run(SSH_BIN, ['--timeout', '60', target,
-    'cd ' + remoteDir + ' && (base64 -d -i f.b64 -o f.pdf 2>/dev/null || base64 --decode f.b64 > f.pdf) && wc -c < f.pdf']);
-  var remoteSize = parseInt(String(dec.stdout).trim(), 10);
-  var localSize = fs.statSync(file).size;
-  if (dec.status !== 0 || !(remoteSize > 0)) {
-    run(SSH_BIN, ['--timeout', '20', target, 'rm -rf ' + remoteDir]);
-    return { text: '', err: 'remote base64 decode failed: ' + (dec.stderr || dec.stdout).trim() };
-  }
-  if (remoteSize !== localSize) {
-    run(SSH_BIN, ['--timeout', '20', target, 'rm -rf ' + remoteDir]);
-    return { text: '', err: 'transfer size mismatch (local ' + localSize + ' vs remote ' + remoteSize + ') — aborted rather than extract from a truncated file.' };
-  }
-
-  var layout = flags.layout ? '-layout ' : '';
-  var got = run(SSH_BIN, ['--timeout', '120', target, 'cd ' + remoteDir + ' && pdftotext ' + layout + 'f.pdf - ']);
-  run(SSH_BIN, ['--timeout', '20', target, 'rm -rf ' + remoteDir]);
-  if (got.status !== 0) return { text: '', err: 'remote pdftotext failed: ' + (got.stderr || got.stdout).trim() };
-  return { text: got.stdout, err: null, target: target, bytes: localSize };
-}
-
-// ============================================================ TIER 3 — raster
-
-function tier3(file) {
+function rasterise(file) {
   var base = scratch('page');
   var r = run('pdftoppm', ['-r', '150', '-png', file, base]);
   if (r.status !== 0) return { files: [], err: (r.stderr || r.stdout).trim() || 'pdftoppm exited ' + r.status };
   var dir = path.dirname(base);
-  var pref = path.basename(base);
-  var files = fs.readdirSync(dir).filter(function (f) { return f.indexOf(pref) === 0 && /\.png$/.test(f); })
+  var files = fs.readdirSync(dir).filter(function (f) { return /^page-.*\.png$/.test(f); })
     .sort().map(function (f) { return path.join(dir, f); });
   return { files: files, err: files.length ? null : 'pdftoppm produced no images' };
 }
@@ -586,12 +480,12 @@ var SKIP = String(process.env.PDF_TEXT_SKIP || '').split(',').map(function (x) {
 function skipped(t) { return SKIP.indexOf(t) >= 0; }
 
 // --- tier 1a
-var b = skipped('1a') ? { text: '', err: 'skipped (PDF_TEXT_SKIP)' } : tier1Builtin(workFile);
-if (b.err) attempts.push({ tier: '1a', method: 'pdftk dump_data_utf8', ok: false, why: b.err });
+var b = skipped('1a') ? { text: '', err: 'skipped (PDF_TEXT_SKIP)' } : tier1Poppler(workFile);
+if (b.err) attempts.push({ tier: '1a', method: 'pdftotext', ok: false, why: b.err });
 else {
   var ab = assess(b.text);
-  attempts.push({ tier: '1a', method: 'pdftk dump_data_utf8', ok: ab.ok, why: ab.reasons.join('; ') || null, stats: ab.stats });
-  if (ab.ok) result = { tier: '1a', method: 'pdftk dump_data_utf8 (unpdf)', text: b.text };
+  attempts.push({ tier: '1a', method: 'pdftotext', ok: ab.ok, why: ab.reasons.join('; ') || null, stats: ab.stats });
+  if (ab.ok) result = { tier: '1a', method: 'poppler pdftotext' + (flags.layout ? ' -layout' : ''), text: b.text };
 }
 
 // --- tier 1b
@@ -610,21 +504,6 @@ if (!result) {
   }
 }
 
-// --- tier 2
-if (!result && !flags.tier1Only && !flags.noSsh) {
-  var t2 = tier2(workFile);
-  if (t2.err) attempts.push({ tier: '2', method: 'ssh follower + pdftotext', ok: false, why: t2.err });
-  else {
-    var a2 = assess(t2.text);
-    attempts.push({ tier: '2', method: 'ssh follower + pdftotext', ok: a2.ok, why: a2.reasons.join('; ') || null, stats: a2.stats });
-    if (a2.ok) result = { tier: '2', method: 'poppler pdftotext' + (flags.layout ? ' -layout' : '') + ' on ' + t2.target, text: t2.text };
-  }
-} else if (!result && flags.tier1Only) {
-  attempts.push({ tier: '2', method: 'ssh follower + pdftotext', ok: false, why: 'skipped (--tier1-only)' });
-} else if (!result && flags.noSsh) {
-  attempts.push({ tier: '2', method: 'ssh follower + pdftotext', ok: false, why: 'skipped (--no-ssh)' });
-}
-
 // --- output
 if (result) {
   if (flags.json) {
@@ -637,12 +516,11 @@ if (result) {
   process.exit(0);
 }
 
-// --- tier 3: no trustworthy text anywhere
 var raster = null;
 if (!flags.tier1Only) {
-  var t3 = tier3(workFile);
-  if (t3.err) attempts.push({ tier: '3', method: 'pdftoppm raster', ok: false, why: t3.err });
-  else { raster = t3.files; attempts.push({ tier: '3', method: 'pdftoppm raster', ok: false, why: 'rendered ' + t3.files.length + ' page image(s) — IMAGES, NOT TEXT' }); }
+  var t2 = rasterise(workFile);
+  if (t2.err) attempts.push({ tier: '2', method: 'pdftoppm raster', ok: false, why: t2.err });
+  else { raster = t2.files; attempts.push({ tier: '2', method: 'pdftoppm raster', ok: false, why: 'rendered ' + t2.files.length + ' page image(s) — IMAGES, NOT TEXT' }); }
 }
 
 if (flags.json) {
@@ -657,7 +535,7 @@ if (flags.json) {
   if (raster && raster.length) {
     console.error('  Rasterised ' + raster.length + ' page(s) for VISUAL inspection — this is NOT extracted text:');
     raster.forEach(function (f) { console.error('    ' + f); });
-    console.error('  View with: open --view ' + raster[0] + ' --size high');
+    console.error("  Look at one in SLICC with: echo '<img:" + raster[0] + ">'");
     console.error('  If text is visible in the image but no tier extracted it, the page is a');
     console.error('  raster (scan) — there is no text layer. If the glyphs render as tofu boxes');
     console.error('  instead, the embedded subset font is unmappable.');
@@ -666,7 +544,7 @@ if (flags.json) {
   // Distinguish the two very different root causes: every tier finding NOTHING
   // means there is no text layer at all (a scan), whereas tiers finding
   // unusable BYTES means the glyphs could not be mapped to Unicode.
-  var textAttempts = attempts.filter(function (a) { return a.tier !== '3'; });
+  var textAttempts = attempts.filter(function (a) { return a.tier !== '2'; });
   var allEmpty = textAttempts.length > 0 && textAttempts.every(function (a) {
     return a.why && (/empty output/.test(a.why) || /skipped/.test(a.why));
   });
@@ -681,8 +559,8 @@ if (flags.json) {
   } else {
     console.error('  Most likely cause: subset CID font with no /ToUnicode CMap. The literal');
     console.error('  strings in the content stream are glyph indices, not characters, so nothing');
-    console.error('  local can map them back. Fix: run poppler `pdftotext -layout` on a machine');
-    console.error('  with the real font stack — attach an ssh follower and re-run without --no-ssh.');
+    console.error('  can map them back. Read the page images instead, or ask for a PDF that was');
+    console.error('  exported with a text layer.');
   }
 }
 process.exit(3);

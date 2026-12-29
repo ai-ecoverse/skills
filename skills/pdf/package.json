@@ -1,0 +1,25 @@
+{
+  "name": "@ai-ecoverse/pdf",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The pdf-text and create-pdf CLIs for jsh: validated text extraction from PDFs that refuses glyph-index garbage, and a sample PDF built with pdf-lib. Brings poppler (pdftotext, pdftoppm, pdfinfo), qpdf and open with it in SLICC. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `pdf-text` and `create-pdf` on PATH.",
+  "bin": {
+    "pdf-text": "scripts/pdf-text.jsh",
+    "create-pdf": "scripts/create-pdf.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/slicc-open": "1.2.5",
+    "@ai-ecoverse/wasm-poppler": "26.12.0-4",
+    "@ai-ecoverse/wasm-qpdf": "12.4.4-1",
+    "pdf-lib": "1.17.1"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
