@@ -1,9 +1,10 @@
+#!/usr/bin/env jsh
 /**
  * gmaps — Google Maps directions via the Maps web app's own backend endpoint.
  *
  * Usage:
  *   gmaps route <from> <to> [--mode m] [--depart T | --arrive T] [--json]
- *   gmaps link  <from> <to> [--mode m]
+ *   gmaps link  <from> <to> [--mode m] [--json]
  *
  * Backend (reverse-engineered 2026-10-06, see references/internals.md):
  *   GET https://www.google.com/maps/preview/directions?hl=en&pb=<protobuf-url>
@@ -20,24 +21,13 @@ const cli = require('sliccy:cli');
 const MODES = { driving: 0, bicycling: 1, walking: 2, transit: 3 };
 const ORDER = ['walking', 'transit', 'bicycling', 'driving'];
 const ENDPOINT = 'https://www.google.com/maps/preview/directions';
-// Some requests never answer (measured 2026-10-06: Munich→Freising and London→Oxford driving hung
-// for minutes while other routes answered in ~1 s). The realm fetch ignores AbortSignal, so the
-// whole request+body read is raced against a timer instead.
 const TIMEOUT_MS = Number(process.env.GMAPS_TIMEOUT_MS) || 20000;
-
-function withTimeout(promise, ms) {
-  let timer;
-  const t = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(`no answer within ${ms / 1000}s`), { name: 'TimeoutError' })), ms);
-  });
-  return Promise.race([promise, t]).finally(() => clearTimeout(timer));
-}
 
 const HELP = `gmaps — Google Maps directions (no browser tab needed)
 
 Usage:
-  gmaps route <from> <to> [options]   Routes with time, distance, and transit legs
-  gmaps link  <from> <to> [--mode m]  Print the shareable Google Maps URL
+  gmaps route <from> <to> [options]            Routes with time, distance, and transit legs
+  gmaps link  <from> <to> [--mode m] [--json]  Print the shareable Google Maps URL
 
 Options:
   --mode <m>       walking | transit | bicycling | driving | all   (default: all)
@@ -128,12 +118,10 @@ async function fetchRoutes(from, to, mode, time) {
   let res;
   let text;
   try {
-    [res, text] = await withTimeout(
-      fetch(url).then(async (r) => [r, await r.text()]),
-      TIMEOUT_MS
-    );
+    res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    text = await res.text();
   } catch (e) {
-    if (e?.name === 'TimeoutError') return { mode, error: `Google gave ${e.message} — try again` };
+    if (e?.name === 'TimeoutError') return { mode, error: `Google gave no answer within ${TIMEOUT_MS / 1000}s — try again` };
     return { mode, error: `network error: ${e.message}` };
   }
   if (!res.ok) return { mode, error: `Google answered HTTP ${res.status}` };
@@ -272,7 +260,8 @@ if (mode !== 'all' && !(mode in MODES)) cli.die(`unknown mode '${mode}' (use ${O
 const modes = mode === 'all' ? ORDER : [mode];
 
 if (cmd === 'link') {
-  for (const m of modes) console.log(modes.length > 1 ? `${m}\t${mapsLink(from, to, m)}` : mapsLink(from, to, m));
+  if (f.json) cli.out(modes.map((m) => ({ mode: m, url: mapsLink(from, to, m) })));
+  else for (const m of modes) console.log(modes.length > 1 ? `${m}\t${mapsLink(from, to, m)}` : mapsLink(from, to, m));
   process.exit(0);
 }
 
@@ -298,6 +287,5 @@ async function main() {
 try {
   await main();
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err;
   cli.die(err.message, { prefix: 'gmaps' });
 }

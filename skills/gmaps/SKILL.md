@@ -19,8 +19,17 @@ allowed-tools: bash
 
 `gmaps` asks Google Maps for directions through the same backend endpoint the
 Maps web app uses (`/maps/preview/directions`). It needs no API key, cookie or
-browser tab, and answers all four travel modes in about 1.5 s. The command is
-[`scripts/gmaps.jsh`](scripts/gmaps.jsh).
+browser tab, and answers all four travel modes in about 1.5 s.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `gmaps` to the
+`#!/usr/bin/env jsh` script [`scripts/gmaps.jsh`](scripts/gmaps.jsh).
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+gmaps --help
+```
 
 ## Quick start
 
@@ -52,7 +61,7 @@ the user can tap on a phone.
 | `--mode walking\|transit\|bicycling\|driving\|all` | Default `all` (fetched in parallel) |
 | `--depart <t>` | Leave at `HH:MM` (today) or `YYYY-MM-DDTHH:MM` |
 | `--arrive <t>` | Arrive by that time. Mutually exclusive with `--depart` |
-| `--json` | Per mode: `{mode, from, to, routes[], error?, url, time?}` |
+| `--json` | `route`: per mode `{mode, from, to, routes[], error?, url, time?}`. `link`: `[{mode, url}]` |
 
 A route has `duration`/`seconds`, `distance`/`meters`, and then by mode: `via`
 (walking, cycling, driving), `typical` (driving range), or `departs`,
