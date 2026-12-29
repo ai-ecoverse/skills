@@ -5,6 +5,8 @@ import { fillText } from '../harness-evals/placeholders.mjs';
 
 export const TASKS = 'evals/tasks.json';
 const UNSHIPPED = /^skills\/[^/]+\/(evals|tests)\//;
+const NO_EFFECT =
+  /^skills\/[^/]+\/(tests\/|(.*\/)?(package(-lock)?\.json|pnpm-lock\.yaml|LICENSE|README\.md|CHANGELOG\.md|\.gitignore)$)/;
 
 export function loadTasks(skill, { root = process.cwd(), now = new Date(), validate }) {
   const file = join(root, 'skills', skill, TASKS);
@@ -32,7 +34,10 @@ export function shippedFiles(paths, skill) {
 }
 
 export function skillsToRun(paths, hasTasks) {
-  const touched = paths.map((path) => /^skills\/([^/]+)\//.exec(path)?.[1]).filter(Boolean);
+  const touched = paths
+    .filter((path) => !NO_EFFECT.test(path))
+    .map((path) => /^skills\/([^/]+)\//.exec(path)?.[1])
+    .filter(Boolean);
   return [...new Set(touched)].filter(hasTasks).sort();
 }
 
@@ -53,6 +58,6 @@ export function trackedSkillFiles(skill, root = process.cwd()) {
 }
 
 export function changedSkills(base, root = process.cwd()) {
-  const paths = git(root, 'diff', '--name-only', '-z', `${base}...HEAD`);
+  const paths = git(root, 'diff', '--name-only', '--no-renames', '-z', `${base}...HEAD`);
   return skillsToRun(paths, (skill) => existsSync(join(root, 'skills', skill, TASKS)));
 }

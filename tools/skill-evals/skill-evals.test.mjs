@@ -152,6 +152,19 @@ test('only touched skills with tasks are planned', () => {
   );
 });
 
+test('packaging, docs and unit tests alone do not start evals, but the evals themselves do', () => {
+  const plan = (...files) =>
+    skillsToRun(
+      files.map((file) => `skills/a/${file}`),
+      () => true
+    );
+  const inert = ['package.json', 'package-lock.json', 'README.md', 'LICENSE', '.gitignore'];
+  is(plan(...inert, 'build/package.json', 'tests/a.test.js', 'tests/fixtures/SKILL.md'), []);
+  for (const file of ['SKILL.md', 'scripts/a.jsh', 'references/a.md', 'assets/a.json'])
+    is(plan('package.json', file), ['a']);
+  is(plan('evals/tasks.json'), ['a']);
+});
+
 test('loading fills dates, keeps the source text and refuses a foreign benchmark', () => {
   const { dir, remove } = scratch();
   try {
