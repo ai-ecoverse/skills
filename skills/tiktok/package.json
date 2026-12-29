@@ -1,0 +1,22 @@
+{
+  "name": "@ai-ecoverse/tiktok",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The tiktok CLI for jsh: search, video stats, comments, profile tabs, notifications, direct messages, Studio analytics, transcripts, filmstrips and private-by-default posting on the session of a logged-in www.tiktok.com tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `tiktok` on PATH.",
+  "bin": {
+    "tiktok": "scripts/tiktok.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13",
+    "mediabunny": "1.66.8"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -3,10 +3,8 @@
 Discovery date: 2026-09-04. Account: a private test account (`uid` redacted), region DE,
 store_region DE, account private. Browser: Chrome 152 on macOS driven over CDP.
 Method: real uploads through https://www.tiktok.com/tiktokstudio/upload with a
-fetch+XMLHttpRequest wrapper injected into the page MAIN world (HAR recording was started but
-`/recordings/` is not visible from this scoop's VFS, so all wire data below comes from the
-injected wrapper, which persisted each entry into `localStorage` so it survived page
-navigations). Raw captures were kept in a scratch dir only (not durable, not published).
+fetch+XMLHttpRequest wrapper injected into the page MAIN world, which persisted each entry
+into `localStorage` so it survived page navigations. Raw captures were kept in a scratch dir only (not durable, not published).
 
 **Everything marked MEASURED was seen on the wire or proven by experiment. Anything marked
 FROM BUNDLE was read out of TikTok's own minified JS. Anything marked GAP was not observed.**
@@ -411,10 +409,8 @@ Enum values FROM BUNDLE (`chunks/2037.*.js`):
 
 ## 7. THE trap: getting the bytes into the browser
 
-`playwright-cli upload [ref] <file>` **corrupts binary files.** Its handler
-(`packages/webapp/src/shell/supplemental-commands/playwright/handlers/upload.ts`) does
-`const content = await fs.readFile(path)` and, when that returns a string, re-encodes it with
-`new TextEncoder()`. Every byte ≥ 0x80 becomes `EF BF BD` (U+FFFD). PROVEN byte-for-byte: the
+The `playwright-cli upload` of SLICC 6, which this was measured with, **corrupted binary files**:
+it read the file as text and re-encoded it with `new TextEncoder()`. Every byte ≥ 0x80 became `EF BF BD` (U+FFFD). PROVEN byte-for-byte: the
 24,349,008-byte test video arrived as 45,152,034 bytes; the 102,780-byte clip arrived as
 186,522 bytes and `Buffer.from(orig.toString('utf8'),'utf8')` equals the bytes I downloaded back
 from TikTok's storage exactly. Symptoms if you don't notice: TikTok reports the video as
@@ -434,7 +430,7 @@ What works (MEASURED):
   `Uint8Array` → `new File([...])` → `DataTransfer` → `input.files` and run it with
   `playwright-cli eval-file`. Base64 is ASCII so the text round-trip is lossless. Worked for a
   103 kB file as a 137 kB script; a 24 MB file would be a 32 MB script (untested).
-* Media/UI note: the tab must be foregrounded (`playwright-cli tab-select <index>`) for the
+* Media/UI note: the tab must be foregrounded (`playwright-cli tab-select <index> --foreground`) for the
   composer to behave, and refs from `snapshot` frequently do not resolve for TikTok's custom
   select/button widgets — I had to click via `mousemove`/`mousedown`/`mouseup` at coordinates
   from `getBoundingClientRect()`, or call `.click()` on the element from `eval`.
