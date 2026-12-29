@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/sharepoint",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The sharepoint CLI for jsh: read-only SharePoint sites, document libraries, files, search and lists through Microsoft Graph, with the token of an open Microsoft 365 tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `sharepoint` on PATH.",
+  "bin": {
+    "sharepoint": "scripts/sharepoint.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

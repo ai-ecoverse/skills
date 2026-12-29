@@ -20,13 +20,30 @@ allowed-tools: bash
 Read-oriented CLI access to Microsoft SharePoint via Microsoft Graph. The CLI
 extracts an MSAL token from an open Microsoft 365 browser tab (SharePoint,
 Outlook, or any `*.sharepoint.com` / `*.cloud.microsoft` tab all share the
-same tenant token cache), and falls back to a saved token file so commands
-keep working without a tab open. If a command reports it cannot get a token,
+same tenant token cache), and keeps it in a private file until it expires (about
+an hour), so commands keep working without a tab open. If a command reports it cannot get a token,
 open the target SharePoint site in the browser and retry — an Outlook tab
 alone is only enough when its MSAL cache still holds a plaintext Graph token
 with Sites/Files scopes.
 
+Every command takes `--json`. Errors go to stderr and exit non-zero.
 Full flag-by-flag reference: [references/COMMANDS.md](references/COMMANDS.md).
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `sharepoint` to the
+`#!/usr/bin/env jsh` script `scripts/sharepoint.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the Microsoft 365 tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v sharepoint
+```
+
+When the tenant encrypts its MSAL cache, the first command of the hour takes
+about ten seconds: it uses SLICC's `playwright-cli` to record one background
+SharePoint tab, takes the Graph token from that recording, then deletes the
+recording and closes the tab.
 
 ## Quick start
 
@@ -80,10 +97,10 @@ supports it:
 - `.xlsx` — reads the first worksheet's used range as a table by default;
   pass `--sheet <name>` for a specific sheet.
 - Anything else (images, zips, binaries) — refuses with a clear message rather
-  than dumping bytes; use `sharepoint download` to save it to the VFS instead.
+  than dumping bytes; use `sharepoint download` to save the file instead.
 
 ```bash
-sharepoint download <site-id> --drive <drive-id> --item <item-id> --out /workspace/report.pdf
+sharepoint download <site-id> --drive <drive-id> --item <item-id> --out ./report.pdf
 ```
 
 ## Search scope

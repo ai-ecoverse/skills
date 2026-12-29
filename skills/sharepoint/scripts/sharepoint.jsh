@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // sharepoint.jsh — Microsoft SharePoint CLI for SLICC agents (read-only)
 // Uses MSAL tokens from an open Microsoft 365 browser tab, same extraction
 // strategy as the `outlook` skill's outlook.jsh, retargeted at the Graph API
@@ -11,14 +12,17 @@
 //   drives       List document libraries on a site
 //   files        List files/folders in a library
 //   read         Read a file's content as text
-//   download     Download a file to the VFS
+//   download     Download a file
 //   search       Search files/pages/list items
 //   lists        List SharePoint lists on a site
 //   list-items   List items in a SharePoint list
 
 const browser = require('sliccy:browser');
 const C = require('sliccy:color');
+const { spawn } = require('child_process');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {
   isSharePointHostname,
   parseSiteUrl,
@@ -26,7 +30,11 @@ const {
 } = require('./helpers.js');
 
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
-const TOKEN_PATH = '/shared/.sharepoint-token';
+const STATE_DIR = path.join(
+  process.env.XDG_STATE_HOME || path.join(process.env.HOME || os.homedir(), '.local', 'state'),
+  'sharepoint'
+);
+const TOKEN_PATH = path.join(STATE_DIR, 'token');
 // Any of these tabs can carry an MSAL token whose audience includes
 // graph.microsoft.com — SharePoint and the M365 app launcher mint one
 // directly, and an open Outlook tab's token frequently does too (same tenant,
@@ -39,7 +47,7 @@ const TOKEN_PATH = '/shared/.sharepoint-token';
 // matches a real tab. Use `urlMatch` (regex) for the wildcard SharePoint case
 // instead, and exact `domain` for the fixed Microsoft hosts.
 //
-// Strategy 2 (scratch-tab network capture) still needs a real *.sharepoint.com
+// Strategy 2 (network capture in a tab of its own) still needs a real *.sharepoint.com
 // tab — Outlook/M365 hosts do not serve `/_layouts/15/sharepoint.aspx/*`.
 const M365_EXACT_DOMAINS = [
   'outlook.office.com',
@@ -90,85 +98,60 @@ function fmtBytes(n) {
   return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)}${units[i]}`;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function shellQuote(s) {
+  return `'${String(s).replace(/'/g, "'\\''")}'`;
 }
 
 // ─── Browser tab discovery ────────────────────────────────────────────────────
 
-let _tabId = null;
+let _tab = null;
 
 async function findM365Tab() {
-  if (_tabId) return _tabId;
+  if (_tab) return _tab;
   // Wildcard SharePoint tenant hostname first — this is the common case for
   // this skill.
   const spTab = await browser.findTab({ urlMatch: SHAREPOINT_URL_MATCH });
   if (spTab) {
-    _tabId = spTab;
-    return _tabId;
+    _tab = spTab;
+    return _tab;
   }
   for (const domain of M365_EXACT_DOMAINS) {
     const tab = await browser.findTab({ domain });
     if (tab) {
-      _tabId = tab;
-      return _tabId;
+      _tab = tab;
+      return _tab;
     }
   }
   return null;
 }
 
-async function evalInTab(tabId, scriptStr) {
-  try {
-    const result = await browser.eval(tabId, scriptStr);
-    if (result === null || result === undefined) return null;
-    const raw = String(result).trim();
-    if (!raw || raw === 'null' || raw === 'undefined') return null;
-    return raw;
-  } catch {
-    return null;
-  }
-}
-
-function unwrapEvalString(raw) {
-  if (raw && raw.startsWith('"') && raw.endsWith('"')) {
-    try { return JSON.parse(raw); } catch { /* fall through */ }
-  }
-  return raw;
-}
-
 // ─── Token extraction (mirrors outlook.jsh's two-strategy approach) ──────────
 // Strategy 1: legacy plaintext MSAL cache — read localStorage entries whose key
 // mentions an accesstoken and whose target/resource includes graph.microsoft.com.
-// Strategy 2: encrypted-cache clients — hook fetch/XHR and capture a live
-// Authorization header whose decoded JWT `aud` targets graph.microsoft.com.
+// Strategy 2: encrypted-cache clients — record a live Authorization header whose
+// decoded JWT `aud` targets graph.microsoft.com.
 
-async function extractTokenFromCache(tabId) {
-  const extractScript = [
-    '(function(){',
-    'var best=null,bestScopes=0;',
-    'var keys=Object.keys(localStorage);',
-    'for(var i=0;i<keys.length;i++){',
-    'var k=keys[i];',
-    'if(k.indexOf("accesstoken")===-1)continue;',
-    'if(k.indexOf("graph.microsoft.com")===-1)continue;',
-    'try{var e=JSON.parse(localStorage.getItem(k));',
-    'if(!e||!e.secret)continue;',
-    'var scopes=(e.target||"").split(" ").length;',
-    'var exp=parseInt(e.expiresOn||0);',
-    'if(exp*1000<Date.now())continue;',
-    'if(scopes>bestScopes){best=e;bestScopes=scopes;}}catch(x){}}',
-    'if(best)return JSON.stringify({secret:best.secret});',
-    'return null})()',
-  ].join('');
+function readMsalCache() {
+  let best = null;
+  let bestScopes = 0;
+  for (const key of Object.keys(localStorage)) {
+    if (!key.includes('accesstoken') || !key.includes('graph.microsoft.com')) continue;
+    try {
+      const entry = JSON.parse(localStorage.getItem(key));
+      const scopes = (entry.target || '').split(' ').length;
+      const live = !(Number.parseInt(entry.expiresOn || 0, 10) * 1000 < Date.now());
+      if (entry.secret && live && scopes > bestScopes) {
+        best = entry.secret;
+        bestScopes = scopes;
+      }
+    } catch {}
+  }
+  return best;
+}
 
-  const raw = await evalInTab(tabId, extractScript);
-  if (!raw) return null;
-  try {
-    let parsed = unwrapEvalString(raw);
-    const data = typeof parsed === 'string' ? JSON.parse(parsed) : parsed;
-    if (data && data.secret) return data.secret;
-  } catch { /* fall through */ }
-  return null;
+async function extractTokenFromCache(tab) {
+  const token = await browser.eval(tab, readMsalCache).catch(() => null);
+  return typeof token === 'string' && token ? token : null;
 }
 
 function decodeJwtPayload(tok) {
@@ -217,129 +200,162 @@ function isFreshBearerCandidate(candidate) {
 
 // Strategy 2 — CDP-level network capture, NOT an in-page fetch/XHR hook.
 //
-// An in-page hook (patch window.fetch / XMLHttpRequest.prototype and read
-// back a page-global) was the first approach tried here, mirroring
-// outlook.jsh's own strategy 2. It does not port over: Outlook's SPA fires a
-// Calendar<->Mail nav click reliably into an authenticated fetch every time,
-// but SharePoint's classic UI talks to its OWN `_api/web/...` REST surface
-// for most navigation (cookie/SPO-context auth, no bearer JWT at all) and
-// only touches `graph.microsoft.com` for specific panels (Build, OneDrive,
-// search-as-you-type). Empirically, clicking the SAME nav item twice often do
-// NOT re-trigger a Graph call once the SPA has cached that panel's data
-// client-side, and a `location.reload()` wipes the injected hook before the
-// reload's own fetches happen (reinstalling after the fact misses them
-// entirely) — so the in-page hook produced a token on maybe one try in three.
-//
-// The fix: capture at the CDP layer via `playwright-cli requests` /
-// `request-headers`, which observes network traffic regardless of in-page JS
-// state. This still needs SOMETHING to trigger a fresh authenticated Graph
-// call, and here SharePoint diverges from Outlook in a way that matters:
-//
 // - The classic SharePoint site UI (the page the user actually has open)
 //   talks almost entirely to its own `_api/web/...` REST surface —
 //   cookie/SPO-context authenticated, no bearer JWT at all — and only
-//   touches `graph.microsoft.com` incidentally, from specific panels
-//   (search-box telemetry, the Build/OneDrive shell chrome) that fire
-//   unpredictably. An early prototype of this function clicked through the
-//   page's own nav elements by aria-label to force one of those panels open.
-//   That is NOT safe to ship: it visibly navigates whatever tab it targets
-//   (confirmed empirically — clicking "Build" sent a live user's own
-//   SharePoint tab into the tenant's admin "Build" panel), which is an
-//   unacceptable side effect for what must be a transparent, read-only auth
-//   step. Never resurrect a click-based nudge against the user's own tab.
+//   touches `graph.microsoft.com` incidentally. Never click or navigate the
+//   user's own tab to force such a call: it visibly moves their page.
 // - The SharePoint "shell" pages under `/_layouts/15/sharepoint.aspx/*`
 //   (Build, admin panels, etc.) DO reliably call
 //   `GET https://graph.microsoft.com/v1.0/me?...` once on load, as part of
 //   their own boot sequence — confirmed empirically, deterministic across
 //   repeated navigations to that URL.
-//
-// So: open a DEDICATED scratch tab (tiny, unfocused, via `browser.openWindow`)
-// on `https://<tenant-hostname>/_layouts/15/sharepoint.aspx/build` — same
-// tenant hostname as whatever tab findM365Tab() actually found, so the MSAL
-// session cookie applies — let its boot sequence mint the Graph call, capture
-// the token from THAT tab's own request log, then close it. The user's own
-// tab is never touched: no eval, no clicks, no navigation.
-async function captureTokenFromNetwork(tabId) {
-  const exec = require('sliccy:exec');
+const CAPTURE_MS = 8000;
 
-  const currentUrl = await evalInTab(tabId, 'location.href');
-  let hostname;
-  try {
-    hostname = new URL(unwrapEvalString(currentUrl) || '').hostname;
-  } catch {
-    return null; // can't determine the tenant hostname — nothing safe to do
-  }
-  // Scratch URL is SPO-only. An Outlook/M365 tab can still feed strategy 1
-  // (MSAL cache), but opening outlook.office.com/_layouts/... 404s and never
-  // mints a Graph bearer — skip strategy 2 instead of probing a dead URL.
-  if (!isSharePointHostname(hostname)) return null;
-
-  const scratch = await browser.openWindow(`https://${hostname}/_layouts/15/sharepoint.aspx/build`, {
-    focus: false,
-    width: 100,
-    height: 100,
+function playwright(args, dir) {
+  return spawn('playwright-cli', args, {
+    env: { ...process.env, XDG_STATE_HOME: dir, XDG_CONFIG_HOME: dir },
+    stdio: ['pipe', 'pipe', 'ignore'],
   });
-  const scratchId = scratch.targetId || scratch;
-
-  let token = null;
-  try {
-    for (let i = 0; i < 10; i++) {
-      await sleep(700);
-      const listRes = await exec(`playwright-cli requests --tab=${scratchId} --filter="graph.microsoft.com"`);
-      const lines = (listRes.stdout || '').trim().split('\n').filter(Boolean);
-      if (!lines.length) continue;
-      for (let j = lines.length - 1; j >= 0; j--) {
-        const m = lines[j].match(/^(\d+)\s/);
-        if (!m) continue;
-        const headersRes = await exec(`playwright-cli request-headers --tab=${scratchId} ${m[1]}`);
-        const authLine = (headersRes.stdout || '').split('\n').find((l) => /^authorization:/i.test(l));
-        if (!authLine) continue;
-        const candidate = authLine.replace(/^authorization:\s*bearer\s*/i, '').trim();
-        if (isFreshBearerCandidate(candidate)) {
-          token = candidate;
-          break;
-        }
-      }
-      if (token) break;
-    }
-  } finally {
-    // Always close the scratch tab, even if capture failed or threw — it
-    // must never linger as a leaked window in the user's browser.
-    try {
-      await exec(`playwright-cli tab-close --tab=${scratchId}`);
-    } catch { /* tab may already be gone */ }
-  }
-
-  return token;
 }
 
-async function extractTokenFromBrowser() {
-  const tabId = await findM365Tab();
-  if (!tabId) return null;
+function closed(child) {
+  return new Promise((resolve) => {
+    child.on('error', resolve);
+    child.on('close', resolve);
+  });
+}
 
-  const cached = await extractTokenFromCache(tabId);
-  if (cached) {
-    await fs.promises.writeFile(TOKEN_PATH, cached);
-    return cached;
+function recordGraphTraffic(url, dir) {
+  const child = playwright(
+    ['record', url, '--filter', 'https://graph.microsoft.com/**', '--include-credentials'],
+    dir
+  );
+  const recording = { child, tab: null, har: null };
+  let text = '';
+  let ready = false;
+  let timer = setTimeout(() => child.kill('SIGKILL'), 4 * CAPTURE_MS);
+  child.stdout.on('data', (chunk) => {
+    text += chunk;
+    if (ready || !text.includes('\n')) return;
+    ready = true;
+    clearTimeout(timer);
+    try {
+      const event = JSON.parse(text.slice(0, text.indexOf('\n')));
+      recording.tab = event.tab;
+      recording.har = event.path;
+    } catch {}
+    timer = setTimeout(() => child.stdin.end(), CAPTURE_MS);
+  });
+  recording.done = closed(child).then(() => clearTimeout(timer));
+  return recording;
+}
+
+async function bearerFromHar(file) {
+  const har = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+  for (const { request } of har.log.entries.reverse()) {
+    const header = request.headers.find((h) => /^authorization$/i.test(h.name));
+    const candidate = header?.value.replace(/^bearer\s+/i, '').trim();
+    if (isFreshBearerCandidate(candidate)) return candidate;
   }
-
-  const captured = await captureTokenFromNetwork(tabId);
-  if (captured) {
-    await fs.promises.writeFile(TOKEN_PATH, captured);
-    return captured;
-  }
-
   return null;
 }
 
-async function getToken() {
-  const browserToken = await extractTokenFromBrowser();
-  if (browserToken) return browserToken;
+async function captureTokenFromNetwork(tab) {
+  let hostname;
+  try {
+    hostname = new URL(await browser.eval(tab, 'location.href')).hostname;
+  } catch {
+    return null;
+  }
+  // The shell URL is SPO-only: on an Outlook/M365 host it is a 404 that never
+  // mints a Graph bearer, so skip strategy 2 there.
+  if (!isSharePointHostname(hostname)) return null;
 
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sharepoint-'));
+  const recording = recordGraphTraffic(`https://${hostname}/_layouts/15/sharepoint.aspx/build`, dir);
+  const wipe = () => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (recording.har) fs.rmSync(path.dirname(recording.har), { recursive: true, force: true });
+  };
+  const closeTab = async () => {
+    if (recording.tab) await closed(playwright(['tab-close', '--tab', recording.tab], dir));
+  };
+  let stopping = null;
+  const stop = async (code) => {
+    recording.child.kill('SIGKILL');
+    await recording.done;
+    await closeTab();
+    wipe();
+    process.exit(code);
+  };
+  const interrupted = (code) => () => {
+    stopping ||= stop(code);
+  };
+  const onInt = interrupted(130);
+  const onTerm = interrupted(143);
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
+  try {
+    await recording.done;
+    await stopping;
+    return recording.har ? await bearerFromHar(recording.har) : null;
+  } catch {
+    return null;
+  } finally {
+    await closeTab();
+    wipe();
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+  }
+}
+
+async function readSavedToken() {
   try {
     const saved = (await fs.promises.readFile(TOKEN_PATH, 'utf8')).trim();
-    if (saved && isFreshBearerCandidate(saved)) return saved;
-  } catch { /* no file */ }
+    return isFreshBearerCandidate(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveToken(token) {
+  await fs.promises.mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(STATE_DIR, 0o700);
+  const tmp = `${TOKEN_PATH}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, token, { mode: 0o600 });
+    await fs.promises.rename(tmp, TOKEN_PATH);
+  } catch (e) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+let _browserProblem = '';
+
+async function acquireToken() {
+  const tab = await findM365Tab().catch((e) => {
+    _browserProblem = e.message;
+    return null;
+  });
+  const usable = (token) => token && !_rejectedTokens.has(token);
+  const cached = tab && (await extractTokenFromCache(tab));
+  if (usable(cached)) {
+    await saveToken(cached);
+    return cached;
+  }
+  const saved = await readSavedToken();
+  if (usable(saved)) return saved;
+  const captured = tab && (await captureTokenFromNetwork(tab));
+  if (!usable(captured)) return null;
+  await saveToken(captured);
+  return captured;
+}
+
+async function getToken() {
+  const token = await acquireToken();
+  if (token) return token;
 
   die(
     'Could not extract a SharePoint/Graph token. Open a SharePoint site (e.g. ' +
@@ -347,7 +363,8 @@ async function getToken() {
     'tab alone is enough only when its MSAL cache still holds a plaintext Graph ' +
     'token with Sites/Files scopes — otherwise a SharePoint tab is required. If ' +
     'a SharePoint tab is open and this still fails, the signed-in token may lack ' +
-    'Sites.Read.All/Files.Read.All — check with your tenant admin.'
+    'Sites.Read.All/Files.Read.All — check with your tenant admin.' +
+    (_browserProblem ? `\n(browser: ${_browserProblem})` : '')
   );
 }
 
@@ -366,15 +383,15 @@ async function reacquireToken(badToken) {
     _rejectedTokens.add(badToken);
     try {
       if ((await fs.promises.readFile(TOKEN_PATH, 'utf8')).trim() === badToken) {
-        await fs.promises.writeFile(TOKEN_PATH, '');
+        await fs.promises.rm(TOKEN_PATH);
       }
     } catch { /* no cache file, or not writable */ }
   }
   let fresh = null;
   try {
-    fresh = await extractTokenFromBrowser();
+    fresh = await acquireToken();
   } catch { /* no usable tab */ }
-  if (!fresh || _rejectedTokens.has(fresh)) return null;
+  if (!fresh) return null;
   _refreshedToken = fresh;
   return fresh;
 }
@@ -459,9 +476,9 @@ async function graphPost(token, path, body) {
 // ─── Commands ─────────────────────────────────────────────────────────────────
 
 async function cmdSites() {
-  const token = await getToken();
   const query = flags.search;
   if (!query) die('sharepoint sites requires --search "<query>"');
+  const token = await getToken();
   const data = await graphGet(token, '/sites', { search: query });
   const sites = data.value || [];
   if (flags.json) return out(sites);
@@ -476,17 +493,11 @@ async function cmdSites() {
 }
 
 async function cmdSite() {
-  const token = await getToken();
   const input = positional[0];
   if (!input) die('sharepoint site requires a URL, e.g. https://contoso.sharepoint.com/sites/Marketing');
-  let hostname;
-  let path;
-  try {
-    ({ hostname, path } = parseSiteUrl(input));
-  } catch (e) {
-    die(e.message);
-  }
-  const graphPath = path ? `/sites/${hostname}:${path}` : `/sites/${hostname}`;
+  const { hostname, path: sitePath } = parseSiteUrl(input);
+  const token = await getToken();
+  const graphPath = sitePath ? `/sites/${hostname}:${sitePath}` : `/sites/${hostname}`;
   const site = await graphGet(token, graphPath);
   if (flags.json) return out(site);
   console.log(`${C.bold(site.displayName || site.name)}`);
@@ -495,9 +506,9 @@ async function cmdSite() {
 }
 
 async function cmdDrives() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint drives requires a site id (see: sharepoint site <url>)');
+  const token = await getToken();
   const data = await graphGet(token, `/sites/${siteId}/drives`);
   const drives = data.value || [];
   if (flags.json) return out(drives);
@@ -519,11 +530,11 @@ async function resolveItemByPath(token, siteId, driveId, itemPath) {
 }
 
 async function cmdFiles() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint files requires a site id');
   const driveId = flags.drive;
   if (!driveId) die('sharepoint files requires --drive <drive-id> (see: sharepoint drives <site-id>)');
+  const token = await getToken();
 
   let basePath;
   if (flags.item) {
@@ -579,20 +590,23 @@ const TEXT_EXTS = ['.txt', '.md', '.csv', '.json', '.html', '.htm'];
 const OFFICE_PREVIEW_EXTS = ['.docx', '.pptx', '.pdf'];
 
 async function cmdRead() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint read requires a site id');
   const driveId = flags.drive;
   if (!driveId) die('sharepoint read requires --drive <drive-id>');
+  if (!flags.item && !flags.path) die('sharepoint read requires --item <item-id> or --path "<path>"');
+  const token = await getToken();
 
   let itemId = flags.item;
-  if (!itemId && flags.path) {
+  if (!itemId) {
     itemId = await resolveItemByPath(token, siteId, driveId, String(flags.path));
   }
-  if (!itemId) die('sharepoint read requires --item <item-id> or --path "<path>"');
 
   const meta = await graphGet(token, `/sites/${siteId}/drives/${driveId}/items/${itemId}`);
   const name = meta.name || '';
+  const downloadHint =
+    `sharepoint download ${shellQuote(siteId)} --drive ${shellQuote(driveId)} ` +
+    `--item ${shellQuote(itemId)} --out ${shellQuote(`./${name}`)}`;
   const ext = (name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
 
   if (ext === '.xlsx') {
@@ -633,8 +647,7 @@ async function cmdRead() {
     } catch (e) {
       die(
         `Could not get a text preview of "${name}" (${e.message}). This tenant may have ` +
-        `format conversion disabled. Use: sharepoint download <site-id> --drive ${driveId} ` +
-        `--item ${itemId} --out /workspace/${name}`
+        `format conversion disabled. Use: ${downloadHint}`
       );
     }
     return;
@@ -642,35 +655,36 @@ async function cmdRead() {
 
   die(
     `"${name}" is not a text-convertible format (detected: ${ext || 'unknown'}). ` +
-    `Use: sharepoint download <site-id> --drive ${driveId} --item ${itemId} --out /workspace/${name}`
+    `Use: ${downloadHint}`
   );
 }
 
 async function cmdDownload() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint download requires a site id');
   const driveId = flags.drive;
   if (!driveId) die('sharepoint download requires --drive <drive-id>');
   const outPath = flags.out;
-  if (!outPath) die('sharepoint download requires --out <vfs-path>');
+  if (typeof outPath !== 'string') die('sharepoint download requires --out <file>');
+  if (!flags.item && !flags.path) die('sharepoint download requires --item <item-id> or --path "<path>"');
+  const token = await getToken();
 
   let itemId = flags.item;
-  if (!itemId && flags.path) {
+  if (!itemId) {
     itemId = await resolveItemByPath(token, siteId, driveId, String(flags.path));
   }
-  if (!itemId) die('sharepoint download requires --item <item-id> or --path "<path>"');
 
   const res = await graphGetBinary(token, `/sites/${siteId}/drives/${driveId}/items/${itemId}/content`);
   const buf = Buffer.from(await res.arrayBuffer());
   await fs.promises.writeFile(outPath, buf);
+  if (flags.json) return out({ path: outPath, bytes: buf.length });
   console.log(`Downloaded ${fmtBytes(buf.length)} to ${outPath}`);
 }
 
 async function cmdSearch() {
-  const token = await getToken();
   const query = positional[0];
   if (!query) die('sharepoint search requires a query string');
+  const token = await getToken();
   const entities = flags.entity
     ? [].concat(flags.entity)
     : ['driveItem', 'listItem', 'site'];
@@ -719,9 +733,9 @@ async function cmdSearch() {
 }
 
 async function cmdLists() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint lists requires a site id');
+  const token = await getToken();
   const data = await graphGet(token, `/sites/${siteId}/lists`);
   const lists = data.value || [];
   if (flags.json) return out(lists);
@@ -735,11 +749,11 @@ async function cmdLists() {
 }
 
 async function cmdListItems() {
-  const token = await getToken();
   const siteId = positional[0];
   if (!siteId) die('sharepoint list-items requires a site id');
   const listId = flags.list;
   if (!listId) die('sharepoint list-items requires --list <list-id>');
+  const token = await getToken();
   const limit = positiveInt(flags.limit, 50);
 
   const data = await graphGet(token, `/sites/${siteId}/lists/${listId}/items`, {
@@ -777,23 +791,26 @@ Commands:
   drives <site-id>                  List document libraries on a site
   files <site-id> --drive <id>      List files/folders in a library
   read <site-id> --drive <id>       Read a file as text
-  download <site-id> --drive <id>   Download a file to the VFS
+  download <site-id> --drive <id> --out <file>
+                                    Download a file
   search <query>                    Search files/pages/list items
   lists <site-id>                   List SharePoint lists on a site
   list-items <site-id> --list <id>  List items in a SharePoint list
 
+Every command takes --json. Errors go to stderr and exit non-zero.
 Full reference: references/COMMANDS.md in this skill folder.
 
 Authentication:
   Token is extracted automatically from an open SharePoint/Outlook/M365
-  browser tab (MSAL). Falls back to /shared/.sharepoint-token.
+  browser tab (MSAL), and kept until it expires in
+  $XDG_STATE_HOME/sharepoint/token (default ~/.local/state/sharepoint/token).
 `);
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 try {
-  switch (subcommand) {
+  switch (flags.help || flags.h ? 'help' : subcommand) {
     case 'sites':
       await cmdSites();
       break;
@@ -822,8 +839,6 @@ try {
       await cmdListItems();
       break;
     case 'help':
-    case '--help':
-    case '-h':
     case '':
       showHelp();
       break;

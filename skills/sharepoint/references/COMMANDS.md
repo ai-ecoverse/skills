@@ -6,12 +6,15 @@ sharepoint site <url>                      Resolve a SharePoint URL to a site id
 sharepoint drives <site-id>                List document libraries on a site
 sharepoint files <site-id> --drive <id>    List files/folders in a library
 sharepoint read <site-id> --drive <id>     Read a file's content as text
-sharepoint download <site-id> --drive <id> Download a file to the VFS
+sharepoint download <site-id> --drive <id> --out <file>  Download a file
 sharepoint search <query>                  Search files/pages/list items
 sharepoint lists <site-id>                 List SharePoint lists on a site
 sharepoint list-items <site-id> --list <id> List items in a SharePoint list
-sharepoint help                            Show this reference
+sharepoint help                            Show the command list (also --help, -h)
 ```
+
+Every command takes `--json`: stdout is then only JSON. Errors go to stderr and
+exit non-zero.
 
 ## sites
 
@@ -101,12 +104,13 @@ identical.
 ## download
 
 ```
-sharepoint download <site-id> --drive <drive-id> --item <item-id> --out /workspace/file.pdf
-sharepoint download <site-id> --drive <drive-id> --path "Shared Documents/Q3.pdf" --out /workspace/q3.pdf
+sharepoint download <site-id> --drive <drive-id> --item <item-id> --out ./file.pdf
+sharepoint download <site-id> --drive <drive-id> --path "Shared Documents/Q3.pdf" --out ./q3.pdf
 ```
 
-Streams the raw file bytes to a VFS path via
+Writes the raw file bytes to `--out` via
 `GET /drives/{id}/items/{id}/content` (no conversion — exact original bytes).
+`--json` prints `{ "path": ..., "bytes": ... }`.
 Use this for anything `read` refuses, or when the user wants the actual file
 rather than extracted text.
 
@@ -149,11 +153,21 @@ Token is extracted automatically from an open Microsoft 365 browser tab
 (SharePoint, Outlook, or the M365 app launcher all share the same MSAL cache
 for the signed-in tenant) — same mechanism as the `outlook` skill's token
 extraction, retargeted at the `graph.microsoft.com` audience instead of
-`outlook.office.com`. When the MSAL cache is encrypted, a scratch-tab network
-capture runs as a fallback — that path requires a real `*.sharepoint.com` tab
-(Outlook alone is not enough for the scratch URL). Falls back to
-`/shared/.sharepoint-token` when no tab is open. If neither works, the command
-says exactly which URL to open.
+`outlook.office.com`. The order is:
+
+1. The plaintext MSAL cache of the open tab.
+2. The token of an earlier run, while it is still valid. It is kept in
+   `$XDG_STATE_HOME/sharepoint/token` (`~/.local/state/sharepoint/token` by
+   default), readable only by the user. A token Graph refuses is deleted.
+3. When the MSAL cache is encrypted: a recording. The CLI runs
+   `playwright-cli record` on `/_layouts/15/sharepoint.aspx/build` of the open
+   tab's tenant, in a background tab of its own. That page calls Graph while it
+   loads. The CLI takes the bearer token from the recording after 8 seconds,
+   deletes the recording and closes the tab. This needs a real
+   `*.sharepoint.com` tab (Outlook alone is not enough), and never touches the
+   user's own tab.
+
+If none works, the command says exactly which URL to open.
 
 Required scopes: `Sites.Read.All` (or `Sites.ReadWrite.All`, which also
 satisfies read) plus `Files.Read.All` for content/download. A token missing
