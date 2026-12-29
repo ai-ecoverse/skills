@@ -1,18 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { is, ok, rejects, throws } from 'tst';
 import { judgeCost, openLedger } from './budget.mjs';
 import { keepShots, limitHit, promptArgs, readEvents } from './prompt.mjs';
-import {
-  claim,
-  liftMarkdown,
-  pairedLift,
-  pairsNeeded,
-  pickupMarkdown,
-  runsMarkdown,
-} from './report.mjs';
+import { claim, pairedLift, pairsNeeded } from './report.mjs';
 import { main, recordPath, runAll, runOne } from './run.mjs';
 import { attachArgs, hostEnv } from './seven.mjs';
 import { loadTasks, schedule, shippedFiles, skillsToRun } from './tasks.mjs';
@@ -56,6 +50,7 @@ const TASK = {
   task: 'filled',
   rubric: 'filled',
   source: { task: 'raw', rubric: 'raw' },
+  weights: { a: 100 },
   slicc: { skills: ['demo'], timeoutSeconds: 5 },
 };
 
@@ -64,6 +59,7 @@ const record = (skills, repeat, score, cost = 0.1, extra = {}) => ({
   task_id: 'one',
   repeat,
   config: { model: MODEL, skills, default_skills: true },
+  leader: { slicc_version: '3.0.0' },
   metrics: { cost, duration: 10, steps: 2, skill_used: skills !== 'none' },
   score,
   ...extra,
@@ -178,13 +174,14 @@ test('loading fills dates, keeps the source text and refuses a foreign benchmark
             {
               id: 'one',
               task: 'on {{date:+1:YYYY-MM-DD}}',
-              rubric: 'r',
-              slicc: { skills: [skill] },
+              rubric: 'a — r',
+              weights: { a: 100 },
+              slicc: { skills: [skill], timeoutSeconds: 5 },
             },
           ],
         })
       );
-    const options = { root: dir, now: new Date('2026-12-31T10:00:00Z'), validate: () => [] };
+    const options = { root: dir, now: new Date('2026-12-31T10:00:00Z') };
     write('ecoverse-demo');
     const [task] = loadTasks('demo', options);
     is(task.task, 'on 2027-01-01');
@@ -255,9 +252,9 @@ test('lift pairs by task and repeat and claims only outside the noise', () => {
         'score'
       )
     ),
-    'no claim'
+    'within noise'
   );
-  is(claim(pairedLift(pairs([[0, 1]]), 'score')), 'no claim');
+  is(claim(pairedLift(pairs([[0, 1]]), 'score')), 'within noise');
   is(pairedLift([record('none', 1, 1), record('none+demo', 2, 1)], 'score'), null);
 });
 
@@ -277,41 +274,16 @@ test('a smaller effect needs more pairs', () => {
   is([pairsNeeded(0, 0.2), pairsNeeded(0.2, null)], [null, null]);
 });
 
-test('the report names the skill and shows errors', () => {
-  const records = [record('none', 1, 0.5), record('none+demo', 1, 1)];
-  ok(liftMarkdown(records).includes('| demo | score | 0.50 | 1.00 | +0.50 | 1 | – | no claim |'));
-  ok(runsMarkdown([record('none', 1, undefined, 0.1, { error: 'boom' })]).includes('boom'));
-  const order = runsMarkdown([...records, record('none', 2, 1)].toReversed())
-    .split('\n')
-    .slice(2);
-  is(
-    order.map((row) => row.split(' | ').slice(1, 3).join(' ')),
-    ['none 1', 'none 2', 'none+demo 1']
-  );
-  ok(order[2].endsWith('| 1.00 | 10 s | $0.100 | 2 | yes |  |'));
-  const cut = { ...record('none', 1, 0.5), metrics: null, stopped: 'cost' };
-  ok(runsMarkdown([cut]).endsWith('| 0.50 | – | – | – | no | stopped: cost |'));
-});
-
-test('pickup counts only runs that had the skill and splits their scores', () => {
-  const unused = record('none+demo', 2, 0.4);
-  unused.metrics.skill_used = false;
-  const records = [record('none', 1, 1), record('none+demo', 1, 0.8), unused];
-  ok(pickupMarkdown(records).endsWith('| one | 2 | 1 | 0.80 | 0.40 |'));
-});
-
-const BENCH = {
-  format: { taskDigests: (task) => ({ task: task.task }), outcome: () => 'pass' },
-  judge: {
-    judgeWithFallback: async ({ trace }) => ({
-      model: 'judge',
-      imagesSent: false,
-      usage: { inputTokens: 1e6, outputTokens: 0 },
-      result: { score: 1, verdict: true, statuses: { a: 'met' } },
-      judgement: { findings: [{ item: 'a', evidence: trace.finalResult }] },
-    }),
-  },
+const JUDGED = {
+  model: 'judge',
+  imagesSent: false,
+  usage: { inputTokens: 1e6, outputTokens: 0 },
+  result: { score: 1, verdict: true, statuses: { a: 'met' } },
 };
+const judgeFake = async ({ trace }) => ({
+  ...JUDGED,
+  judgement: { findings: [{ item: 'a', evidence: trace.finalResult }] },
+});
 
 function fakeSeven({ present, agents = AGENTS }) {
   const calls = [];
@@ -331,7 +303,7 @@ async function runFake(
   condition,
   fake,
   prompt = async () => ({ status: 0, seconds: 7, screenshots: [] }),
-  bench = BENCH,
+  judge = judgeFake,
   { task = TASK, log = () => {} } = {}
 ) {
   const { dir, remove } = scratch();
@@ -340,7 +312,7 @@ async function runFake(
     const result = await runOne(run, {
       api: fake,
       prompt,
-      bench,
+      judge,
       retry: { delays: [0, 0] },
       out: dir,
       packs: { demo: {} },
@@ -362,7 +334,7 @@ test('a run records scores and metrics without task or answer text', async () =>
   is(fake.calls, ['packages', 'skill', 'model', 'close']);
   is(result.score, 1);
   is(result.config.skills, 'none+demo');
-  is(result.digests, { task: 'raw' });
+  is(result.digests.task_sha, createHash('sha256').update('raw').digest('hex'));
   ok(near(result.judge.cost, 0.2));
   ok(!saved.includes('filled') && !saved.includes('It is 42'));
 });
@@ -395,15 +367,10 @@ test('a run answered by another model or a failed prompt gets no score', async (
 
 test('a dropped judge request is asked again, so a paid run keeps its score', async () => {
   let asked = 0;
-  const flaky = {
-    ...BENCH,
-    judge: {
-      judgeWithFallback: async (request) => {
-        asked += 1;
-        if (asked < 3) throw new Error('judge request failed: fetch failed');
-        return BENCH.judge.judgeWithFallback(request);
-      },
-    },
+  const flaky = async (request) => {
+    asked += 1;
+    if (asked < 3) throw new Error('judge request failed: fetch failed');
+    return judgeFake(request);
   };
   const { result } = await runFake('none', fakeSeven({ present: [] }), undefined, flaky);
   is([asked, result.score], [3, 1]);
@@ -462,32 +429,9 @@ test('runs stop at the budget and after a run over the stop line', async () => {
   }
 });
 
-const BENCH_FILES = {
-  'judge.mjs': `export const DEFAULT_JUDGE_MODEL = 'judge';
-export const DEFAULT_JUDGE_FALLBACK_MODEL = 'judge-2';
-export const judgeWithFallback = async ({ model }) => ({ model, usage: null, imagesSent: false, judgement: {}, result: { score: 1, verdict: true, statuses: {} } });`,
-  'format.mjs': `export const validateEnvelope = () => [];
-export const taskDigests = () => ({});
-export const outcome = () => 'pass';`,
-  'results.mjs': `export const reportMarkdown = (records) => 'bench report of ' + records.length;
-export const reportData = (records) => ({ n: records.length });`,
-  'html.mjs': `import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-export const readRecordsDir = (dir) => existsSync(join(dir, 'records')) ? readdirSync(join(dir, 'records'), { recursive: true }).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(dir, 'records', f), 'utf8'))) : [];
-export const reportHtml = () => '<!doctype html>';`,
-  'upstream.mjs': `export const loadFindingsSpec = async () => ({});`,
-};
-
-function fakeBench() {
-  const { dir, remove } = scratch();
-  mkdirSync(join(dir, 'bench/scripts'), { recursive: true });
-  for (const [name, text] of Object.entries(BENCH_FILES))
-    writeFileSync(join(dir, 'bench/scripts', name), text);
-  return { bench: join(dir, 'bench'), out: join(dir, 'out'), remove };
-}
-
 test('the whole command runs a real skill both ways and writes every report', async () => {
-  const { bench, out, remove } = fakeBench();
+  const { dir, remove } = scratch();
+  const out = join(dir, 'out');
   const removed = [];
   let installed = null;
   const api = {
@@ -507,46 +451,43 @@ test('the whole command runs a real skill both ways and writes every report', as
     seconds: 7,
     screenshots: [{ label: '1 s', base64: 'x' }],
   });
-  const args = ['--bench', bench, '--out', out, '--skills', 'gmaps', '--tasks', 'airport-by-train'];
+  const args = ['--out', out, '--skills', 'gmaps', '--tasks', 'airport-by-train'];
   const once = [...args, '--repeats', '1', '--lanes', '1'];
   const env = { AWS_BEARER_TOKEN_BEDROCK: 'k' };
+  const fakes = { api, prompt, judge: judgeFake, spec: async () => ({}) };
   try {
-    is(await main(once, env, { api, prompt }), 0);
+    is(await main(once, env, fakes), 0);
     is(removed, ['template']);
     is([installed.packaged, installed.archive.length > 1000], [false, true]);
-    ok(readFileSync(join(out, 'report.md'), 'utf8').startsWith('bench report of 2'));
-    is(JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')), { n: 2 });
+    ok(readFileSync(join(out, 'report.md'), 'utf8').includes('2 runs, 0 failed, $1.60 in total'));
+    is(JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')).runs, 2);
+    ok(readFileSync(join(out, 'report.html'), 'utf8').startsWith('<!doctype html>'));
     const traces = join(out, 'traces/ecoverse-gmaps/airport-by-train/none-r1.json');
     is(JSON.parse(readFileSync(traces, 'utf8')).shots, ['1 s']);
-    is(await main(['--bench', bench, '--out', out, '--report'], {}), 0);
+    is(await main(['--out', out, '--report'], {}), 0);
     const poor = [...args, '--repeats', '2', '--lanes', '1', '--budget', '1', '--run-cap', '2'];
-    is(await main(poor, env, { api, prompt }), 1);
-    await rejects(() => main(once, {}, { api, prompt }), /AWS_BEARER_TOKEN_BEDROCK/);
-    await rejects(() => main(once.toSpliced(2, 2), env, { api, prompt }), /--out/);
+    is(await main(poor, env, fakes), 1);
+    await rejects(() => main(once, {}, fakes), /AWS_BEARER_TOKEN_BEDROCK/);
+    await rejects(() => main(once.toSpliced(0, 2), env, fakes), /--out/);
   } finally {
     remove();
   }
 });
 
-test('the command line checks task files without a key and explains a missing bench', () => {
-  const { bench, remove } = fakeBench();
+test('the command line checks task files without a key and says what is missing', () => {
   const run = (...args) =>
     spawnSync(process.execPath, ['tools/skill-evals/run.mjs', ...args], {
       encoding: 'utf8',
-      env: { ...process.env, BENCH_DIR: '', AWS_BEARER_TOKEN_BEDROCK: '' },
+      env: { ...process.env, AWS_BEARER_TOKEN_BEDROCK: '' },
     });
-  try {
-    const all = run('--bench', bench, '--check');
-    is(all.status, 0);
-    ok(all.stdout.includes('domain-hoarding, gmaps'));
-    const none = run('--bench', bench, '--changed', 'HEAD', '--check');
-    is([none.status, none.stdout.trim()], [0, '0 task(s), 0 run(s): none']);
-    const missing = run('--check');
-    is(missing.status, 1);
-    ok(missing.stderr.includes('--bench'));
-  } finally {
-    remove();
-  }
+  const all = run('--check');
+  is(all.status, 0);
+  ok(all.stdout.includes('domain-hoarding, gmaps'));
+  const none = run('--changed', 'HEAD', '--check');
+  is([none.status, none.stdout.trim()], [0, '0 task(s), 0 run(s): none']);
+  const missing = run('--skills', 'gmaps');
+  is(missing.status, 1);
+  ok(missing.stderr.startsWith('skill-evals: --out'));
 });
 
 test('a run stopped at its cap is still judged and says so', async () => {
@@ -556,11 +497,28 @@ test('a run stopped at its cap is still judged and says so', async () => {
     return { status: 1, stopped: 'cost', seconds: 1, screenshots: [], stderr: 'aborted' };
   };
   const task = { ...TASK, slicc: undefined };
-  const { result } = await runFake('none', fakeSeven({ present: [] }), prompt, BENCH, {
+  const { result } = await runFake('none', fakeSeven({ present: [] }), prompt, judgeFake, {
     task,
     log: (line) => lines.push(line),
   });
   is([result.stopped, result.score], ['cost', 1]);
   is(lines[0], 900_000);
   ok(lines[1].endsWith(', stopped: cost'));
+});
+
+test('a key in an error never reaches the record', async () => {
+  const leak = async () => {
+    throw new Error('bad header Bearer secret-key');
+  };
+  const { dir, remove } = scratch();
+  try {
+    const run = { task: TASK, condition: 'none', repeat: 1 };
+    const api = fakeSeven({ present: [] });
+    const ctx = { api, prompt: leak, out: dir, packs: {}, model: MODEL, runCap: 1, log: () => {} };
+    const { error } = await runOne(run, { ...ctx, key: 'secret-key' });
+    is(error, 'bad header Bearer <key>');
+    ok(!readFileSync(recordPath(dir, run), 'utf8').includes('secret-key'));
+  } finally {
+    remove();
+  }
 });

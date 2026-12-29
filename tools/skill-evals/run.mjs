@@ -3,28 +3,27 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { withRetry } from '../harness-evals/rubric.mjs';
 import { isMain } from '../is-main.mjs';
 import { judgeCost, openLedger } from './budget.mjs';
+import { outcome, taskDigests } from './format.mjs';
+import { judgeWithFallback } from './judge.mjs';
+import { loadFindingsSpec } from './judge-spec.mjs';
 import { runPrompt } from './prompt.mjs';
-import { liftMarkdown, pickupMarkdown, runsMarkdown } from './report.mjs';
+import { reportData, reportHtml, reportMarkdown } from './report.mjs';
 import * as sevenApi from './seven.mjs';
-import { changedSkills, loadTasks, schedule, trackedSkillFiles } from './tasks.mjs';
+import {
+  changedSkills,
+  loadTasks,
+  schedule,
+  skillsWithTasks,
+  trackedSkillFiles,
+} from './tasks.mjs';
 import { metricsFrom, modelsUsed, traceFrom } from './trace.mjs';
 
-export const BENCH_COMMIT = '36f738a4e50980ae5f38e7ae8d6571f05135a688';
 export const MODEL = 'amazon-bedrock/us.anthropic.claude-sonnet-5-5';
 const JUDGE_PRICES = { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 };
-
-export async function loadBench(dir) {
-  const load = (name) => import(pathToFileURL(join(resolve(dir), 'scripts', name)));
-  const [judge, format, results, html, upstream] = await Promise.all(
-    ['judge.mjs', 'format.mjs', 'results.mjs', 'html.mjs', 'upstream.mjs'].map(load)
-  );
-  return { judge, format, results, html, upstream };
-}
 
 export function packSkill(skill, root = process.cwd()) {
   const files = trackedSkillFiles(skill, root).map((path) => path.slice('skills/'.length));
@@ -41,7 +40,7 @@ export function packSkill(skill, root = process.cwd()) {
 export const recordPath = (out, { task, condition, repeat }) =>
   join(out, 'records', task.benchmark, task.id, `${condition}-r${repeat}.json`);
 
-export function buildRecord({ run, model, version, metrics, stopped, bench, judged, error }) {
+export function buildRecord({ run, model, version, metrics, stopped, judged, error }) {
   const { task, condition, repeat } = run;
   return {
     benchmark: task.benchmark,
@@ -54,14 +53,14 @@ export function buildRecord({ run, model, version, metrics, stopped, bench, judg
       skills: condition === 'none' ? 'none' : `none+${task.skill}`,
       default_skills: true,
     },
-    digests: bench.format.taskDigests({ ...task, ...task.source }),
+    digests: taskDigests({ ...task, ...task.source }),
     leader: { slicc_version: version },
     metrics,
     ...(stopped ? { stopped } : {}),
     ...(judged
       ? {
           score: judged.result.score,
-          outcome: bench.format.outcome(judged.result.score),
+          outcome: outcome(judged.result.score),
           verdict: judged.result.verdict,
           judge: {
             model: judged.model,
@@ -78,7 +77,7 @@ export function buildRecord({ run, model, version, metrics, stopped, bench, judg
 
 export async function runOne(run, ctx) {
   const { task, condition } = run;
-  const { api, prompt, bench, out, runCap, model, key, region, log } = ctx;
+  const { api, prompt, judge, out, runCap, model, key, region, log } = ctx;
   let seven;
   let stage = 'boot';
   let version = null;
@@ -113,24 +112,16 @@ export async function runOne(run, ctx) {
     if (models.join() !== model) throw new Error(`answered by ${models.join()}, not ${model}`);
     stage = 'judge';
     judged = await withRetry(
-      () =>
-        bench.judge.judgeWithFallback({
-          spec: ctx.spec,
-          task,
-          trace,
-          model: bench.judge.DEFAULT_JUDGE_MODEL,
-          fallbackModel: bench.judge.DEFAULT_JUDGE_FALLBACK_MODEL,
-          apiKey: key,
-          region,
-        }),
+      () => judge({ spec: ctx.spec, task, trace, apiKey: key, region }),
       ctx.retry
     );
   } catch (failure) {
-    error = { error: String(failure.message).slice(0, 500), error_stage: stage };
+    const message = String(failure.message).replaceAll(key, '<key>').slice(0, 500);
+    error = { error: message, error_stage: stage };
   } finally {
     await seven?.close().catch(() => {});
   }
-  const record = buildRecord({ run, model, version, metrics, stopped, bench, judged, error });
+  const record = buildRecord({ run, model, version, metrics, stopped, judged, error });
   const path = recordPath(out, run);
   mkdirSync(join(path, '..'), { recursive: true });
   writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
@@ -156,25 +147,16 @@ export async function runOne(run, ctx) {
   return record;
 }
 
-export function writeReport(out, bench) {
-  const records = bench.html.readRecordsDir(out);
-  const text = [
-    bench.results.reportMarkdown(records, { title: 'Skill evals' }),
-    '## Lift with noise',
-    liftMarkdown(records),
-    '## Did the agent use the skill?',
-    pickupMarkdown(records),
-    '## Runs',
-    runsMarkdown(records),
-    '',
-  ].join('\n\n');
-  writeFileSync(join(out, 'report.md'), text);
-  writeFileSync(
-    join(out, 'report.json'),
-    `${JSON.stringify(bench.results.reportData(records), null, 2)}\n`
-  );
-  writeFileSync(join(out, 'report.html'), bench.html.reportHtml(records, { title: 'Skill evals' }));
-  return text;
+const files = (dir) => readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.json'));
+
+export function writeReport(out) {
+  const dir = join(out, 'records');
+  const records = files(dir).map((file) => JSON.parse(readFileSync(join(dir, file), 'utf8')));
+  const data = reportData(records);
+  writeFileSync(join(out, 'report.md'), reportMarkdown(records));
+  writeFileSync(join(out, 'report.json'), `${JSON.stringify(data, null, 2)}\n`);
+  writeFileSync(join(out, 'report.html'), reportHtml(records));
+  return data;
 }
 
 export const finished = (path) => existsSync(path) && !JSON.parse(readFileSync(path, 'utf8')).error;
@@ -204,14 +186,13 @@ const OPTIONS = {
   skills: { type: 'string' },
   changed: { type: 'string' },
   tasks: { type: 'string' },
-  bench: { type: 'string', default: process.env.BENCH_DIR },
   out: { type: 'string' },
   repeats: { type: 'string', default: '3' },
   lanes: { type: 'string', default: '2' },
   budget: { type: 'string', default: '10' },
   'run-cap': { type: 'string', default: '2' },
   model: { type: 'string', default: MODEL },
-  slicc: { type: 'string', default: 'slicc' },
+  slicc: { type: 'string', default: resolve('node_modules/.bin/slicc') },
   check: { type: 'boolean', default: false },
   report: { type: 'boolean', default: false },
 };
@@ -219,25 +200,20 @@ const OPTIONS = {
 export async function main(
   argv = process.argv.slice(2),
   env = process.env,
-  { api = sevenApi, prompt = runPrompt } = {}
+  { api = sevenApi, prompt = runPrompt, judge = judgeWithFallback, spec = loadFindingsSpec } = {}
 ) {
   const { values } = parseArgs({ args: argv, options: OPTIONS });
-  if (!values.bench) throw new Error(`--bench: slicc's packages/bench at ${BENCH_COMMIT}`);
-  const bench = await loadBench(values.bench);
   const out = values.out && resolve(values.out);
   if (values.report) {
-    console.log(writeReport(out, bench));
+    writeReport(out);
     return 0;
   }
-  const all = readdirSync('skills').filter((name) =>
-    existsSync(join('skills', name, 'evals/tasks.json'))
-  );
   const skills = values.changed
     ? changedSkills(values.changed)
-    : (values.skills?.split(',') ?? all);
+    : (values.skills?.split(',') ?? skillsWithTasks());
   const wanted = values.tasks?.split(',');
   const tasks = skills
-    .flatMap((skill) => loadTasks(skill, { validate: bench.format.validateEnvelope }))
+    .flatMap((skill) => loadTasks(skill))
     .filter((task) => !wanted || wanted.includes(task.id));
   const runs = schedule(tasks, { repeats: Number(values.repeats) });
   console.log(`${tasks.length} task(s), ${runs.length} run(s): ${skills.join(', ') || 'none'}`);
@@ -246,15 +222,14 @@ export async function main(
   const key = env.AWS_BEARER_TOKEN_BEDROCK;
   if (!key) throw new Error('AWS_BEARER_TOKEN_BEDROCK is not set');
   mkdirSync(out, { recursive: true });
-  const spec = await bench.upstream.loadFindingsSpec();
   const packs = Object.fromEntries(skills.map((skill) => [skill, packSkill(skill)]));
   const template = await api.prepare({ slicc: values.slicc });
   try {
     const { halted, spent } = await runAll(runs, {
       api,
       prompt,
-      bench,
-      spec,
+      judge,
+      spec: await spec(),
       packs,
       out,
       key,
@@ -268,9 +243,11 @@ export async function main(
       stopLine: 8,
       log: console.log,
     });
-    writeReport(out, bench);
-    console.log(`spent $${spent.toFixed(2)}${halted ? `; stopped: ${halted}` : ''}`);
-    return halted ? 1 : 0;
+    const { failed } = writeReport(out);
+    console.log(
+      `spent $${spent.toFixed(2)}, ${failed} failed${halted ? `; stopped: ${halted}` : ''}`
+    );
+    return halted || failed ? 1 : 0;
   } finally {
     await template.remove();
   }
