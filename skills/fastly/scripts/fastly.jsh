@@ -184,6 +184,21 @@ function fastlyError(text, status) {
   return parts.length ? parts.join(' — ') : text;
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the Fastly token. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 /** Authenticated JSON request against api.fastly.com / rt.fastly.com.
  *  On 401 with a harvested browser token, re-harvest once and retry. */
 async function api(pathOrUrl, opts = {}) {
@@ -200,7 +215,9 @@ async function api(pathOrUrl, opts = {}) {
     body = JSON.stringify(body);
     headers['Content-Type'] = headers['Content-Type'] || 'application/json';
   }
-  const res = await fetch(url, { method: opts.method || 'GET', headers, body });
+  const res = await fetch(url, { method: opts.method || 'GET', headers, body, redirect: 'error' }).catch((err) => {
+    throw unanswered(err, url);
+  });
   const text = await res.text();
 
   if (res.status === 401 && !reharvested && !str(flags && flags.token)) {

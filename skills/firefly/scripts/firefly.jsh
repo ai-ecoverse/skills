@@ -216,6 +216,29 @@ async function saveConfig(updates) {
   await writeConfig({ ...(await loadConfig()), ...updates });
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the credentials. ` +
+    'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
+async function send(url, init) {
+  try {
+    return await fetch(url, { ...init, redirect: 'error' });
+  } catch (err) {
+    throw unanswered(err, url);
+  }
+}
+
 /** Exchange client_credentials for an IMS bearer token. Throws on failure. */
 async function exchangeToken(clientId, clientSecret, scopes) {
   const body = new URLSearchParams({
@@ -224,7 +247,7 @@ async function exchangeToken(clientId, clientSecret, scopes) {
     client_secret: clientSecret,
     scope: scopes,
   });
-  const res = await fetch(IMS_TOKEN_URL, {
+  const res = await send(IMS_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
@@ -345,7 +368,9 @@ function printOutputs(result, savedPaths, model) {
 async function pollStatus(statusUrl, headers, { intervalMs = 2000, timeoutMs = 120_000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    const res = await fetch(statusUrl, { headers });
+    const res = await send(statusUrl, { headers }).catch((err) => {
+      throw new Error(`${err.message}\nThe job may still finish. Check it with: firefly status "${statusUrl}"`);
+    });
     if (!res.ok) {
       let detail = await res.text();
       try { const j = JSON.parse(detail); detail = j.message || j.error_code || detail; } catch { /* raw */ }
@@ -485,7 +510,7 @@ async function cmdGenerate(positional, flags) {
   const headers = await fireflyHeaders();
   if (model) headers['x-model-version'] = model;
 
-  const submitRes = await fetch(GENERATE_URL, {
+  const submitRes = await send(GENERATE_URL, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
@@ -537,7 +562,7 @@ async function cmdStatus(positional, flags) {
 
 async function cmdModels(flags) {
   const headers = await fireflyHeaders();
-  const res = await fetch(CUSTOM_MODELS_URL, { headers });
+  const res = await send(CUSTOM_MODELS_URL, { headers });
   if (!res.ok) {
     let detail = await res.text();
     try { const j = JSON.parse(detail); detail = j.message || j.error_code || detail; } catch { /* raw */ }

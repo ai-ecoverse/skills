@@ -116,11 +116,29 @@ async function apiKey() {
   return key;
 }
 
+function unanswered(err) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${BASE} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the API key. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 async function pangramFetch(route, key, body) {
   const res = await fetch(BASE + route, {
+    redirect: 'error',
     method: body ? 'POST' : 'GET',
     headers: { 'x-api-key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+  }).catch((err) => {
+    throw unanswered(err);
   });
   const text = await res.text();
   let json = null;

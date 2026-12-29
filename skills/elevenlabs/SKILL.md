@@ -107,9 +107,9 @@ eleven config --voice "George" --model eleven_multilingual_v2   # persist defaul
 `eleven api` takes a path or a full `https://api.elevenlabs.io` URL. Any other host, a regional one
 or plain `http:` included, is refused before anything is sent.
 
-Redirects are followed only within `https://api.elevenlabs.io`; one to another host exits 1. SLICC 7
-in a browser can't stop a redirect before it is followed. If ElevenLabs ever redirects to another
-host there, the command exits 1 and tells you to revoke the key.
+Redirects are never followed, so no other host gets the key: a command that meets one exits 1. In a
+browser the error can't tell a redirect from an unreachable host, so it names both. A trailing `/`
+is dropped from the path, because ElevenLabs only redirects such paths.
 
 ## Defaults
 

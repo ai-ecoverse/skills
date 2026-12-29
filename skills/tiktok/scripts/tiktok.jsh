@@ -1607,6 +1607,21 @@ async function uploadAuth() {
   return { tok, storeRegion: data.store_region || '' };
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the upload credentials. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 // Stage 2 -- reserve a Vid + storage URI. AWS4-HMAC-SHA256, region gcp,
 // service vod, only x-amz-date;x-amz-security-token signed. No cookies.
 async function applyUploadInner(tok) {
@@ -1637,17 +1652,18 @@ async function applyUploadInner(tok) {
   const sig = HEXB(await hmacRaw(k, stringToSign));
   const auth = `AWS4-HMAC-SHA256 Credential=${tok.access_key_id}/${scope}, SignedHeaders=${signedHeaders}, Signature=${sig}`;
 
+  const url = `https://${TT_DOMAIN}/top/v1?${qs}`;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30000);
   let res, text;
   try {
-    res = await fetch(`https://${TT_DOMAIN}/top/v1?${qs}`, {
-      signal: ctl.signal,
+    res = await fetch(url, {
+      signal: ctl.signal, redirect: 'error',
       headers: { 'X-Amz-Date': amzdate, 'x-amz-security-token': tok.session_token, Authorization: auth },
     });
     text = await res.text();
   } catch (e) {
-    postFail('ApplyUploadInner request failed (network/timeout)', e && e.message);
+    postFail('ApplyUploadInner request failed (network/timeout)', unanswered(e, url).message);
   } finally { clearTimeout(timer); }
   if (res.status !== 200) postFail(`ApplyUploadInner returned HTTP ${res.status}`, text);
   let j = null;
@@ -1674,12 +1690,13 @@ async function uploadBytes(reserve, tok, bytes, uid, filename) {
     session_key: reserve.sessionKey,
     functions: [],
   }));
+  const url = `https://${reserve.host}/upload/v1/${reserve.storeUri}`;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 600000);
   let res, text;
   try {
-    res = await fetch(`https://${reserve.host}/upload/v1/${reserve.storeUri}`, {
-      method: 'POST', signal: ctl.signal, body: fd,
+    res = await fetch(url, {
+      method: 'POST', signal: ctl.signal, body: fd, redirect: 'error',
       headers: {
         Authorization: reserve.auth,
         'Content-CRC32': crc,
@@ -1689,7 +1706,7 @@ async function uploadBytes(reserve, tok, bytes, uid, filename) {
     });
     text = await res.text();
   } catch (e) {
-    postFail('byte upload failed (network/timeout)', e && e.message);
+    postFail('byte upload failed (network/timeout)', unanswered(e, url).message);
   } finally { clearTimeout(timer); }
   if (res.status !== 200) postFail(`byte upload returned HTTP ${res.status}`, text);
   let j = null;

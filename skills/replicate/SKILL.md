@@ -207,7 +207,9 @@ replicate api /search --query query=flux --query limit=5
 After a 5xx or a dropped connection, check `replicate prediction list` before you send it again.
 
 Absolute URLs passed to `replicate api` must target `https://api.replicate.com`.
-Any other host is rejected to prevent the bearer token being sent elsewhere.
+Any other host is rejected to prevent the bearer token being sent elsewhere. For the same reason no
+command follows a redirect: it exits 1. In a browser the error can't tell a redirect from an
+unreachable host, so it names both.
 
 ## Limitations
 

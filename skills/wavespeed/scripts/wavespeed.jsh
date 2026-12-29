@@ -4,7 +4,6 @@
 const cli = require('sliccy:cli');
 const fmt = require('sliccy:fmt');
 const color = require('sliccy:color');
-const http = require('sliccy:http');
 const skill = require('sliccy:skill');
 const time = require('sliccy:time');
 const exec = require('sliccy:exec');
@@ -194,13 +193,72 @@ async function getKey(explicit) {
     'or export WAVESPEED_API_KEY.');
 }
 
+const RETRIED = new Set([429, 500, 502, 503, 504]);
+const MAX_ATTEMPTS = 4;
+
+function unanswered(err) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${BASE} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the API key. ` +
+    'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
+async function send(url, init, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+  try {
+    return await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
+  } catch (err) {
+    throw unanswered(err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function retryDelay(res, attempt) {
+  const after = res.headers.get('retry-after')?.trim();
+  if (/^\d+(\.\d+)?$/.test(after)) return Number(after) * 1000;
+  const until = Date.parse(after) - Date.now();
+  return until >= 0 ? until : 500 * 2 ** (attempt - 1);
+}
+
 function client(key, { timeoutMs = 120000, retry = true } = {}) {
-  return http.client({
-    baseUrl: BASE,
-    token: () => key,
-    ...(retry ? { retry: { on: [429, 500, 502, 503, 504], maxAttempts: 4 } } : {}),
-    timeoutMs,
-  });
+  const request = async (method, route, { body, params = {} } = {}) => {
+    const query = Object.entries(params).map((pair) => pair.map(encodeURIComponent).join('=')).join('&');
+    const base = ownUrl(route);
+    const url = query ? `${base}${base.includes('?') ? '&' : '?'}${query}` : base;
+    const headers = { Authorization: `Bearer ${key}` };
+    const init = { method, headers };
+    if (body instanceof FormData || typeof body === 'string') init.body = body;
+    else if (body !== undefined && body !== null) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    for (let attempt = 1; ; attempt++) {
+      const res = await send(url, init, timeoutMs);
+      if (!res.ok && retry && RETRIED.has(res.status) && attempt < MAX_ATTEMPTS) {
+        await res.body?.cancel();
+        await new Promise((resolve) => setTimeout(resolve, retryDelay(res, attempt)));
+        continue;
+      }
+      const text = await res.text();
+      if (!res.ok) {
+        const message = `HTTP ${res.status} ${res.statusText} ${url}` + (text ? `: ${text.slice(0, 200)}` : '');
+        throw Object.assign(new Error(message), { status: res.status });
+      }
+      try { return JSON.parse(text); } catch { return text; }
+    }
+  };
+  return Object.fromEntries(['get', 'post', 'put', 'patch', 'delete'].map((verb) =>
+    [verb, (route, opts) => request(verb.toUpperCase(), route, opts)]));
 }
 
 function unsettled(message, lookup) {
@@ -225,6 +283,7 @@ function ownUrl(route) {
   if (url.origin !== BASE) {
     throw new Error(`refusing to send the API key to ${url.origin}: only ${BASE} gets it. Nothing was sent.`);
   }
+  url.pathname = url.pathname.replace(/(.)\/+$/, '$1');
   return url.href;
 }
 

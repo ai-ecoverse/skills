@@ -98,6 +98,10 @@ Poll an existing job by its **full status URL** (the one `generate` printed/retu
 The status host is region-specific and cannot be reconstructed from a bare job id,
 so pass the whole URL.
 
+Requests with your credentials never follow a redirect: the command exits 1 instead. In a browser
+the error can't tell a redirect from an unreachable host, so it names both. Images are downloaded
+without credentials, and there redirects are followed.
+
 ```bash
 firefly status "https://firefly-epo853211.adobe.io/v3/status/urn:ff:jobs:..." --download ~/art
 ```

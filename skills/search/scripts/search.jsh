@@ -263,6 +263,21 @@ function errorDetail(text, body, rows) {
   return ' — ' + trunc(typeof msg === 'string' ? msg : JSON.stringify(msg), 200);
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the API key. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 /**
  * One JSON request with an abort-based timeout and a single retry on the
  * transient statuses (honouring Retry-After). Throws Error with `.status` set
@@ -276,7 +291,13 @@ async function request(url, { method = 'GET', headers, body, label, timeoutMs = 
     let text = null;
     let retryable = false;
     try {
-      res = await fetch(url, { method, headers, body, signal: controller.signal });
+      res = await fetch(url, {
+        method,
+        headers,
+        body,
+        redirect: 'error',
+        signal: controller.signal,
+      });
       retryable = attempt === 0 && RETRY_STATUS.has(res.status);
       // fetch() resolving only means the headers arrived. A provider that stalls
       // mid-body would hang forever if the abort timer had already been cleared,
@@ -287,7 +308,7 @@ async function request(url, { method = 'GET', headers, body, label, timeoutMs = 
       if ((err && err.name === 'AbortError') || /abort/i.test(msg)) {
         throw new Error(`${label}: request timed out after ${Math.round(timeoutMs / 1000)}s`);
       }
-      throw new Error(`${label}: network error — ${msg}`);
+      throw new Error(`${label}: network error — ${unanswered(err, url)?.message || msg}`);
     } finally {
       // Cleared once the exchange is done, so the retry backoff below cannot eat
       // into the next attempt's timeout budget.

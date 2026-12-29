@@ -127,6 +127,21 @@ async function getToken(explicit) {
 
 // ─── API ─────────────────────────────────────────────────────────────────────
 
+function unanswered(err) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `https://api.replicate.com ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the API token. ` +
+    'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 /**
  * Authenticated JSON fetch against api.replicate.com.
  * method: HTTP verb (GET/POST/PATCH/DELETE)
@@ -170,7 +185,8 @@ async function api(token, method, path, { body, headers: extraHeaders, query } =
     payload = typeof body === 'string' ? body : JSON.stringify(body);
   }
 
-  const res = await fetch(url, { method: method || 'GET', headers, body: payload });
+  const res = await fetch(url, { method: method || 'GET', headers, body: payload, redirect: 'error' })
+    .catch((err) => { throw unanswered(err); });
   const text = await res.text();
   let json;
   try { json = text ? JSON.parse(text) : {}; } catch { json = { raw: text }; }

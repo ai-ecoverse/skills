@@ -614,6 +614,21 @@ async function curlAuthFetch(method, url, cred, opts = {}) {
 
 // ── HTTP (one wrapper — see the header note on why not http.client) ───────────
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the credential. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 async function apiFetch(method, url, opts = {}) {
   const cred = opts.cred || (await credential());
   // A cookie credential authenticates ONLY through curl (file-header note). Route it
@@ -629,9 +644,9 @@ async function apiFetch(method, url, opts = {}) {
 
   let res;
   try {
-    res = await fetch(url, { method, headers, body: opts.body });
+    res = await fetch(url, { method, headers, body: opts.body, redirect: 'error' });
   } catch (err) {
-    cli.die(`request to ${url} failed: ${err.message}`, { prefix: PREFIX });
+    cli.die(`request to ${url} failed: ${unanswered(err, url).message}`, { prefix: PREFIX });
   }
 
   const text = await res.text();

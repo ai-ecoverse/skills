@@ -59,20 +59,56 @@ function legacyStore(initial, { readOnly = false } = {}) {
   };
 }
 
+const failure = (message, code) =>
+  Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error(message), { code }),
+  });
+
+const NETWORKS = {
+  browser: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: ECONNREFUSED', 'ECONNREFUSED'),
+  },
+  linked: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: EACCES', 'EACCES'),
+  },
+  host: { refuses: [], redirected: () => failure('unexpected redirect') },
+  outdated: { refuses: ['manual', 'error'] },
+};
+
+const redirectTo = (location) => () => new Response(null, { status: 307, headers: { location } });
+
 async function firefly(
   words,
-  { routes = JOB, files = {}, legacy = legacyStore(null), env = {}, stored = STORED, fs } = {}
+  {
+    routes = JOB,
+    files = {},
+    legacy = legacyStore(null),
+    env = {},
+    stored = STORED,
+    fs,
+    network = 'browser',
+  } = {}
 ) {
   const vfs = fs || nodeFs({ ...(stored ? { [STATE]: JSON.stringify(stored) } : {}), ...files });
   const calls = [];
+  const { refuses, redirected } = NETWORKS[network];
+  const fetch = async (url, init = {}) => {
+    const { redirect = 'follow', headers, body } = init;
+    if (refuses.includes(redirect)) throw failure(`redirect: ${redirect}: ENOTSUP`, 'ENOTSUP');
+    calls.push({ url, headers, body, redirect });
+    const route = routes[url];
+    if (!route) throw new Error(`no route ${url}`);
+    const res = await route();
+    const location = res.headers.get('location');
+    if (!location) return res;
+    if (redirect === 'error') throw redirected();
+    return fetch(new URL(location, url).href, init);
+  };
   const r = await run('scripts/firefly.jsh', words, {
     env,
-    fetch: async (url, init = {}) => {
-      calls.push({ url, headers: init.headers, body: init.body });
-      const route = routes[url];
-      if (!route) throw new Error(`no route ${url}`);
-      return route();
-    },
+    fetch,
     modules: { 'sliccy:skill': { config: legacy.config }, fs: vfs },
   });
   return { ...r, calls, fs: vfs, legacy };
@@ -258,6 +294,91 @@ test('generate never polls a status URL on another host, and names the job it pa
       ok(!r.stderr.includes(TOKEN));
     }
   }
+});
+
+const EVIL = 'https://evil.example/steal';
+const MODELS = 'https://firefly-api.adobe.io/v3/custom-models';
+const REFUSED = [
+  ['browser', (origin) => `${origin} can't be reached, or it answered with a redirect. `],
+  ['linked', (origin) => `${origin} can't be reached, or it answered with a redirect. `],
+  ['host', (origin) => `${origin} answered with a redirect. `],
+];
+
+test('every request with credentials asks fetch to fail at a redirect, image downloads do not', async () => {
+  const r = await firefly(['generate', 'a cat', '--download', '/home/tester/out'], {
+    stored: { ...STORED, access_token: null },
+    routes: {
+      ...JOB,
+      ...LOGIN,
+      'https://s3.example/1.png': redirectTo('https://s3.example/moved.png'),
+      'https://s3.example/moved.png': png,
+    },
+  });
+  is(r.exitCode, 0, r.stderr);
+  is(
+    r.calls.map((c) => [c.url, c.redirect, Boolean(c.headers)]),
+    [
+      [IMS, 'error', true],
+      [GENERATE, 'error', true],
+      [STATUS, 'error', true],
+      ['https://s3.example/1.png', 'follow', false],
+      ['https://s3.example/moved.png', 'follow', false],
+      ['https://s3.example/2.png', 'follow', false],
+    ]
+  );
+  const models = await firefly(['models'], { routes: { [MODELS]: json([]) } });
+  is(
+    models.calls.map((c) => [c.url, c.redirect]),
+    [[MODELS, 'error']]
+  );
+});
+
+test('a redirect ends every command with exit 1, and no other host is asked', async () => {
+  for (const [network, reason] of REFUSED) {
+    for (const [words, urls] of [
+      [['login', '--client-id', 'c', '--client-secret', SECRET], [IMS]],
+      [['generate', 'a cat'], [GENERATE]],
+      [['status', STATUS], [STATUS]],
+      [['models'], [MODELS]],
+    ]) {
+      for (const extra of [[], ['--json']]) {
+        const r = await firefly([...words, ...extra], {
+          network,
+          routes: { [urls[0]]: redirectTo(EVIL), [EVIL]: json({}) },
+        });
+        is(r.exitCode, 1, `${network} ${words}`);
+        is(
+          r.calls.map((c) => c.url),
+          urls
+        );
+        is(r.stdout, '');
+        ok(r.stderr.includes(reason(new URL(urls[0]).origin)), r.stderr);
+        ok(r.stderr.includes('no other host got the credentials'), r.stderr);
+        ok(![TOKEN, SECRET].some((s) => r.stderr.includes(s)));
+      }
+    }
+  }
+});
+
+test('a redirect while waiting for a job ends generate, and says how to check the job', async () => {
+  const r = await firefly(['generate', 'a cat', '--json'], {
+    routes: { ...JOB, [STATUS]: redirectTo(EVIL), [EVIL]: json(DONE) },
+  });
+  is(r.exitCode, 1);
+  is(
+    r.calls.map((c) => c.url),
+    [GENERATE, STATUS]
+  );
+  is(r.stdout, '');
+  ok(r.stderr.includes(`firefly status "${STATUS}"`), r.stderr);
+});
+
+test('a SLICC that cannot refuse redirects sends nothing and says to update it', async () => {
+  const r = await firefly(['models', '--json'], { network: 'outdated' });
+  is(r.exitCode, 1);
+  is(r.calls, []);
+  is(r.stdout, '');
+  ok(r.stderr.includes('nothing was sent. Reload it'), r.stderr);
 });
 
 test('package.json bin installs firefly from the shipped jsh script', () => {
