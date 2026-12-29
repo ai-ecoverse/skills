@@ -29,6 +29,8 @@ const HELP = `eleven — ElevenLabs API
   --play      play the audio with afplay; without --out nothing is kept
   --out       where to write audio (default: a new temporary folder)
 
+\`api\` takes a path or a full https://api.elevenlabs.io URL; no other host gets the key.
+
 Auth: --key <k> | ELEVENLABS_API_KEY | \`eleven auth <key>\`, stored in
 $XDG_STATE_HOME/elevenlabs/config.json (default ~/.local/state/elevenlabs/).`;
 

@@ -241,6 +241,25 @@ test('status never sends the credentials to another host', async () => {
   }
 });
 
+test('generate never polls a status URL on another host, and names the job it paid for', async () => {
+  for (const statusUrl of ['https://evil.example/v3/status/1', 'http://firefly-api.adobe.io/1']) {
+    for (const extra of [[], ['--json']]) {
+      const r = await firefly(['generate', 'a cat', ...extra], {
+        routes: { [GENERATE]: json({ statusUrl, jobId: 'urn:ff:jobs:paid-1' }) },
+      });
+      is(r.exitCode, 1);
+      is(r.stdout, '');
+      is(
+        r.calls.map((c) => c.url),
+        [GENERATE]
+      );
+      ok(r.stderr.includes('refusing to send credentials'), r.stderr);
+      ok(r.stderr.includes('urn:ff:jobs:paid-1'), r.stderr);
+      ok(!r.stderr.includes(TOKEN));
+    }
+  }
+});
+
 test('package.json bin installs firefly from the shipped jsh script', () => {
   const manifest = JSON.parse(read('package.json'));
   is(manifest.name, '@ai-ecoverse/firefly');

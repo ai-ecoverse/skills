@@ -33,15 +33,43 @@ export function audio(bytes = AUDIO) {
   return new Response(bytes, { headers: { 'content-type': 'audio/mpeg' } });
 }
 
-export function site(routes) {
+export const API = 'https://api.elevenlabs.io';
+
+export function redirectTo(location, status = 302) {
+  return new Response(null, { status, headers: { location } });
+}
+
+function notSupported(redirect) {
+  const cause = Object.assign(new Error(`redirect: ${redirect}: ENOTSUP`), { code: 'ENOTSUP' });
+  return Object.assign(new TypeError('fetch failed'), { cause });
+}
+
+export function site(routes, { followOnly = false } = {}) {
   const calls = [];
   const fetch = async (url, init = {}) => {
-    const { pathname, searchParams } = new URL(url);
-    const key = `${init.method || 'GET'} ${pathname.replace('/v1', '')}`;
-    calls.push({ key, url, query: [...searchParams], headers: init.headers, body: init.body });
+    const { redirect = 'follow' } = init;
+    if (followOnly && redirect !== 'follow') throw notSupported(redirect);
+    const { origin, pathname, searchParams } = new URL(url);
+    const where = origin === API ? pathname.replace('/v1', '') : `${origin}${pathname}`;
+    const key = `${init.method || 'GET'} ${where}`;
+    calls.push({
+      key,
+      url,
+      origin,
+      query: [...searchParams],
+      headers: init.headers,
+      body: init.body,
+    });
     const route = routes[key];
     if (!route) return json({ detail: { message: `no route ${key}` } }, 404);
-    return route(url, init);
+    const res = await route(url, init);
+    const location = res.headers.get('location');
+    if (!location || redirect === 'manual') return res;
+    if (calls.length > 20) throw new TypeError('fetch failed');
+    const next = new URL(location, url).href;
+    const last = await fetch(next, init);
+    if (last.redirected) return last;
+    return Object.defineProperties(last, { redirected: { value: true }, url: { value: next } });
   };
   return { calls, fetch };
 }
@@ -55,9 +83,10 @@ export async function eleven(
     legacy = legacyStore(null),
     env = { ELEVENLABS_API_KEY: KEY },
     spawn,
+    followOnly,
   } = {}
 ) {
-  const web = site(routes);
+  const web = site(routes, { followOnly });
   const spawned = [];
   const exec = {
     spawn: async (argv) => {

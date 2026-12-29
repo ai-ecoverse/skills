@@ -59,7 +59,9 @@ prints it masked, and `replicate auth logout` removes it.
 ### Run a model
 
 `replicate run` requires `--confirm` before POSTing (prevents accidental billable runs).
-Use `--dry-run` to inspect the resolved request without submitting it.
+Use `--dry-run` to inspect the resolved request without submitting it. `--confirm`,
+`--dry-run`, `--no-wait` and `--json` take no value and can stand anywhere, before the
+inputs too. `--confirm=<anything but true or false>` exits 1 and submits nothing.
 
 ```bash
 # Preview what would be submitted (no prediction created; with --json: {"preview": true, "submitted": false, …})

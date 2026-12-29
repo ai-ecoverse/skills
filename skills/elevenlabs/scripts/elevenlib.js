@@ -4,6 +4,9 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 
 const BASE = 'https://api.elevenlabs.io/v1';
+const { origin: ORIGIN } = new URL(BASE);
+const REDIRECTS = [301, 302, 303, 307, 308];
+const MAX_REDIRECTS = 5;
 const DEFAULT_VOICE = '21m00Tcm4TlvDq8ikWAM';
 const DEFAULT_MODEL = 'eleven_multilingual_v2';
 const DEFAULT_STT_MODEL = 'scribe_v1';
@@ -111,19 +114,74 @@ function apiError(res, text) {
   return err;
 }
 
+function ownUrl(path) {
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(path);
+  let url;
+  try {
+    url = new URL(absolute ? path : `${BASE}${path.startsWith('/') ? '' : '/'}${path}`);
+  } catch {
+    throw new Error(`invalid URL: ${path}`);
+  }
+  if (url.origin !== ORIGIN) {
+    throw new Error(
+      `refusing to send the API key to ${url.origin}: only ${ORIGIN} gets it. Nothing was sent.`
+    );
+  }
+  return url.href;
+}
+
+async function fetchOneHop(url, init) {
+  try {
+    return await fetch(url, { ...init, redirect: 'manual' });
+  } catch (err) {
+    const { code, message } = err?.cause || {};
+    if (code !== 'ENOTSUP' || !/^redirect:\s*manual\b/i.test(message)) throw err;
+  }
+  const res = await fetch(url, { ...init, redirect: 'follow' });
+  const { origin } = new URL(res.url || url);
+  if (origin === ORIGIN) return res;
+  await res.body?.cancel();
+  throw new Error(
+    `ElevenLabs redirected this request to ${origin}, and the network followed it with your API key. ` +
+      'Revoke that key in ElevenLabs, then store a new one with `eleven auth <key>`.'
+  );
+}
+
+async function send(key, url, init = {}) {
+  const { method = 'GET' } = init;
+  const request = { ...init, headers: { ...init.headers, 'xi-api-key': key } };
+  let target = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await fetchOneHop(target, request);
+    const location = REDIRECTS.includes(res.status) && res.headers.get('location');
+    if (!location) return res;
+    await res.body?.cancel();
+    const next = new URL(location, target);
+    const repeats = method === 'GET' || res.status === 307 || res.status === 308;
+    if (next.origin !== ORIGIN || !repeats) {
+      throw new Error(
+        `ElevenLabs answered ${res.status} with a redirect to ${next.origin}${next.pathname}. ` +
+          'It was not followed, so your API key went nowhere else.'
+      );
+    }
+    target = next.href;
+  }
+  throw new Error(`ElevenLabs redirected this request more than ${MAX_REDIRECTS} times`);
+}
+
 async function api(key, method, path, { body, query } = {}) {
-  let url = path.startsWith('http') ? path : BASE + (path.startsWith('/') ? path : '/' + path);
+  let url = ownUrl(path);
   if (query && query.length) {
     const qs = new URLSearchParams(query).toString();
     url += (url.includes('?') ? '&' : '?') + qs;
   }
-  const headers = { 'xi-api-key': key };
+  const headers = {};
   let payload;
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     payload = typeof body === 'string' ? body : JSON.stringify(body);
   }
-  const res = await fetch(url, { method, headers, body: payload });
+  const res = await send(key, url, { method, headers, body: payload });
   if (!res.ok) throw apiError(res, await res.text());
   const ct = res.headers.get('content-type') || '';
   if (!ct.includes('json')) {
@@ -171,9 +229,9 @@ async function tts(key, { text, voiceId, modelId, outputFormat, voiceSettings, l
   const payload = { text, model_id: modelId || DEFAULT_MODEL };
   if (voiceSettings && Object.keys(voiceSettings).length) payload.voice_settings = voiceSettings;
   if (languageCode) payload.language_code = languageCode;
-  const res = await fetch(url, {
+  const res = await send(key, url, {
     method: 'POST',
-    headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw apiError(res, await res.text());
@@ -187,11 +245,7 @@ async function stt(key, { file, modelId, languageCode, diarize, numSpeakers }) {
   if (diarize) form.append('diarize', 'true');
   if (numSpeakers) form.append('num_speakers', String(numSpeakers));
   form.append('file', new Blob([await fs.promises.readFile(file)]), path.basename(file));
-  const res = await fetch(`${BASE}/speech-to-text`, {
-    method: 'POST',
-    headers: { 'xi-api-key': key },
-    body: form,
-  });
+  const res = await send(key, `${BASE}/speech-to-text`, { method: 'POST', body: form });
   const text = await res.text();
   if (!res.ok) throw apiError(res, text);
   try {

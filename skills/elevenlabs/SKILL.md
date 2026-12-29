@@ -104,6 +104,13 @@ eleven api POST /text-to-speech/21m00Tcm4TlvDq8ikWAM --data '{"text":"hi","model
 eleven config --voice "George" --model eleven_multilingual_v2   # persist defaults
 ```
 
+`eleven api` takes a path or a full `https://api.elevenlabs.io` URL. Any other host, a regional one
+or plain `http:` included, is refused before anything is sent.
+
+Redirects are followed only within `https://api.elevenlabs.io`; one to another host exits 1. SLICC 7
+in a browser can't stop a redirect before it is followed. If ElevenLabs ever redirects to another
+host there, the command exits 1 and tells you to revoke the key.
+
 ## Defaults
 
 - Voice: `21m00Tcm4TlvDq8ikWAM` (Rachel) unless overridden or set via `eleven config --voice`.
