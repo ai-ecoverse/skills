@@ -31,7 +31,7 @@ Generated `.jsh` scripts are JavaScript with a CommonJS `require()`. Reach for a
 
 `require()` resolves in this order: `sliccy:*` capability bridges → served Node built-ins → `node_modules` on disk.
 
-**1. `sliccy:*` — prefer these over any npm equivalent.** jsh builds in `cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill` and `time`. `browser` is the package `@ai-ecoverse/sliccy-browser` (a `dependencies` entry, see [Package](#package)); `agent`, `usb`, `serial` and `hid` exist only inside SLICC.
+**1. `sliccy:*` — prefer these over any npm equivalent.** jsh builds in `cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill` and `time`. `browser` is the package `@ai-ecoverse/sliccy-browser` (a `dependencies` entry, see [Package](#package)); `agent`, `usb`, `serial`, `hid` and `computer` exist only inside SLICC. An unknown name throws and lists the built-in ones.
 
 | Need | Use | Not |
 | --- | --- | --- |
@@ -44,23 +44,13 @@ Generated `.jsh` scripts are JavaScript with a CommonJS `require()`. Reach for a
 | Bounded fan-out | `pool(concurrency, items, fn)` from `sliccy:pool` | `Promise.all` over the whole list, `p-limit` |
 | Retrying HTTP client | `sliccy:http` — `http.client({baseUrl, token, retry: {on, maxAttempts}})` | `axios`, `got`, a hand-rolled retry |
 | Page-context fetch, cookies, tabs | `sliccy:browser` | `exec('playwright-cli …')` |
-| Skill paths, config, OAuth tokens | `sliccy:skill` — `skill.dir`, `skill.refs`, `(await skill.config()) \|\| {}`, `skill.token(id)` | hardcoded `/workspace/skills/<name>/` |
+| Skill paths, config, OAuth tokens | `sliccy:skill` — `skill.dir`, `skill.refs`, `(await skill.config()) \|\| {}`, `skill.token(id)` | a hardcoded install path |
 
-The full set: `exec`, `agent`, `skill`, `http`, `browser`, `cli`, `color`, `time`, `fmt`, `pool`, `usb`, `serial`, `hid`. An unknown name throws and lists the known ones.
+**2. Node built-ins** — `require('fs')`, `fs/promises`, `path`, `crypto`, `child_process`, `buffer`, `assert`, `util`, `events`, `os`, `stream`, `url`, `zlib`, `http`, `https`, `net`, `vm` and `worker_threads`. Prefer `fetch()` or `sliccy:browser` for HTTP anyway. Use Node's own `fs` API (`fs.promises.readFile(p, 'utf8')`, `writeFile`, `mkdir(p, { recursive: true })`, `readdir`, `stat`).
 
-**2. Node built-ins** — `require('fs')`, `fs/promises`, `path`, `crypto`, `child_process`, `buffer`, `assert`, `util`, `events`, `os`, `stream`, `url`, `zlib`, and on SLICC 7 also `http`, `https`, `net`, `vm` and `worker_threads`. Prefer `fetch()` or `sliccy:browser` for HTTP anyway. Use Node's own `fs` API (`fs.promises.readFile(p, 'utf8')`, `writeFile`, `mkdir(p, { recursive: true })`, `readdir`, `stat`): SLICC 6's VFS helpers (`readFileBinary`, `writeFileBinary`, `readDir`, `fetchToFile`) don't exist on SLICC 7. See the repo's `CLAUDE.md` §2 for the dual-runtime rules.
+**3. npm packages: list them in `dependencies`.** The skill is an npm package (see [Package](#package)), so `pnpm add` installs its dependencies with it. Pin the exact version and `require('<package>')` by name; the `xlsx` skill does this with SheetJS (`@e965/xlsx`). Don't bundle a package into the script or commit `node_modules/`. Nothing is fetched from a CDN: a package missing from `dependencies` fails with `Cannot find module 'x'`.
 
-**3. npm packages — only if installed, and there is no CDN fallback.** A bare `require('some-pkg')` resolves from `node_modules`. Nothing is fetched from a CDN: an uninstalled package fails with `Cannot find module 'x'`. On SLICC 7 a skill is an npm package (see [Package](#package)), so a dependency goes in its `package.json` `dependencies` and `pnpm` installs it with the skill. `sliccy:browser` is such a dependency: it is not built into jsh, so a skill that uses it lists `@ai-ecoverse/sliccy-browser`. (SLICC 6 installed packages with `ipk install`.)
-
-`node_modules/` is gitignored, so an installed tree does **not** travel with the skill. A generated skill that needs a package must therefore pick one of:
-
-- **Drop the dependency** — the default. Check the `sliccy:` table above first; it covers almost every reason a generated client reaches for npm.
-- **Bundle it** — `esbuild <src>.js --bundle --format=cjs --target=node18 --outfile=<name>.jsh` and commit the single generated file (the `xlsx` skill is the reference).
-- **Declare it** — list it in the skill's `package.json` `dependencies`, so installing the skill installs it.
-
-Native packages (`sharp`, `sqlite3`, `puppeteer`, `canvas`, …) hard-throw — they can never work here. Prefer a `sliccy:` bridge over any dependency: a purpose-built bridge has beaten a generic npm utility every time it came up in review.
-
-**Limitation — static specifiers only.** The module graph is built by scanning the entry file for `require('<string-literal>')` before it runs. `require(pkgName)` with a variable, or a specifier assembled at runtime, is not in the graph and throws. Write every specifier as a literal at the top of the script.
+Check the `sliccy:` table first; it covers almost every reason a generated client reaches for npm. Native addons (`sharp`, `sqlite3`, `canvas`, …) don't load in SLICC.
 
 ## Phase 1: Discovery
 
@@ -164,7 +154,7 @@ playwright-cli sessionstorage-list | cut -d= -f1
 
 See `references/auth-strategies.md` for the full auth strategy table covering PAT/API key, Bearer/JWT, cookie-based session, Origin-validated API, CSRF token, and OAuth flows.
 
-If session auth is impractical (cookies scoped to a different domain, locked-down GraphQL), ask the user to create a PAT in the app's settings. Keep it out of the chat and off disk where you can: in SLICC ask for it with `sealed ask NAME`, so the vault fills it into the request header; otherwise `skill.config()` (gitignored `.config` next to the skill).
+If session auth is impractical (cookies scoped to a different domain, locked-down GraphQL), ask the user to create a PAT in the app's settings. Keep it out of the chat and off disk where you can: in SLICC ask for it with `sealed ask NAME`, so the vault fills it into the request header; otherwise in a `0600` file under `$XDG_STATE_HOME/{app-name}` (default `~/.local/state/{app-name}`), not in the installed package.
 
 ### Page-context fetch helper
 
@@ -199,11 +189,9 @@ Observer scripts must be idempotent — guard with `if (window.__slicc_observer)
 skills/{app-name}/
 ├── SKILL.md                         # How to use this app's API
 ├── scripts/
-│   ├── {app-name}.jsh               # Main API client
-│   ├── auth.jsh                     # Auth helpers (if needed)
-│   ├── watch.jsh                    # Observer/webhook setup (if applicable)
-│   └── lib/{app-name}.js            # Pure parsers, required by the .jsh, tested alone
-├── package.json                     # bin: one entry per command (see Package)
+│   ├── {app-name}.jsh               # The command, a bin entry
+│   └── lib/{app-name}.js            # Parsers and helpers, required by the .jsh, tested alone
+├── package.json                     # bin, files, dependencies (see Package)
 ├── tests/                           # tst suites: *.test.js (see Package)
 ├── references/
 │   ├── endpoints.md                 # Discovered API endpoints
@@ -220,7 +208,7 @@ skills/{app-name}/
 
 ### .jsh script structure
 
-On SLICC 7 a command is a `bin` entry of the skill's `package.json` (see [Package](#package)), and its file starts with `#!/usr/bin/env jsh`. (SLICC 6 made every `*.jsh` a command named after its basename.) Start from this template — it is the house style, and every utility it needs comes from `require()` rather than a local helper (see [Modules](#modules-never-hand-roll-what-require-already-gives-you)).
+A command is a `bin` entry of the skill's `package.json` (see [Package](#package)), and its file starts with `#!/usr/bin/env jsh`. Every `*.jsh` must be one; put shared code in `scripts/lib/*.js` and `require('./lib/{app-name}.js')`. Start from this template — it is the house style, and every utility it needs comes from `require()` rather than a local helper (see [Modules](#modules-never-hand-roll-what-require-already-gives-you)).
 
 ```js
 #!/usr/bin/env jsh
@@ -301,7 +289,6 @@ async function main() {
     else if (subcommand === 'get') await cmdGet(tab, positional, flags);
     else cli.die(`unknown command: ${subcommand}\nRun '{app-name} --help' for usage.`, { prefix: '{app-name}' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;   // MANDATORY: cli.die/process.exit unwind by throwing this
     cli.die(err.message, { prefix: '{app-name}' });
   }
 }
@@ -310,7 +297,7 @@ await main();
 
 Notes that survive review:
 - Top-level `await` and top-level `return` are both legal — the file runs as an async function body.
-- `cli.die`/`process.exit` throw `NodeExitError` to unwind. **Every** catch around command dispatch must re-throw it first, or a real auth failure is downgraded into a confusing second error.
+- `cli.die`/`process.exit` end the run at once: no `catch` or `finally` runs after them, so delete temp files and release locks first.
 - Every command takes `--json` and early-returns the raw response via `cli.out`. Still exit non-zero on failure in `--json` mode.
 - Resolve the current user/account dynamically and `die` loudly if that fails. Never ship a hardcoded ID as a fallback identity.
 - For a token-based API, swap `browser.fetch` for `http.client({baseUrl, token, retry: {on: [429, 503], maxAttempts: 3}})` from `sliccy:http` — it honours `Retry-After` and throws `HttpError{status, url, body}`, so no hand-rolled retry loop is needed.
@@ -326,14 +313,14 @@ A skill with commands is an npm package. `skills/{app-name}/package.json`:
   "private": true,
   "description": "The {app-name} CLI for jsh: … `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `{app-name}` on PATH.",
   "bin": { "{app-name}": "scripts/{app-name}.jsh" },
-  "files": ["scripts", "references", "SKILL.md"],
+  "files": ["scripts", "references", "assets", "SKILL.md"],
   "dependencies": { "@ai-ecoverse/sliccy-browser": "<pinned version>" },
   "license": "Apache-2.0",
   "engines": { "node": ">=22" }
 }
 ```
 
-- Every `bin` target is executable in git (`git update-index --chmod=+x`), starts with `#!/usr/bin/env jsh` and is under `files`.
+- Every `bin` target is executable in git (`git update-index --chmod=+x`), starts with `#!/usr/bin/env jsh` and is under `files`. `files` lists every folder the skill ships.
 - Every `sliccy:<name>` other than jsh's own (`cli`, `color`, `exec`, `fmt`, `http`, `pool`, `skill`, `time`) is a dependency, `@ai-ecoverse/sliccy-<name>`. Copy the pinned version from a sibling skill.
 - Tests are `tests/*.test.js` that `import test, { is, ok } from 'tst'`, not `node:test`. Keep the parsing in `scripts/lib/*.js` so tests feed it fixtures, and run the `.jsh` itself with stubbed `require` modules (`skills/apple-developer/tests/cli.test.js` is the pattern).
 - Check the install the way seven does it: `npm pack`, then `pnpm add <tarball>` in an empty folder, then `node_modules/.bin/{app-name} --help`.
@@ -364,7 +351,7 @@ Include the app name multiple times and list common action triggers to maximise 
 4. The command installs and runs from the package: `npm pack`, `pnpm add <tarball>`, then `<app-name> --help` exits 0
 5. The SKILL.md description includes the app name and common action words
 6. No hand-rolled helper duplicates a module — grep the script for a local arg parser, `shellQuote`, colour escapes, a retry loop, or a table formatter and replace each with its `require()` equivalent
-7. Every `require()` specifier is a string literal, and every bare npm package actually resolves (run the script once; an uninstalled one fails with `Cannot find module …`)
+7. Every npm package and non-built-in `sliccy:` module the script requires is in `dependencies` (step 4 fails with `Cannot find module …` otherwise)
 8. No identity, tenant or account ID is a constant: resolve it from the session and die when that fails. Prove it with a test that changes the fixture's user or tenant
 9. Error paths are tested against the real failure shape the app returns (an expired session, an error body with HTTP 200), and each such test goes red when its check is removed
 
