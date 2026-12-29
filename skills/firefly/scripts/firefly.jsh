@@ -35,18 +35,18 @@ const FIREFLY_HOST_RE = /^firefly(-[a-z0-9]+)?\.adobe\.io$/i;
 
 // Validate an untrusted status URL BEFORE building the authenticated request.
 // Returns the normalized URL string; dies with an actionable message otherwise.
-function assertFireflyStatusUrl(raw) {
+function assertFireflyStatusUrl(raw, note = '') {
   let u;
   try {
     u = new URL(raw);
   } catch {
-    cli.die('firefly status needs the full status URL (https://firefly-<region>.adobe.io/v3/status/<jobId>).', { prefix: 'firefly' });
+    cli.die('firefly status needs the full status URL (https://firefly-<region>.adobe.io/v3/status/<jobId>).' + note, { prefix: 'firefly' });
   }
   if (u.protocol !== 'https:') {
-    cli.die(`refusing to send credentials over ${u.protocol || 'a non-https'} URL — the status URL must be https.`, { prefix: 'firefly' });
+    cli.die(`refusing to send credentials over ${u.protocol || 'a non-https'} URL — the status URL must be https.${note}`, { prefix: 'firefly' });
   }
   if (!FIREFLY_HOST_RE.test(u.hostname)) {
-    cli.die(`refusing to send credentials to untrusted host "${u.hostname}". The status URL must be an Adobe Firefly host (firefly-<region>.adobe.io), exactly as returned by generate.`, { prefix: 'firefly' });
+    cli.die(`refusing to send credentials to untrusted host "${u.hostname}". The status URL must be an Adobe Firefly host (firefly-<region>.adobe.io), exactly as returned by generate.${note}`, { prefix: 'firefly' });
   }
   return u.toString();
 }
@@ -499,8 +499,8 @@ async function cmdGenerate(positional, flags) {
     cli.die(`Generate request failed (${submitRes.status}): ${detail}`, { prefix: 'firefly' });
   }
   const job = await submitRes.json();
-  const statusUrl = job.statusUrl;
-  if (!statusUrl) cli.die(`No statusUrl in response: ${JSON.stringify(job)}`, { prefix: 'firefly' });
+  if (!job.statusUrl) cli.die(`No statusUrl in response: ${JSON.stringify(job)}`, { prefix: 'firefly' });
+  const statusUrl = assertFireflyStatusUrl(job.statusUrl, `\nThe job was submitted: ${JSON.stringify(job)}`);
 
   const final = await pollStatus(statusUrl, headers);
 

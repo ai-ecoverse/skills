@@ -100,8 +100,12 @@ $XDG_STATE_HOME/wavespeed/auth.json (default ~/.local/state/wavespeed/).
 
 Spending: \`run\` costs real money. WITHOUT --confirm it prints a preview (model,
 per-run price, resolved input, webhook target) and submits NOTHING. WITH --confirm
-it submits. --dry-run forces preview mode even if --confirm is given.
+it submits, once: a failed submit is never retried, as the task may exist and be billed.
+--dry-run forces preview mode even if --confirm is given.
 --poll-interval and --timeout must be positive numbers of seconds.
+
+\`api\` takes a path or a full https://api.wavespeed.ai URL; no other host gets the key.
+Only its GETs are retried. It has no --confirm gate: a POST to a model's path bills at once.
 
 Webhooks: \`wavespeed webhook create\` makes a hook on SLICC's ntfy gateway, signed
 with your WaveSpeed webhook secret, and prints the \`ntfy sub\` line that turns each
@@ -190,13 +194,38 @@ async function getKey(explicit) {
     'or export WAVESPEED_API_KEY.');
 }
 
-function client(key, timeoutMs = 120000) {
+function client(key, { timeoutMs = 120000, retry = true } = {}) {
   return http.client({
     baseUrl: BASE,
     token: () => key,
-    retry: { on: [429, 500, 502, 503, 504], maxAttempts: 4 },
+    ...(retry ? { retry: { on: [429, 500, 502, 503, 504], maxAttempts: 4 } } : {}),
     timeoutMs,
   });
+}
+
+function unsettled(message, lookup) {
+  return `${message}\n  The request was sent once and not retried: the task may still have been created and billed. ` +
+    `Look for it with \`${lookup}\` before you send it again.`;
+}
+
+async function postOnce(key, route, body, { params, lookup }) {
+  try {
+    return await client(key, { retry: false }).post(route, { body, params });
+  } catch (e) {
+    const message = String(e?.message || e);
+    throw new Error(e?.status >= 400 && e.status < 500 ? message : unsettled(message, lookup));
+  }
+}
+
+function ownUrl(route) {
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(route);
+  let url;
+  try { url = new URL(absolute ? route : `${BASE}${route.startsWith('/') ? '' : '/'}${route}`); }
+  catch { throw new Error(`invalid URL: ${route}`); }
+  if (url.origin !== BASE) {
+    throw new Error(`refusing to send the API key to ${url.origin}: only ${BASE} gets it. Nothing was sent.`);
+  }
+  return url.href;
 }
 
 // ─── model catalog ──────────────────────────────────────────────────────────
@@ -494,7 +523,7 @@ async function main() {
       catch (e) { return cli.die(`upload failed: ${file} could not be read: ${e.message}`, { prefix: 'wavespeed' }); }
       const form = new FormData();
       form.append('file', new Blob([bytes]), path.basename(file));
-      let j = await client(key, 300000).post('/api/v3/media/upload/binary', { body: form });
+      let j = await client(key, { timeoutMs: 300000 }).post('/api/v3/media/upload/binary', { body: form });
       if (typeof j === 'string') {
         try { j = JSON.parse(j); }
         catch { return cli.die('upload failed: unparseable response ' + j.slice(0, 200), { prefix: 'wavespeed' }); }
@@ -586,11 +615,12 @@ async function main() {
       }
 
       const route = `/api/v3/${modelId}` + (webhookUrl ? `?standard_webhook=${encodeURIComponent(webhookUrl)}` : '');
+      const lookup = `wavespeed reconcile --model ${modelId} --since 1h`;
       let j;
-      try { j = await api.post(route, { body }); }
-      catch (e) { throw new Error(scrubWebhookUrl(String((e && e.message) || e), webhookUrl)); }
+      try { j = await postOnce(key, route, body, { lookup }); }
+      catch (e) { throw new Error(scrubWebhookUrl(e.message, webhookUrl)); }
       const id = j && j.data && j.data.id;
-      if (!id) return cli.die(`unexpected submit response: ${JSON.stringify(scrubWebhookUrl(j, webhookUrl))}`);
+      if (!id) return cli.die(unsettled(`unexpected submit response: ${JSON.stringify(scrubWebhookUrl(j, webhookUrl))}`, lookup));
 
       // The submission line goes to stderr whenever --json is set, so stdout stays
       // a single parseable JSON document for `| jq`.
@@ -696,10 +726,11 @@ async function main() {
         if (eq === -1) continue;
         params[q.slice(0, eq)] = q.slice(eq + 1);
       }
-      const fn = api[method.toLowerCase()];
+      const url = ownUrl(route);
+      if (method === 'POST') return cli.out(await postOnce(key, url, reqBody, { params, lookup: 'wavespeed reconcile --since 1h' }));
+      const fn = (method === 'GET' ? api : client(key, { retry: false }))[method.toLowerCase()];
       if (!fn) return cli.die(`unsupported method: ${method}`);
-      const j = await fn(route, { body: reqBody, params });
-      return cli.out(j);
+      return cli.out(await fn(url, { body: reqBody, params }));
     }
 
     default:

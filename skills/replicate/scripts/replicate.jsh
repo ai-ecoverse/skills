@@ -19,6 +19,24 @@ function str(v) { return typeof v === 'string' ? v : undefined; }
 
 function asList(v) { return v === undefined ? [] : Array.isArray(v) ? v : [v]; }
 
+const SWITCHES = ['confirm', 'dry-run', 'no-wait', 'json'];
+
+function parseArgs(argv) {
+  for (let i = 2; i < argv.length && argv[i] !== '--'; i++) {
+    const bare = argv[i].startsWith('--') && SWITCHES.includes(argv[i].slice(2));
+    if (bare && !['true', 'false'].includes(argv[i + 1])) argv[i] += '=true';
+  }
+  const { positional, flags, passthrough } = argv.parseFlags();
+  for (const name of SWITCHES) {
+    if (flags[name] === undefined) continue;
+    const values = asList(flags[name]).map(String);
+    const wrong = values.find((v) => v !== 'true' && v !== 'false');
+    if (wrong !== undefined) cli.die(`--${name} takes no value (got "${wrong}"). Nothing was sent.`, { prefix: 'replicate' });
+    flags[name] = values.at(-1) === 'true';
+  }
+  return { positional: [...positional, ...passthrough], flags };
+}
+
 // ─── config ──────────────────────────────────────────────────────────────────
 
 let loadedConfig;
@@ -824,6 +842,8 @@ AUTH
 
 FLAGS
   --json       Output raw JSON (--json + failed prediction → nonzero exit)
+               --json, --confirm, --dry-run and --no-wait take no value and can stand
+               anywhere: the next word stays an input
   --token <t>  Override token for this call
   --help       Show this help
 `.trim();
@@ -831,11 +851,10 @@ FLAGS
 // ─── main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
-  const { positional, flags, subcommand } = process.argv.parseFlags();
+  const { positional, flags } = parseArgs(process.argv);
   // positional includes all positional words starting with the command.
-  // subcommand is an alias for positional[0] (the first word after the script name).
   // rest = everything after the first word (sub-action + args).
-  const cmd = positional[0] || subcommand;
+  const cmd = positional[0];
   const rest = positional.slice(1);
 
   if (!cmd || flags.help || flags.h) return cli.help(HELP);

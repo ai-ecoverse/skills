@@ -117,8 +117,9 @@ Every command takes `--json`.
   downloads only when `--out` is given.
 - `reconcile` lists recent tasks by status, model and age, for when a task id or a callback was
   lost.
-- `api` reaches any other endpoint. It has no `--confirm` gate: a `POST` to a model's path bills
-  at once.
+- `api` reaches any other endpoint of `https://api.wavespeed.ai`, by path or full URL. Any other
+  host, plain `http:` included, is refused before anything is sent, so the key goes nowhere else.
+  It has no `--confirm` gate: a `POST` to a model's path bills at once. Only `GET`s are retried.
 
 ### `run` spends money and requires `--confirm`
 
@@ -126,7 +127,11 @@ Every command takes `--json`.
   fully resolved request body, the webhook — and **submits nothing** (exit 0).
   With `--json` the preview is `{"preview":true,"submitted":false,...}`, so a scripted
   caller can tell a preview from a submission.
-- **With `--confirm`** it submits.
+- **With `--confirm`** it submits, once. WaveSpeed has no idempotency key, and a submit that fails
+  with a 5xx, a timeout or a dropped connection
+  [may still have been created and billed](https://wavespeed.ai/docs/errors-retries-timeouts).
+  `run` then exits 1 and names the `wavespeed reconcile` command that looks for the task. Run that
+  first, and submit again only if the task isn't there.
 - `--dry-run` forces preview mode even when `--confirm` is present, for re-checking a
   request before paying for it.
 
@@ -195,6 +200,6 @@ wavespeed run alibaba/wan-2.6/image-to-video --input image=<url> --webhook --con
 | HTTP code | Meaning | Action |
 |-----------|---------|--------|
 | 401 | Bad API key | Ask the user to check their API key |
-| 429 | Rate limited | Retried automatically; if it persists, wait and retry |
+| 429 | Rate limited | Reads and uploads are retried automatically. A submit isn't: no task was created, so wait and run it again |
 | 400 | Bad parameters | Compare the inputs with `wavespeed schema <model_id>` |
-| 500 | Server error | Retried automatically; then report it to the user |
+| 5xx | Server error | Reads and uploads are retried automatically; then report it to the user. After a failed submit, run `wavespeed reconcile` before you submit again |

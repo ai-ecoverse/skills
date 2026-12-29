@@ -157,6 +157,55 @@ test('run --confirm posts once and prints the output', async () => {
   is(r.stdout, 'https://r.example/1.png\n');
 });
 
+test('a switch in front of an input never swallows it', async () => {
+  const input = { prompt: 'a cat', n: 2 };
+  for (const words of [
+    ['acme/cat', '--confirm', 'prompt=a cat', 'n=2'],
+    ['--confirm', 'acme/cat', 'prompt=a cat', 'n=2'],
+    ['acme/cat', '--no-wait', 'prompt=a cat', '--confirm', 'n=2'],
+    ['acme/cat', '--json', 'prompt=a cat', '--confirm', 'n=2'],
+    ['acme/cat', '--confirm', 'true', 'prompt=a cat', 'n=2'],
+    ['acme/cat', '--confirm=true', 'prompt=a cat', 'n=2'],
+    ['acme/cat', '--confirm', '--', 'prompt=a cat', 'n=2'],
+  ]) {
+    const r = await replicate(['run', ...words], { routes: RUNS });
+    is(r.exitCode, 0, r.stderr);
+    is(posts(r).length, 1, words.join(' '));
+    is(JSON.parse(posts(r)[0].body).input, input, words.join(' '));
+    is('Prefer' in posts(r)[0].headers, !words.includes('--no-wait'));
+  }
+  const dry = await replicate(['run', 'acme/cat', '--dry-run', 'prompt=a cat', 'n=2', '--json'], {
+    routes: RUNS,
+  });
+  is(posts(dry), []);
+  is(JSON.parse(dry.stdout).body.input, input);
+});
+
+test('--confirm=false and --confirm false submit nothing', async () => {
+  for (const words of [
+    ['--confirm=false'],
+    ['--confirm', 'false'],
+    ['--confirm', '--confirm=false'],
+  ]) {
+    const r = await replicate(['run', 'acme/cat', 'prompt=a cat', ...words, '--json'], {
+      routes: RUNS,
+    });
+    is(r.exitCode, 0, r.stderr);
+    is(posts(r), [], words.join(' '));
+    is(JSON.parse(r.stdout).submitted, false);
+  }
+});
+
+test('a switch with any other value stops before anything is sent', async () => {
+  for (const flag of ['--confirm=prompt=a cat', '--confirm=yes', '--dry-run=n=2', '--no-wait=1']) {
+    const r = await replicate(['run', 'acme/cat', '--confirm', flag, '--json'], { routes: RUNS });
+    is(r.exitCode, 1, flag);
+    is(r.calls, [], flag);
+    is(r.stdout, '');
+    ok(r.stderr.includes(`${flag.split('=')[0]} takes no value`), r.stderr);
+  }
+});
+
 test('a failed prediction exits 1, and --json still prints it', async () => {
   const routes = {
     ...RUNS,
@@ -189,9 +238,15 @@ test('api keeps every --query and never sends the token to another host', async 
     ['query', 'a=b'],
     ['limit', '5'],
   ]);
-  const evil = await replicate(['api', 'https://evil.example/v1/account']);
-  is(evil.exitCode, 1);
-  is(evil.calls, []);
+  for (const url of [
+    'https://evil.example/v1/account',
+    'http://api.replicate.com/v1/account',
+    'https://api.replicate.com@evil.example/v1/account',
+  ]) {
+    const evil = await replicate(['api', '--json', 'POST', url, '--data', '{}']);
+    is(evil.exitCode, 1);
+    is(evil.calls, []);
+  }
 });
 
 test('models search passes --limit', async () => {

@@ -42,25 +42,40 @@ export function legacyStore(initial, { readOnly = false } = {}) {
   };
 }
 
+function withParams(baseUrl, path, params) {
+  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(path);
+  const url = absolute ? path : `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
+  const query = new URLSearchParams(params || {}).toString();
+  return query ? `${url}${url.includes('?') ? '&' : '?'}${query}` : url;
+}
+
 function httpModule(fetch) {
-  const client = ({ baseUrl, token }) => {
+  const client = ({ baseUrl, token, retry = {} }) => {
     const request = async (method, path, { body, params } = {}) => {
-      const url = new URL(`${baseUrl}${path}`);
-      for (const [k, v] of Object.entries(params || {})) url.searchParams.append(k, v);
+      const url = withParams(baseUrl, path, params);
       const headers = { Authorization: `Bearer ${await token()}` };
-      const res = await fetch(String(url), { method, headers, body });
-      const text = await res.text();
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} ${url}: ${text}`);
-      try {
-        return JSON.parse(text);
-      } catch {
-        return text;
+      for (let attempt = 1; ; attempt++) {
+        const res = await fetch(url, { method, headers, body });
+        const text = await res.text();
+        if (res.ok) {
+          try {
+            return JSON.parse(text);
+          } catch {
+            return text;
+          }
+        }
+        if (attempt >= (retry.maxAttempts ?? 1) || !(retry.on || []).includes(res.status)) {
+          const message = `HTTP ${res.status} ${res.statusText} ${url}: ${text}`;
+          throw Object.assign(new Error(message), { status: res.status });
+        }
       }
     };
-    return {
-      get: (path, opts) => request('GET', path, opts),
-      post: (path, opts) => request('POST', path, opts),
-    };
+    return Object.fromEntries(
+      ['get', 'post', 'put', 'patch', 'delete'].map((verb) => [
+        verb,
+        (path, opts) => request(verb.toUpperCase(), path, opts),
+      ])
+    );
   };
   return { client };
 }
