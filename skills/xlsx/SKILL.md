@@ -2,13 +2,13 @@
 name: xlsx
 description: >-
   Read, edit, and create spreadsheet files (.xlsx, .xls, .csv, .tsv) in the
-  SLICC environment via the `xlsx` CLI, which bundles SheetJS. Use when the user
+  SLICC environment via the `xlsx` CLI, built on SheetJS. Use when the user
   wants to open, inspect, extract, transform, or generate a spreadsheet —
   including converting between .xlsx and CSV/TSV, pulling values or formulas out
   of a workbook, reading a sheet as JSON, setting a cell, adding a sheet, or
   building a new workbook from tabular data. Trigger whenever a spreadsheet file
   is the primary input or output, even when mentioned only in passing ("the xlsx
-  in /workspace"). Also covers Excel Online / OneDrive file operations via the
+  in my downloads"). Also covers Excel Online / OneDrive file operations via the
   `excel` CLI — listing, downloading, uploading, and opening spreadsheets stored
   in Microsoft 365 (OneDrive for Business). Do NOT trigger when the deliverable
   is a Word document, a PowerPoint deck, an HTML report, a database, or a Google
@@ -21,17 +21,21 @@ allowed-tools: bash
 This skill ships two CLIs:
 
 - **`xlsx`** — read, edit, and create LOCAL spreadsheet files (`.xlsx` / `.xls`
-  / `.csv` / `.tsv`) offline. Bundles [SheetJS](https://sheetjs.com) inside a
-  single self-contained `xlsx.jsh` (no `openpyxl`, `pandas`, or `zip`/XML
-  surgery). Covered below.
+  / `.csv` / `.tsv`) offline with [SheetJS](https://sheetjs.com) (no `openpyxl`,
+  `pandas`, or `zip`/XML surgery). Covered below.
 - **`excel`** — CRUD for spreadsheets stored in **Excel Online / OneDrive** via
   Microsoft Graph: list, download, upload, delete, search, and open-in-browser.
   See "Excel Online (`excel`)" near the end.
 
-## `xlsx` — local files
+## Install (SLICC 7)
 
-The `xlsx` CLI reads, edits, and creates `.xlsx` / `.xls` / `.csv` / `.tsv`
-files entirely offline — there is nothing to install at runtime.
+This skill is an npm package: `package.json` `bin` maps `xlsx` and `excel` to
+`#!/usr/bin/env jsh` scripts. Its only dependency is SheetJS (`@e965/xlsx`).
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which xlsx excel
+```
 
 ## Commands
 
@@ -55,6 +59,9 @@ xlsx add-sheet <file> <name> --data <src>      Append a sheet from JSON/CSV data
 | `--raw` | With `--json`, emit an array-of-arrays instead of row-objects. |
 | `--range <A1:D9>` | Limit output to a cell range. |
 
+`info`, `create`, `set-cell` and `add-sheet` take `--json` too and then print what
+they found or changed as an object. Every failure exits 1 with the reason on stderr.
+
 ### --data source (create / add-sheet)
 - `@path.json` — read JSON from a file.
 - `@path.csv` / `@path.tsv` — read delimited text from a file.
@@ -72,7 +79,8 @@ become the header, taken from the union of all objects' keys).
 | `--formula` | Treat the value as a formula (a leading `=` is optional). |
 
 Without a coercion flag, `set-cell` auto-detects numbers (a bare numeric string
-becomes a number; anything else is text).
+becomes a number; anything else is text). Put `--` before a negative number:
+`xlsx set-cell report.xlsx B2 -- -5`.
 
 ## Examples
 
@@ -123,8 +131,10 @@ excel mkdir <path>                    Create a folder
 excel rm <path|id>                    Delete a file or folder
 excel open <path|id>                  Open the item in the browser (Excel for the Web)
 excel whoami                          Signed-in account + token expiry
-excel token [--refresh] [--quiet]     Print the Graph access token
+excel token [--refresh]               The token's account, expiry and scopes
 ```
+
+Every command takes `--json`.
 
 ### Addressing
 Targets are drive **paths** (`/Reports/Q3.xlsx`, `Q3.xlsx`) or item **IDs**.
@@ -135,17 +145,19 @@ Graph normally needs an app registration + admin consent. `excel` sidesteps that
 by borrowing the delegated token that Microsoft's own first-party "App Home
 Pages" client already minted for the signed-in user inside Excel for the Web: on
 first use (and after the token's ~1h expiry) it opens a throwaway
-`excel.cloud.microsoft` recording tab, lifts the `Authorization: Bearer` header
-off the on-load Graph call, caches it to `/tmp/.slicc-excel-token.json`, and
-closes the tab. On SLICC 6 it reads the header from the tab's request list; on
-SLICC 7 (`playwright-cli --version` answers) it holds a
-`har-start --url-filter 'https://graph.microsoft.com/**' --include-credentials`
-recording in session `excel-token`, reads the header from the HAR, and deletes
-the HAR. **You must be signed into Microsoft 365 in the browser.** The
+`excel.cloud.microsoft` tab, records its Graph calls with `playwright-cli
+har-start --include-credentials`, takes the `Authorization: Bearer` header from
+that recording, deletes the recording and closes the tab. The token is cached in
+`$XDG_STATE_HOME/xlsx/excel-token.json` (default `~/.local/state/xlsx/`), readable
+only by you. **You must be signed into Microsoft 365 in the browser.** The
 token carries `Files.ReadWrite.All`, `Sites.*`, `Calendars.Read`, `User.Read.All`
 (enough for all OneDrive file CRUD) — but NO Teams/OnlineMeetings scopes.
 
 Override auto-capture with `--token <jwt>` or the `EXCEL_GRAPH_TOKEN` env var.
+
+No command prints the token, except `excel token --reveal`, which is there for
+another program to read. Don't run it as an agent: the token would land in the
+transcript.
 
 ### Examples
 ```bash
@@ -159,10 +171,6 @@ excel open /Reports/Q3.xlsx                       # edit in Excel for the Web
 ```
 
 ### Notes and gotchas
-- **Uploads go through `curl`.** The jsh proxied `fetch` cannot send a raw binary
-  request body (it stringifies every body type — a `Blob` uploads as the literal
-  13-byte string `[object Blob]`), so `excel upload` PUTs bytes with `curl`, which
-  is byte-faithful. Downloads use `fetch`+`arrayBuffer` (faithful for responses).
 - **Simple PUT to `/content` handles files up to 250 MiB** — no upload-session
   chunking is needed for real spreadsheets.
 - **OneDrive re-processes Office files on ingest** (an uploaded `.xlsx` may come
@@ -172,8 +180,3 @@ excel open /Reports/Q3.xlsx                       # edit in Excel for the Web
   Excel for the Web — close that tab first.
 - **Search is eventually-consistent** — a freshly created/deleted file may lag in
   `excel search` for a minute; `excel ls` / `excel info` are real-time.
-
-## Maintainers
-
-Build/rebuild instructions for the bundled `xlsx.jsh`, and notes on the
-hand-written `excel.jsh`, live in the skill folder's `README.md`.

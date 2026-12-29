@@ -16,7 +16,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 # Collect .jsh/.bsh, skipping files Biome ignores anyway. Biome's default
-# maxSize is 1 MiB; larger files (e.g. generated bundles like xlsx.jsh) are
+# maxSize is 1 MiB; larger files (e.g. generated bundles) are
 # silently skipped by Biome, so exclude them here rather than have the per-file
 # runner report them as unprocessable. The ${#arr[@]} guard keeps an empty
 # array safe under `set -u` (bash < 4.4).

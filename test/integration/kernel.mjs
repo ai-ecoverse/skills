@@ -11,7 +11,7 @@ export const BASE = [
   '@ai-ecoverse/slicc-jsh',
 ];
 export const PNPM = '@ai-ecoverse/wasi-pnpm';
-export const SUITE_MODULES = ['tst', 'minimatch'];
+export const SUITE_MODULES = ['tst', 'minimatch', '@e965/xlsx'];
 
 function lockPackages(repoRoot) {
   return JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8')).packages ?? {};

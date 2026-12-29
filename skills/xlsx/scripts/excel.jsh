@@ -1,55 +1,55 @@
-// excel.jsh — Excel Online / OneDrive CRUD via Microsoft Graph.
-//
-// Sibling of xlsx.jsh in the `xlsx` skill. Where xlsx.jsh works on LOCAL
-// spreadsheet files (SheetJS, offline), excel.jsh works on files stored in the
-// user's OneDrive for Business / Excel for the Web — list, download, upload,
-// delete, search, and open-in-browser.
-//
-// AUTH (no admin approval required)
-// ---------------------------------
-// Graph normally needs an app registration + admin consent. We sidestep that by
-// borrowing a token that Microsoft's own first-party "App Home Pages" client
-// (appid 2821b473-fe24-4c86-ba16-62834d6e80c3) already minted for the signed-in
-// user inside Excel for the Web. On load, excel.cloud.microsoft fires a Graph
-// call (the profile-photo fetch) carrying an `Authorization: Bearer <token>`
-// header. We open a throwaway recording tab, let that call fire, lift the
-// header, cache the token to its ~1h expiry, then close the tab. No consent
-// prompt, no admin approval — it is the same delegated token Excel itself uses.
-//
-// The captured token carries: Files.ReadWrite.All, Sites.FullControl.All,
-// Sites.Read.All, Calendars.Read, User.Read.All, People.Read (enough for all
-// OneDrive file CRUD here). It does NOT include Teams/OnlineMeetings scopes.
-//
-// Requirements: the user must be signed into Microsoft 365 in the browser (any
-// office.com / excel.cloud.microsoft session). Override the auto-capture with
-// `--token <jwt>` or the EXCEL_GRAPH_TOKEN env var.
-//
-// Runtime: standard jsh globals + sliccy: capability bridges. NOT esbuild-
-// bundled (uses sliccy:* modules, which the esbuild CLI cannot mark external).
-
+#!/usr/bin/env jsh
 const cli = require('sliccy:cli');
 const c = require('sliccy:color');
-const { exec } = require('sliccy:exec');
+const exec = require('sliccy:exec');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const childProcess = require('child_process');
+const { randomUUID } = require('crypto');
+const { parseArgs } = require('util');
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const CAPTURE_URL = 'https://excel.cloud.microsoft/';
-const TOKEN_CACHE = '/tmp/.slicc-excel-token.json';
 const GRAPH_ORIGIN = 'https://graph.microsoft.com';
-const HAR_DIR = '/tmp/.slicc-excel-har';
 const PW_SESSION = 'excel-token';
+const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 
 // ---------------------------------------------------------------- arg parse ---
-const { positional, flags } = process.argv.parseFlags();
-const [cmd, ...rest] = positional;
+function readArgs() {
+  try {
+    return parseArgs({
+      args: process.argv.slice(2),
+      allowPositionals: true,
+      options: {
+        id: { type: 'boolean' },
+        out: { type: 'string' },
+        sheet: { type: 'string' },
+        data: { type: 'string' },
+        top: { type: 'string' },
+        token: { type: 'string' },
+        refresh: { type: 'boolean' },
+        reveal: { type: 'boolean' },
+        json: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (err) {
+    cli.die(err.message);
+  }
+}
+const { positionals, values: flags } = readArgs();
+const [cmd, ...rest] = positionals;
 
 // ------------------------------------------------------------------- output ---
 function out(v) {
   if (typeof v === 'string') { process.stdout.write(v.replace(/\n$/, '') + '\n'); return; }
   process.stdout.write(JSON.stringify(v, null, 2) + '\n');
 }
-function ok(msg) { process.stdout.write(c.green('\u2713') + ' ' + msg + '\n'); }
+function done(value, msg) {
+  if (flags.json) out(value);
+  else process.stdout.write(c.green('\u2713') + ' ' + msg + '\n');
+}
 function human(bytes) {
   if (bytes == null) return '';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -67,59 +67,32 @@ function decodeExp(tok) {
   } catch { return { exp: 0, upn: '', scp: '' }; }
 }
 
+function expiry(exp) {
+  return exp ? new Date(exp * 1000).toISOString() : null;
+}
+
+function tokenFile() {
+  const base = process.env.XDG_STATE_HOME || path.join(process.env.HOME || os.homedir(), '.local', 'state');
+  return path.join(base, 'xlsx', 'excel-token.json');
+}
+
 async function readCache() {
   try {
-    if (!(fs.existsSync(TOKEN_CACHE))) return null;
-    return JSON.parse(await fs.promises.readFile(TOKEN_CACHE, 'utf8'));
+    return JSON.parse(await fs.promises.readFile(tokenFile(), 'utf8'));
   } catch { return null; }
 }
 async function writeCache(obj) {
+  const file = tokenFile();
+  const tmp = `${file}.${randomUUID()}.tmp`;
   try {
-    await fs.promises.writeFile(TOKEN_CACHE, JSON.stringify(obj));
-    // The cache holds a live Files.ReadWrite.All bearer token, so restrict it to
-    // owner-only. Under real Node this applies 0600; SLICC's single-tenant VFS
-    // does not expose fs.chmod (and ignores POSIX modes), so the guard no-ops
-    // there — same best-effort pattern as the cloudflare skill's cache.
-    if (fs.promises && typeof fs.promises.chmod === 'function') await fs.promises.chmod(TOKEN_CACHE, 0o600).catch(() => {});
-  } catch { /* best effort */ }
-}
-
-// Capture a fresh Graph bearer token from a throwaway Excel-for-the-Web tab.
-async function captureTokenSix() {
-  const rec = await exec(`playwright-cli record ${CAPTURE_URL}`);
-  const m = (rec.stdout || '').match(/targetId:\s*([A-F0-9]+).*?recordingId:\s*(rec-[\w-]+)/s);
-  if (!m) cli.die(`could not start a recording tab:\n${rec.stdout || rec.stderr}`);
-  const [, targetId, recordingId] = m;
-
-  let token = null;
-  try {
-    // Poll the request buffer until the on-load graph.microsoft.com call lands.
-    // Background tabs load slower, so allow up to ~60s.
-    for (let i = 0; i < 40 && !token; i++) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const reqs = await exec(`playwright-cli requests --filter='graph.microsoft.com' --tab=${targetId}`);
-      // A graph line may be a CORS preflight (OPTIONS, no auth) — scan every
-      // matching request for one that actually carries an Authorization header.
-      const idxs = (reqs.stdout || '').split('\n')
-        .filter((l) => /^\s*\d+\s/.test(l) && !/\bOPTIONS\b/.test(l))
-        .map((l) => l.trim().split(/\s+/)[0]);
-      for (const idx of idxs) {
-        const hdrs = await exec(`playwright-cli request-headers ${idx} --tab=${targetId}`);
-        const auth = (hdrs.stdout || '').split('\n').find((l) => /^authorization:/i.test(l.trim()));
-        const bear = auth && auth.match(/Bearer\s+([A-Za-z0-9._-]+)/);
-        if (bear) { token = bear[1]; break; }
-      }
-    }
-  } finally {
-    await exec(`playwright-cli stop-recording ${recordingId}`).catch(() => {});
-    await exec(`playwright-cli tab-close --tab=${targetId}`).catch(() => {});
+    await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(path.dirname(file), 0o700);
+    await fs.promises.writeFile(tmp, JSON.stringify(obj), { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    cli.warn(`the token is not cached: ${err.message}`);
   }
-  return token;
-}
-
-async function isSeven() {
-  const r = await exec.spawn(['playwright-cli', '--version']).catch(() => null);
-  return !!r && r.exitCode === 0 && /^playwright-cli \d/.test((r.stdout || '').trim());
 }
 
 function sleep(ms) {
@@ -172,17 +145,11 @@ function startHarHolder(tab, file) {
   return { ready, done, child, stderr: () => err };
 }
 
-async function captureTokenSeven() {
-  const opened = await pw('open', 'about:blank');
-  const tab = ((opened.stdout || '').match(/targetId:\s*([A-F0-9]+)/) || [])[1];
-  if (!tab) cli.die(`could not open a capture tab:\n${opened.stderr || opened.stdout}`);
-  await fs.promises.mkdir(HAR_DIR, { recursive: true });
-  const har = `${HAR_DIR}/${tab}.har`;
-  const holder = startHarHolder(tab, har);
+async function recordToken(tab, har, holder) {
   try {
     if (!(await within(holder.ready, 30000, false))) {
       await within(holder.done, 2000);
-      cli.die(`could not start a HAR recording:\n${holder.stderr()}`);
+      return { problem: `could not start a HAR recording:\n${holder.stderr()}` };
     }
     await pw('eval', `location.href = ${JSON.stringify(CAPTURE_URL)}`, '--tab', tab);
     const probe = `performance.getEntriesByType('resource').some((e) => e.name.startsWith(${JSON.stringify(GRAPH_ORIGIN + '/')}))`;
@@ -193,19 +160,32 @@ async function captureTokenSeven() {
     }
     holder.child.stdin.end();
     if ((await within(holder.done, 15000, 'late')) === 'late') {
-      cli.die('the HAR recording did not finish writing within 15s; retry with --refresh, or pass --token <jwt> / EXCEL_GRAPH_TOKEN.');
+      return { problem: 'the HAR recording did not finish writing within 15s; retry with --refresh, or pass --token <jwt> / EXCEL_GRAPH_TOKEN.' };
     }
-    if (!fs.existsSync(har)) return null;
-    return bearerFromHar(JSON.parse(await fs.promises.readFile(har, 'utf8')));
-  } finally {
-    holder.child.kill();
-    await fs.promises.rm(har, { force: true }).catch(() => {});
-    await pw('tab-close', '--tab', tab).catch(() => {});
+    if (!fs.existsSync(har)) return {};
+    return { token: bearerFromHar(JSON.parse(await fs.promises.readFile(har, 'utf8'))) };
+  } catch (err) {
+    return { problem: `the token capture failed: ${err.message}` };
   }
 }
 
 async function captureToken() {
-  const token = (await isSeven()) ? await captureTokenSeven() : await captureTokenSix();
+  const opened = await pw('open', 'about:blank');
+  const tab = ((opened.stdout || '').match(/targetId:\s*([A-F0-9]+)/) || [])[1];
+  if (!tab) cli.die(`could not open a capture tab:\n${opened.stderr || opened.stdout}`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'excel-har-'));
+  const har = path.join(dir, 'capture.har');
+  const holder = startHarHolder(tab, har);
+  const wipe = () => {
+    holder.child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  process.on('exit', wipe);
+  for (const [signal, code] of Object.entries(SIGNALS)) process.once(signal, () => process.exit(code));
+  const { token, problem } = await recordToken(tab, har, holder);
+  wipe();
+  await pw('tab-close', '--tab', tab).catch(() => {});
+  if (problem) cli.die(problem);
   if (!token) {
     cli.die(
       'could not capture a Graph token. Make sure you are signed into Microsoft 365\n' +
@@ -311,10 +291,10 @@ function fmtItem(it) {
 async function cmdWhoami() {
   const me = await graph('/me?$select=displayName,userPrincipalName,mail,jobTitle,id');
   const { exp, scp } = decodeExp(await getToken());
-  if (flags.json) return out({ ...me, tokenExpires: new Date(exp * 1000).toISOString(), scopes: scp.split(' ') });
+  if (flags.json) return out({ ...me, tokenExpires: expiry(exp), scopes: scp.split(' ') });
   out(`${c.bold(me.displayName)}  <${me.mail || me.userPrincipalName}>`);
   out(c.dim(`  ${me.jobTitle || ''}  id ${me.id}`));
-  out(c.dim(`  token valid until ${new Date(exp * 1000).toISOString()}`));
+  out(c.dim(`  token valid until ${expiry(exp) || 'an unknown time'}`));
 }
 
 async function cmdLs(target) {
@@ -356,43 +336,33 @@ async function cmdDownload(target) {
   const it = await graph(`${r.meta}?$select=id,name,size,folder`);
   if (it.folder) cli.die(`${it.name} is a folder, not a file`);
   const outPath = flags.out || it.name;
-  // /content 302-redirects to a pre-signed download URL; fetch follows it and
-  // handles files of any size. The bearer is ignored by the pre-signed host.
   const buf = await graph(r.content, { binary: true });
   await fs.promises.writeFile(outPath, buf);
-  ok(`downloaded ${c.bold(it.name)} \u2192 ${outPath} (${human(it.size)})`);
+  done(
+    { file: path.resolve(outPath), id: it.id, name: it.name, size: buf.length },
+    `downloaded ${c.bold(it.name)} \u2192 ${outPath} (${human(it.size)})`
+  );
+}
+
+async function upload(bytes, remotePath) {
+  const item = await graph(`${ref(remotePath).content}?${SELECT}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: bytes,
+  });
+  done(item, `uploaded ${c.bold(item.name)} (${human(item.size ?? bytes.length)}) \u2192 ${item.webUrl}`);
 }
 
 async function cmdUpload(localFile, remote) {
   if (!localFile) cli.die('a local file is required: excel upload <localfile> [remotepath]');
   if (!(fs.existsSync(localFile))) cli.die(`no such local file: ${localFile}`);
-  const base = String(localFile).split('/').pop();
-  const remotePath = remote || `/${base}`;
-  const size = (await fs.promises.stat(localFile).catch(() => ({}))).size;
-  const token = await getToken();
-  const url = GRAPH + ref(remotePath).content + '?' + SELECT;
-  // The jsh proxied `fetch` cannot send a raw binary request body (every body
-  // type is stringified), so PUT the bytes with curl, which is byte-faithful.
-  // exec.spawn(argv[]) bypasses shell parsing — safe for arbitrary paths/tokens.
-  // Simple PUT to /content accepts files up to 250 MiB, covering all real xlsx.
-  const res = await exec.spawn([
-    'curl', '-s', '-X', 'PUT',
-    '-H', `Authorization: Bearer ${token}`,
-    '-H', 'Content-Type: application/octet-stream',
-    '--data-binary', `@${localFile}`,
-    url,
-  ]);
-  let item;
-  try { item = JSON.parse(res.stdout); } catch { cli.die(`upload failed: ${res.stderr || res.stdout}`); }
-  if (item.error) cli.die(`graph ${item.error.code}: ${item.error.message}`);
-  if (flags.json) return out(item);
-  ok(`uploaded ${c.bold(item.name || base)} (${human(item.size ?? size)}) \u2192 ${item.webUrl}`);
+  await upload(await fs.promises.readFile(localFile), remote || `/${path.basename(localFile)}`);
 }
 
 async function cmdRm(target) {
   if (!target) cli.die('a path or id is required: excel rm <path|id>');
   await graph(ref(target).meta, { method: 'DELETE' });
-  ok(`deleted ${target}`);
+  done({ deleted: target }, `deleted ${target}`);
 }
 
 async function cmdMkdir(target) {
@@ -404,39 +374,49 @@ async function cmdMkdir(target) {
     method: 'POST',
     body: { name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' },
   });
-  if (flags.json) return out(it);
-  ok(`created folder ${c.bold(it.name)}  ${c.dim(it.webUrl)}`);
+  done(it, `created folder ${c.bold(it.name)}  ${c.dim(it.webUrl)}`);
 }
 
 async function cmdOpen(target) {
   if (!target) cli.die('a path or id is required: excel open <path|id>');
   const it = await graph(`${ref(target).meta}?$select=name,webUrl`);
   if (!it.webUrl) cli.die(`${target} has no web URL`);
-  await exec(`playwright-cli open --foreground '${it.webUrl.replace(/'/g, "'\\''")}'`);
-  ok(`opened ${c.bold(it.name)} in the browser`);
+  const opened = await exec.spawn(['playwright-cli', 'open', it.webUrl]);
+  if (opened.exitCode !== 0) cli.die(`could not open ${it.webUrl}:\n${opened.stderr || opened.stdout}`);
+  done({ name: it.name, webUrl: it.webUrl }, `opened ${c.bold(it.name)} in the browser`);
 }
 
-// excel new <remotepath.xlsx> --data <src> : build a workbook locally with the
-// sibling `xlsx` CLI, then upload it. Keeps the xlsx/excel skill boundary clean.
+async function buildWorkbook() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'excel-new-'));
+  try {
+    const file = path.join(dir, 'new.xlsx');
+    const sheet = flags.sheet ? ['--sheet', flags.sheet] : [];
+    const r = await exec.spawn(['xlsx', 'create', file, '--data', flags.data, ...sheet]);
+    return r.exitCode === 0
+      ? { bytes: fs.readFileSync(file) }
+      : { problem: `xlsx create failed:\n${r.stderr || r.stdout}` };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function cmdNew(remote) {
   if (!remote) cli.die('a remote path is required: excel new <remotepath.xlsx> --data <src>');
   if (!flags.data) cli.die('--data is required (same format as `xlsx create`)');
-  const tmp = `/tmp/.excel-new-${Date.now()}.xlsx`;
-  const dataArg = String(flags.data).replace(/'/g, "'\\''");
-  const sheetArg = flags.sheet ? ` --sheet '${String(flags.sheet).replace(/'/g, "'\\''")}'` : '';
-  const r = await exec(`xlsx create ${tmp} --data '${dataArg}'${sheetArg}`);
-  if (r.exitCode !== 0) cli.die(`xlsx create failed:\n${r.stderr || r.stdout}`);
-  await cmdUpload(tmp, remote);
-  await fs.promises.rm(tmp).catch(() => {});
+  const { bytes, problem } = await buildWorkbook();
+  if (problem) cli.die(problem);
+  await upload(bytes, remote);
 }
 
 async function cmdToken() {
+  if (flags.reveal && flags.token) cli.die('--reveal prints the captured token; it never repeats one given with --token');
   const token = await getToken();
   const { exp, upn, scp } = decodeExp(token);
-  if (flags.json) return out({ token, exp, expires: new Date(exp * 1000).toISOString(), upn, scopes: scp.split(' ') });
-  if (flags.quiet) return out(token);
-  out(c.dim(`# account ${upn}, valid until ${new Date(exp * 1000).toISOString()}`));
-  out(token);
+  if (exp && exp * 1000 <= Date.now()) cli.die('the token has expired; run excel token --refresh');
+  if (flags.reveal) return out(flags.json ? { token, expires: expiry(exp) } : token);
+  if (flags.json) return out({ account: upn, expires: expiry(exp), scopes: scp.split(' ') });
+  out(`${c.bold(upn)}  ${c.dim(`token valid until ${expiry(exp) || 'an unknown time'}`)}`);
+  out(c.dim(`  scopes ${scp}`));
 }
 
 // ------------------------------------------------------------------- help ---
@@ -456,7 +436,7 @@ ${c.bold('COMMANDS')}
   rm <path|id>                    Delete a file or folder
   open <path|id>                  Open the item in the browser (Excel for the Web)
   whoami                          Show the signed-in account + token expiry
-  token [--refresh] [--quiet]     Print the Graph access token (--quiet: token only)
+  token [--refresh]               Show the Graph token's account, expiry and scopes
 
 ${c.bold('ADDRESSING')}
   Targets are drive PATHS ("/Reports/Q3.xlsx", "Q3.xlsx") or item IDs.
@@ -470,12 +450,15 @@ ${c.bold('FLAGS')}
   --top <n>           ls/search: max results
   --token <jwt>       Use an explicit Graph token (skips capture + cache)
   --refresh           Force a fresh token capture (ignore the cache)
+  --reveal            token: print the token itself, for another program to read.
+                      Not for agents: what a command prints is in their transcript
   --json              Machine-readable JSON output
 
 ${c.bold('AUTH')}
   On first use (and after ~1h) excel opens a throwaway Excel-for-the-Web tab,
-  borrows the delegated Graph token Excel itself uses, caches it, and closes the
-  tab. You must be signed into Microsoft 365 in the browser. No admin approval.
+  borrows the delegated Graph token Excel itself uses, caches it in
+  $XDG_STATE_HOME/xlsx (default ~/.local/state/xlsx), and closes the tab. You must
+  be signed into Microsoft 365 in the browser. No admin approval.
 
 ${c.bold('EXAMPLES')}
   excel ls
@@ -490,7 +473,7 @@ ${c.bold('EXAMPLES')}
 
 // ------------------------------------------------------------------ router ---
 async function main() {
-  if (!cmd || flags.help || flags.h || cmd === 'help') { process.stdout.write(HELP); return; }
+  if (!cmd || flags.help || cmd === 'help') cli.help(HELP);
   switch (cmd) {
     case 'ls': case 'list': return cmdLs(rest[0]);
     case 'info': case 'stat': return cmdInfo(rest[0]);
@@ -507,4 +490,8 @@ async function main() {
   }
 }
 
-await main();
+try {
+  await main();
+} catch (err) {
+  cli.die(err.message);
+}
