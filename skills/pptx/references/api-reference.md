@@ -1,19 +1,15 @@
 # PPTX API Reference
 
-Complete function reference for `pptx-lib.jsh`. Inline the library first, then call any of
-these functions:
-
-```bash
-node -e "$(cat /workspace/skills/pptx/scripts/pptx-lib.jsh)
-// ...your slide code...
-"
-```
+What is in scope in a deck script that `pptx run <deck.js>` runs. Everything comes
+from `scripts/pptx-lib.js`, plus `fs`, `exec` (from `sliccy:exec`), `require` and
+`console`. `require` finds modules from the deck script's own folder.
 
 All positions and sizes are in **inches**. A standard 16:9 slide is `13.33 x 7.5` inches.
 
 ## Theme colors
 
-Each presentation gets a random color theme, exposed as the global `T`.
+Each run gets a random color theme, exposed as `T`. `pptx run --theme N` picks one of
+the seven themes (0-6) instead.
 
 Dark-slide colors (`T.xxx`):
 
@@ -62,11 +58,12 @@ Light-slide colors (`T.light.xxx`) — remember to use **dark text** on light ba
 - `assemblePptx(slideXmls, meta)` — build a PPTX without images
 - `assemblePptxWithImages(slideXmls, images, meta)` — build a PPTX with embedded images
   - `images`: `[{slideIndex, mediaIndex, bytes, ext}]` (`slideIndex` is 1-based; `ext` is `'png'` or `'jpeg'`)
-- `toB64Safe(bytes)` — convert a `Uint8Array` to a base64 string
+- `meta`: `{title, author}`
 
 ## Utilities
 
-- `writePptx(zipData, path)` — write the assembled PPTX to disk (handles base64 internally)
-- `fetchImageB64(url, outPath)` — download an image and save it as base64 (returns `null` on failure)
+- `await writePptx(bytes, path)` — write the assembled PPTX; `pptx run` reports each file written
+- `await fetchImage(url)` — download a PNG or JPEG: `{bytes, ext}`, or `null` on failure
+- `imageType(bytes)` — `'png'`, `'jpeg'` or `null`, from the first bytes of a file
 - `emu(inches)` — convert inches to EMUs (914400 per inch)
-- `escXml(str)` — escape XML special characters
+- `escXml(str)` — escape XML special characters (`textRun` already does)

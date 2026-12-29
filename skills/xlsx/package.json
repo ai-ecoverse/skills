@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/xlsx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The xlsx and excel CLIs for jsh: read, edit and create local .xlsx, .xls, .csv and .tsv files with SheetJS, and list, download, upload and open spreadsheets in Excel Online / OneDrive through the signed-in browser. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `xlsx` and `excel` on PATH.",
+  "bin": {
+    "xlsx": "scripts/xlsx.jsh",
+    "excel": "scripts/excel.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@e965/xlsx": "0.20.3"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@ai-ecoverse/pptx2pdf",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The pptx2pdf CLI for jsh: converts PowerPoint decks to PDF with pdf-lib, keeping slide backgrounds, text styles and PNG/JPEG images. Brings open with it in SLICC. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `pptx2pdf` on PATH.",
+  "bin": {
+    "pptx2pdf": "scripts/pptx2pdf.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/slicc-open": "1.2.5",
+    "@pdf-lib/fontkit": "1.1.1",
+    "jszip": "3.10.1",
+    "pdf-lib": "1.17.1"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

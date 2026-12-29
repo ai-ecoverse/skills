@@ -18,122 +18,100 @@ trigger-phrases:
 
 > **Note**: This skill generates `.pptx` files. For content strategy and presentation structure guidance, see the `presentations` skill.
 
-Four operations: **Create**, **Images**, **Read**, **Edit**. No dependencies on other skills.
+The `pptx` command creates, reads and edits decks. It needs no Python and no other
+library.
 
-All generation is driven by `pptx-lib.jsh`, inlined via shell expansion:
-`node -e "$(cat /workspace/skills/pptx/scripts/pptx-lib.jsh) ...your code..."`. Positions and
-sizes are in **inches** (a 16:9 slide is `13.33 x 7.5`). See
-[`references/api-reference.md`](references/api-reference.md) for the full function and theme-color
-reference.
+## Install (SLICC 7)
 
----
+This skill is an npm package: `package.json` `bin` maps `pptx` to the
+`#!/usr/bin/env jsh` script `scripts/pptx.jsh`, which loads `scripts/pptx-lib.js`
+next to it. Its dependency brings the `open` command.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which pptx
+```
 
 ## Create a presentation
 
-Core functions (full signatures in [`references/api-reference.md`](references/api-reference.md)):
+Write a **deck script** and run it with `pptx run <deck.js>` (or `pptx run -` to
+read it from stdin). It is JavaScript with top-level `await`, and these are in scope:
 
 - `slideXml(bgColor, shapes)` — a slide with a background color and shape content
 - `textBox(x, y, w, h, paragraphs, opts)` — text box at a position
 - `rectShape(x, y, w, h, fill, opts)` — rectangle
 - `para(runs, opts)` / `multiPara(texts, opts)` — paragraph(s)
 - `textRun(text, opts)` — styled text segment
+- `assemblePptx(slides, meta)` and `await writePptx(bytes, path)` — build and write the file
 
-Colors come from the random per-deck theme `T` (e.g. `T.dark`, `T.accentBar`, `T.textMutedDark`)
-with a light palette under `T.light.*`. Use **dark text on light backgrounds**. Full palette in
-[`references/api-reference.md`](references/api-reference.md#theme-colors).
-
-### Basic example (text only)
+Positions and sizes are in **inches** (a 16:9 slide is `13.33 x 7.5`). Colors come
+from the theme `T` (e.g. `T.dark`, `T.accentBar`, `T.textMutedDark`), which is random
+per deck unless you pass `--theme 0` to `--theme 6`, with a light palette under
+`T.light.*`. Use **dark text on light backgrounds**. All functions, options and
+colors are in [`references/api-reference.md`](references/api-reference.md).
 
 ```bash
-node -e "$(cat /workspace/skills/pptx/scripts/pptx-lib.jsh)
-var slides = [];
+pptx run - <<'EOF'
+const slides = [];
 
-// Dark title slide
 slides.push(slideXml(T.dark, [
   rectShape(0, 0, 13.33, 0.06, T.accentBar),
-  textBox(1, 2.2, 11, 1.0, para(textRun('My Title', {size:4000, color:'FFFFFF', bold:true}), {align:'center'})),
-  textBox(1, 3.5, 11, 0.5, para(textRun('Subtitle', {size:1600, color:T.textMutedDark}), {align:'center'})),
+  textBox(1, 2.2, 11, 1.0, para(textRun('My Title', {size: 4000, color: 'FFFFFF', bold: true}), {align: 'center'})),
+  textBox(1, 3.5, 11, 0.5, para(textRun('Subtitle', {size: 1600, color: T.textMutedDark}), {align: 'center'})),
 ].join('')));
 
-// Light content slide (note: dark text on light background)
 slides.push(slideXml(T.light.bg, [
   rectShape(0, 0, 13.33, 0.06, T.accentBar),
-  textBox(0.8, 0.7, 11, 0.6, para(textRun('Slide Title', {size:2200, color:T.light.text, bold:true}))),
-  textBox(0.8, 1.6, 11, 4.5, multiPara(['Point one', 'Point two'], {size:1200, color:T.light.textMuted, lnSpc:150000})),
+  textBox(0.8, 0.7, 11, 0.6, para(textRun('Slide Title', {size: 2200, color: T.light.text, bold: true}))),
+  textBox(0.8, 1.6, 11, 4.5, multiPara(['Point one', 'Point two'], {size: 1200, color: T.light.textMuted, lnSpc: 150000})),
 ].join('')));
 
-var zipData = assemblePptx(slides, {title: 'My Presentation'});
-await writePptx(zipData, '/mnt/my-presentation.pptx');
-await exec('open --download /mnt/my-presentation.pptx');
-"
+await writePptx(assemblePptx(slides, {title: 'My Presentation'}), 'my-presentation.pptx');
+EOF
 ```
 
 ### Verify the output
 
-Creation writes a ZIP/XML file directly, so confirm it is a valid PPTX before delivering it. Read
-it back with the read script (see [`references/reading-pptx.md`](references/reading-pptx.md)) and
-check that the reported slide count equals the number of slides you pushed and that the expected
-titles appear:
+Read the deck back before you deliver it. The slide count must equal the number of
+slides you pushed, and every title must appear:
 
 ```bash
-python3 /tmp/read_pptx.py /mnt/my-presentation.pptx   # expect "Total: N slides"
+pptx read my-presentation.pptx   # expect "Total: 2 slides"
 ```
 
-If the count is wrong, a slide is empty, or the read raises `BadZipFile`, regenerate before
-handing the file to the user.
-
----
+If the count is wrong or a slide is empty, fix the deck script and run it again.
 
 ## Add images to slides
 
-Two approaches — `imageSlideXml()` for dramatic full-slide visuals, `picShape()` (with
-`slideWithImagesXml`) for positioned images. Download images with `fetchImageB64()` (avoids VFS
-binary corruption); it validates magic bytes and returns `null` on failure, so check the result and
-fall back to a placeholder `rectShape`. Only PNG and JPEG are supported.
-
-Full workflows — fetching/decoding, positioned images, and full-bleed backgrounds, each with a
-complete runnable example — are in [`references/images.md`](references/images.md). Verify
-image decks the same way as created decks (read back, check slide count).
-
----
+Use `picShape()` in a `slideWithImagesXml()` slide for a positioned image, and
+`imageSlideXml()` for one that fills the slide. `await fetchImage(url)` downloads a
+PNG or JPEG and returns `null` for anything else, so check the result and draw a
+placeholder `rectShape` instead. Complete examples, also for local files, are in
+[`references/images.md`](references/images.md).
 
 ## Read an existing .pptx
 
-Extract all slide text with the read script in
-[`references/reading-pptx.md`](references/reading-pptx.md):
-
 ```bash
-python3 /tmp/read_pptx.py /mnt/file.pptx
+pptx read file.pptx          # one line of text per slide, then "Total: N slides"
+pptx read file.pptx --json   # {file, total, slides: [{slide, text: [...]}]}
 ```
-
-It prints one line of text per slide plus a `Total: N slides` line — the same script used to
-validate created and edited decks.
-
----
 
 ## Edit an existing .pptx
 
-> **Important**: edit operations manipulate ZIP/XML internals directly. Always verify the output by
-> reading it back (slide count, key text) before delivering it.
-
-Two operations, with full scripts and per-operation verify steps in
-[`references/editing-pptx.md`](references/editing-pptx.md):
-
-- **Replace text** — `edit_pptx.py <in> <out> "Old" "New"`, then read back to confirm the change.
-- **Add a text slide** — `add_slide.py <in> <out> "Title" "Body"`, then confirm the slide count
-  increased by one and the new title appears.
-
----
-
-## Downloading the result
-
-Use `writePptx()` to write the file, then `open --download` to deliver it. Write to `/mnt/` paths —
-binary output to `/tmp/` is not reliable.
-
-```javascript
-await writePptx(zipData, '/mnt/my-deck.pptx');
-await exec('open --download /mnt/my-deck.pptx');
+```bash
+pptx replace in.pptx out.pptx "Old Title" "New Title"
+pptx add-slide in.pptx out.pptx "Slide Title" "Body text"
+pptx read out.pptx           # verify every edit
 ```
 
-`writePptx` handles the base64 encode/decode internally — no manual `toB64Safe` or shell piping
-needed.
+`replace` exits 1 and writes nothing when no slide has the text. Details and limits:
+[`references/editing-pptx.md`](references/editing-pptx.md).
+
+## Deliver the result
+
+```bash
+open -d my-presentation.pptx   # downloads it to the user's computer
+```
+
+Every command takes `--json`. Exit codes: **0** done, **1** a file or script
+problem, or nothing to replace, **2** a usage error.

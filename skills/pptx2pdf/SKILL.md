@@ -2,61 +2,72 @@
 name: pptx2pdf
 description: |
   Convert PPTX files to PDF, preserving slide backgrounds, text styles, colors,
-  alignment, word-wrap, and embedded PNG/JPEG images. No external tools required —
-  uses pdf-lib via esm.sh and the pre-loaded JSZip.
+  alignment, word-wrap, and embedded PNG/JPEG images, with the `pptx2pdf`
+  command. No LibreOffice or other external tools required.
   Use when the user asks to convert a presentation to PDF, export slides as PDF,
   or download a PPTX as PDF. Triggers on phrases like "convert ppt to pdf",
   "export presentation as pdf", "turn this pptx into a pdf", "save slides as pdf".
+allowed-tools: bash
 ---
 
 # pptx2pdf
 
-Convert a PPTX file to a PDF using `pdf-lib` (via esm.sh) and the pre-loaded `JSZip` — no external tools or packages required. Preserves slide backgrounds, text styling (bold, italic, color, alignment, word-wrap), and embedded PNG/JPEG images. Slide order and dimensions (960×540pt widescreen) are maintained. Unsupported: charts, SmartArt, grouped shapes, gradients, custom fonts (mapped to Helvetica).
+Converts a PPTX file to a PDF with one 960×540 pt page per slide. It keeps slide
+backgrounds, text styling (bold, italic, color, alignment, word-wrap) and embedded
+PNG/JPEG images. Not supported: charts, SmartArt, grouped shapes and gradients.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `pptx2pdf` to the
+`#!/usr/bin/env jsh` script `scripts/pptx2pdf.jsh`, which loads
+`scripts/pptx2pdf-lib.js` next to it. Its dependencies are `pdf-lib`,
+`@pdf-lib/fontkit`, `jszip`, and the `open` command.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which pptx2pdf
+```
 
 ## Usage
 
-Load the library via `new Function` — required to correctly scope the loaded code:
-
-```js
-var fs = require('fs');
-var exec = require('sliccy:exec');
-var libCode = await fs.promises.readFile('/workspace/skills/pptx2pdf/scripts/pptx2pdf-lib.jsh', 'utf8');
-var pptx2pdf = await (new Function(
-  'fs','exec','require','btoa','atob','console',
-  'Uint8Array','Array','Object','String','parseInt','Math','Promise','fetch',
-  libCode + '\nreturn { convertPptxToPdf };'
-))(fs, exec, require, btoa, atob, console, Uint8Array, Array, Object, String, parseInt, Math, Promise, fetch);
-
-await pptx2pdf.convertPptxToPdf('/mnt/deck.pptx', '/shared/deck.pdf');
-await exec('open /shared/deck.pdf --download');
+```bash
+pptx2pdf deck.pptx               # writes deck.pdf next to it
+pptx2pdf deck.pptx out.pdf       # or where you say
+pptx2pdf deck.pptx --json        # {file, pages, bytes}
 ```
 
-### Verifying output
+Exit codes: **0** written, **1** the deck can't be read, has no slides, or the PDF
+can't be written, **2** a usage error.
 
-After conversion, confirm the output file exists and is non-trivially sized:
+### Verify the output
 
-```js
-var check = await exec('wc -c "/shared/deck.pdf"');
-var bytes = parseInt((check.stdout || '0').trim().split(/\s+/)[0], 10);
-if (!bytes || bytes < 1024) {
-  console.error('PDF may be empty or conversion failed — check that the input path is correct and the file is a valid PPTX.');
-}
-```
+1. The page count it reports must equal the deck's slide count (`pptx read deck.pptx`
+   from the pptx skill prints it).
+2. Look at a page before you deliver the PDF. With the pdf skill installed:
 
-Common failure modes: invalid or password-protected PPTX, unreadable input path, or write permission issues on the output path.
+   ```bash
+   pdftoppm -r 60 -png deck.pdf page
+   echo "<img:$PWD/page-1.png>"    # attaches the image to the command's result
+   ```
 
-## Notes
+3. If a page is missing text or an image, check the messages: they name the font that
+   was used and every image that was skipped.
+4. Deliver it: `open -d deck.pdf` downloads it to the user's computer.
 
-### Paths
+## Fonts
 
-- Input path: any readable path (`/mnt/`, `/shared/`, `/workspace/`)
-- Output path: use `/shared/` — reliable for binary writes from scoops
+The deck's heading font is used for all text. It comes from the first of these that
+works, and the command says which:
 
-### Text encoding
+1. font files embedded in the deck
+2. cdn.jsdelivr.net, for Source Sans Pro, Open Sans, Roboto, Lato, Montserrat, Poppins
+   and Inter
+3. Helvetica. Symbols it doesn't have (▶ ● ✓) become ASCII (`>` `-` `+`), and other
+   characters outside Western European text are left out.
 
-- Unicode symbols outside WinAnsi (e.g. ▶ ● ✓) are substituted with ASCII equivalents
-- HTML entities in text (`&amp;`, `&quot;`, `&#x2026;`) are decoded automatically
+## When it fails
 
-### Debugging edge cases
-
-For unexpected rendering, missing images, or unsupported shape types, inspect `/workspace/skills/pptx2pdf/scripts/pptx2pdf-lib.jsh` directly to understand how individual slide elements are parsed and rendered. This file is the single source of truth for all conversion logic.
+- `Can't find end of central directory`: the input is not a PPTX, or it is
+  password-protected. Ask for an unprotected copy. Old `.ppt` files aren't supported.
+- Unexpected rendering or a missing shape: read `scripts/pptx2pdf-lib.js`.
+  `parseSlide` picks the elements and `renderSlide` draws them.

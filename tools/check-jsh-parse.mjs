@@ -1,12 +1,13 @@
 #!/usr/bin/env node
+
 //
 // Parse-check every .jsh / .bsh script in the repo.
 //
 // WHY THIS EXISTS, separately from `lint:jsh`:
 //
-//   1. Biome silently SKIPS files over its 1 MiB maxSize, so the largest
-//      generated bundles (skills/xlsx/scripts/xlsx.jsh at ~1.2 MB) are not
-//      parse-checked by anything today. This checker has no size limit.
+//   1. Biome silently SKIPS files over its 1 MiB maxSize, so a larger
+//      generated bundle is not parse-checked by anything else. This checker
+//      has no size limit.
 //   2. A syntax error is a different class of defect from a lint finding, and
 //      deserves its own fast, dependency-free signal. `lint:jsh` shells out to
 //      `npx @ai-ecoverse/biome-jsh`, so it needs an install; this runs on node
@@ -30,8 +31,8 @@
 //
 // Exit 0 when every file parses, 1 when any file does not (or cannot be read).
 
-import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 

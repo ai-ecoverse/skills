@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/pptx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The pptx CLI for jsh: builds PowerPoint decks from a deck script with slide, text, shape and image helpers, reads slide text, replaces text and appends slides, with no other library. Brings open with it in SLICC. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `pptx` on PATH.",
+  "bin": {
+    "pptx": "scripts/pptx.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/slicc-open": "1.2.5"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
