@@ -63,6 +63,20 @@ Use `--dry-run` to inspect the resolved request without submitting it. `--confir
 `--dry-run`, `--no-wait` and `--json` take no value and can stand anywhere, before the
 inputs too. `--confirm=<anything but true or false>` exits 1 and submits nothing.
 
+Inputs are `key=value`, without dashes. `replicate run <model> --prompt x --confirm`, or any
+other flag `run` doesn't know, exits 1 and submits nothing.
+
+`run --confirm` submits once and never retries. After a 5xx or a dropped connection the
+prediction may still exist and be billed, so look for it before you submit again:
+
+```bash
+replicate prediction list         # newest first: id, status, model, created_at
+replicate prediction get <id>     # the output of the one you find
+```
+
+Submit again only if it isn't there. If `run` fails while it waits, the error names the
+prediction it already created: follow that id, don't run again.
+
 ```bash
 # Preview what would be submitted (no prediction created; with --json: {"preview": true, "submitted": false, …})
 replicate run black-forest-labs/flux-schnell prompt="a photo of a cat astronaut"
@@ -190,6 +204,7 @@ replicate api /search --query query=flux --query limit=5
 ```
 
 `replicate api POST` has no `--confirm` gate: a `POST /predictions` bills at once.
+After a 5xx or a dropped connection, check `replicate prediction list` before you send it again.
 
 Absolute URLs passed to `replicate api` must target `https://api.replicate.com`.
 Any other host is rejected to prevent the bearer token being sent elsewhere.
@@ -216,7 +231,7 @@ Any other host is rejected to prevent the bearer token being sent elsewhere.
 | 404  | Model / version / prediction not found | Check the identifier |
 | 422  | Invalid inputs | Run `replicate model schema <owner/name>` to see valid params |
 | 429  | Rate limited | Wait a few seconds and retry |
-| 500  | Server error | Retry once; check replicate.com/status |
+| 5xx or dropped connection | Server or network error | After `run` or a `POST`: check `replicate prediction list` first, and submit again only if the prediction isn't there. A read is safe to repeat. See replicatestatus.com |
 
 ## References
 

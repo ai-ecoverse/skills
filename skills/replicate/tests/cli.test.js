@@ -36,6 +36,7 @@ async function replicate(
     const { origin, pathname, searchParams } = new URL(url);
     const key = `${init.method || 'GET'} ${pathname.replace('/v1', '')}`;
     calls.push({ key, origin, query: [...searchParams], headers: init.headers, body: init.body });
+    if (routes[key] instanceof Error) throw routes[key];
     const [status, body] = routes[key] || [404, { detail: `no route ${key}` }];
     return new Response(JSON.stringify(body), { status });
   };
@@ -203,6 +204,88 @@ test('a switch with any other value stops before anything is sent', async () => 
     is(r.calls, [], flag);
     is(r.stdout, '');
     ok(r.stderr.includes(`${flag.split('=')[0]} takes no value`), r.stderr);
+  }
+});
+
+test('an input written as a flag stops the run before anything is sent', async () => {
+  for (const [stray, named] of [
+    [['--prompt', 'a cat'], '--prompt'],
+    [['--prompt=a cat'], '--prompt'],
+    [['--prompt'], '--prompt'],
+    [['-p', 'prompt=a cat'], '-p'],
+    [['n=2', '--num_outputs', '2'], '--num_outputs'],
+  ]) {
+    for (const words of [
+      ['acme/cat', ...stray, '--confirm'],
+      ['acme/cat', '--confirm', '--json', ...stray],
+      ['acme/cat', ...stray],
+    ]) {
+      const r = await replicate(['run', ...words], { routes: RUNS });
+      is(r.exitCode, 1, words.join(' '));
+      is(r.calls, [], words.join(' '));
+      is(r.stdout, '');
+      ok(r.stderr.includes(`does not know ${named}. Nothing was sent`), r.stderr);
+    }
+  }
+});
+
+test('run still takes --version and --token', async () => {
+  const words = ['acme/cat', 'n=2', '--version', 'v9', '--token', TOKEN, '--confirm'];
+  const r = await replicate(['run', ...words], { routes: RUNS });
+  is(r.exitCode, 0, r.stderr);
+  is(JSON.parse(posts(r)[0].body), { version: 'v9', input: { n: 2 } });
+});
+
+test('an unclear submit is sent once and points to the prediction list', async () => {
+  for (const [answer, said] of [
+    [[500, { detail: 'upstream' }], 'upstream (HTTP 500)'],
+    [[502, {}], '(HTTP 502)'],
+    [[503, { detail: 'busy' }], 'busy (HTTP 503)'],
+    [new TypeError('fetch failed'), 'fetch failed'],
+    [[201, {}], 'without a prediction id'],
+  ]) {
+    for (const extra of [[], ['--json'], ['--no-wait']]) {
+      const r = await replicate(['run', 'acme/cat', 'n=2', '--confirm', ...extra], {
+        routes: { ...RUNS, 'POST /predictions': answer },
+      });
+      is(r.exitCode, 1, said);
+      is(posts(r).length, 1, said);
+      is(r.stdout, '');
+      ok(r.stderr.includes(said), r.stderr);
+      ok(r.stderr.includes('may still have been created and billed'), r.stderr);
+      ok(r.stderr.includes('`replicate prediction list`'), r.stderr);
+    }
+  }
+});
+
+test('a refused submit does not claim that a prediction may exist', async () => {
+  for (const status of [401, 402, 422, 429]) {
+    const r = await replicate(['run', 'acme/cat', 'n=2', '--confirm'], {
+      routes: { ...RUNS, 'POST /predictions': [status, { detail: 'refused' }] },
+    });
+    is(r.exitCode, 1);
+    is(posts(r).length, 1);
+    ok(r.stderr.includes(`refused (HTTP ${status})`), r.stderr);
+    ok(!r.stderr.includes('may still have been created'), r.stderr);
+  }
+});
+
+test('a failure while waiting names the prediction that was already created', async () => {
+  for (const [answer, said] of [
+    [[503, { detail: 'busy' }], 'busy (HTTP 503)'],
+    [new TypeError('fetch failed'), 'fetch failed'],
+  ]) {
+    const r = await replicate(['run', 'acme/cat', 'n=2', '--confirm'], {
+      routes: {
+        ...RUNS,
+        'POST /predictions': [201, { id: 'p1', status: 'starting' }],
+        'GET /predictions/p1': answer,
+      },
+    });
+    is(r.exitCode, 1);
+    is(posts(r).length, 1);
+    ok(r.stderr.includes(said), r.stderr);
+    ok(r.stderr.includes('`replicate prediction get p1`'), r.stderr);
   }
 });
 

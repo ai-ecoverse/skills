@@ -141,6 +141,10 @@ Files: pass as HTTPS URLs (or data URLs ≤256 KB). The Replicate file upload AP
 ```
 HTTP 422 for validation errors. HTTP 401 for auth. HTTP 404 for not found.
 
+A 5xx or a dropped connection on a prediction `POST` doesn't say whether the prediction was
+created and billed. Check `replicate prediction list` (`GET /predictions`, newest first) before
+sending it again.
+
 ## Verified live (with a read-only token)
 
 All GET endpoints below were verified to return expected data:
