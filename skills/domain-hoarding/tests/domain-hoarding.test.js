@@ -102,6 +102,18 @@ test('splitDomain flags unknown TLDs and refuses bare labels', () => {
 test('parseTldList ignores comments/blank lines and dedupes', () => {
   is(parseTldList('# hi\ncom\n\n.net # trailing\ncom\n'), ['com', 'net']);
 });
+test('parseTldList skips numeric labels, which the URL parser reads as IPv4 addresses', () => {
+  is(parseTldList('com\n1\n.247\n35.\n666888\n99999999999\n0x1f\nco.1\n3dom\n0z\nco.uk\n'), [
+    'com',
+    '3dom',
+    '0z',
+    'co.uk',
+  ]);
+});
+test('normalizeTld refuses a numeric TLD', () => {
+  for (const bad of ['1', '.247', '0x1f', 'co.1'])
+    throws(() => normalizeTld(bad), /is not a valid TLD/);
+});
 test('parseDomainFile reads plain lists and CSVs with a domain column', () => {
   is(parseDomainFile('live.zip\n# c\npage.dad\n'), ['live.zip', 'page.dad']);
   is(parseDomainFile('domain,prefix,tld\nlive.ac,live,ac\npage.zip,page,zip\n'), [
