@@ -12,20 +12,23 @@ function fillValue(plan, decision) {
   return entity.value;
 }
 
-function planToPlaywrightLines(plan, tab) {
-  const lines = [];
-  for (const action of plan.actions) {
-    const tabFlag = `--tab=${shQuote(tab)}`;
-    const ref = shQuote(action.token);
-    if (action.action === 'fill') {
-      lines.push(`playwright-cli fill ${tabFlag} ${ref} ${shQuote(fillValue(plan, action))}`);
-    } else if (action.action === 'check') {
-      lines.push(`playwright-cli check ${tabFlag} ${ref}`);
-    } else if (action.action === 'click') {
-      lines.push(`playwright-cli click ${tabFlag} ${ref}`);
-    }
-  }
-  return lines;
+function refCommand(plan, action, tab) {
+  const alike = plan.decisions.filter((d) => d.role === action.role && d.label === action.label);
+  const nth = alike.findIndex((d) => d.token === action.token) + 1;
+  const which = alike.length > 1 ? ` --nth ${nth}/${alike.length}` : '';
+  const field = `${shQuote(action.role)} ${shQuote(action.label)}`;
+  return `playwright-cli snapshot --tab=${tab} | cua-s1 ref${which} -- ${field}`;
+}
+
+function planToPlaywrightLines(plan, tabId) {
+  const tab = shQuote(tabId);
+  return plan.actions
+    .filter((action) => ['fill', 'check', 'click'].includes(action.action))
+    .map((action) => {
+      const value = action.action === 'fill' ? ` ${shQuote(fillValue(plan, action))}` : '';
+      const run = `playwright-cli ${action.action} --tab=${tab} -- "$ref"${value}`;
+      return `ref=$(${refCommand(plan, action, tab)}) && ${run}`;
+    });
 }
 
 function formatPlan(plan) {
@@ -56,8 +59,8 @@ function parsePrintedPlan(text) {
     throw new Error(`plan is not JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (!parsed || typeof parsed !== 'object') throw new Error('plan JSON must be an object');
-  if (!Array.isArray(parsed.actions) || !Array.isArray(parsed.entities)) {
-    throw new Error('plan JSON needs actions and entities arrays');
+  if (!['actions', 'decisions', 'entities'].every((name) => Array.isArray(parsed[name]))) {
+    throw new Error('plan JSON needs actions, decisions and entities arrays');
   }
   return parsed;
 }

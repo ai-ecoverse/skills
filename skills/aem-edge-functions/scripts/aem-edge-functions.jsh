@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // aem-edge-functions - list / inspect / purge AEM Edge Functions on the Managed CDN.
 //
 // Replicates @adobe/aio-cli-plugin-aem-edge-functions without the CLI: mints an
@@ -7,7 +8,7 @@
 // Usage:
 //   aem-edge-functions list   --site <domain> [creds...]
 //   aem-edge-functions purge  --site <domain> --service <name> [creds...]
-//   aem-edge-functions token  [creds...]
+//   aem-edge-functions token  [ADC creds...]
 //
 // Target (one required):
 //   --site <domain>            Edge Delivery site
@@ -22,14 +23,25 @@
 //
 // Options: --stage (cloudmanager stage domain), --json (raw JSON output)
 
-// Runtime bridges: former bare globals are now require('sliccy:<name>') (issue #168).
 const cli = require('sliccy:cli');
 const browser = require('sliccy:browser');
 const fmt = require('sliccy:fmt');
-const c = require('sliccy:color'); // former bare `c` color global
-const fs = require('fs'); // plain node-ish builtin, not a sliccy: module
+const c = require('sliccy:color');
+const fs = require('fs');
 
-const { positional, flags } = process.argv.parseFlags();
+const SWITCHES = ['all', 'soft', 'stage', 'tab', 'json', 'help'];
+
+function parseArgs() {
+  const { positional, flags } = process.argv.parseFlags();
+  for (const name of SWITCHES) {
+    if (typeof flags[name] !== 'string') continue;
+    positional.push(flags[name]);
+    flags[name] = true;
+  }
+  return { positional, flags };
+}
+
+const { positional, flags } = parseArgs();
 const cmd = positional[0];
 
 const DEFAULT_SCOPES = 'openid,AdobeID,aem.cdn,additional_info.projectedProductContext';
@@ -42,21 +54,22 @@ const HELP = [
   'Commands:',
   '  list    List edge functions deployed for a site/environment',
   '  purge   Purge cache for one function (--all OR --surrogate-key <k>; --soft optional)',
-  '  token   Mint and print a scoped CDN access token',
+  '  token   Mint a scoped CDN access token from an ADC credential and print it',
+  '          (a secret: pipe it into another tool, never into a transcript)',
   '',
   'Target (one of):',
   '  --site <domain>              Edge Delivery site, e.g. phornig-wknd.testaemcloud.com',
   '  --program <id> --env <id>    Classic AEMaaCS environment',
   '',
   'Credentials (first match wins):',
-  '  --token <jwt>                existing access token',
+  '  --token <jwt>                existing access token (list and purge)',
   '  --client-id / --client-secret / --scopes <csv>   ADC OAuth S2S credential',
   '  --adc-config <file.json>     ADC project/credentials JSON',
   '  --tab                        read S2S credential from an open developer.adobe.com tab',
   '',
   'Options:',
   '  --stage   target the Cloud Manager stage domain (-cmstg)',
-  '  --json    emit raw JSON instead of a table',
+  '  --json    emit JSON only',
   '',
   'Examples:',
   '  aem-edge-functions list --site phornig-wknd.testaemcloud.com --tab',
@@ -72,11 +85,17 @@ if (!cmd || flags.help || flags.h) {
 function resolveBaseUrl() {
   const stageSuffix = flags.stage ? '-cmstg' : '';
   if (flags.site) {
+    if (typeof flags.site !== 'string' || !/^[A-Za-z0-9.-]+$/.test(flags.site)) {
+      cli.die('--site takes a bare domain such as my.site.com, got ' + flags.site, { prefix: 'aem-ef' });
+    }
     return 'https://' + flags.site + CDN_PATH;
   }
   const program = flags.program || process.env.AEM_EDGE_FUNCTIONS_PROGRAM_ID;
   const env = flags.env || flags.environment || process.env.AEM_EDGE_FUNCTIONS_ENVIRONMENT_ID;
   if (program && env) {
+    if (!/^\d+$/.test(program) || !/^\d+$/.test(env)) {
+      cli.die('--program and --env take numeric ids', { prefix: 'aem-ef' });
+    }
     return 'https://author-p' + program + '-e' + env + stageSuffix + '.adobeaemcloud.com' + CDN_PATH;
   }
   cli.die('specify a target: --site <domain>  OR  --program <id> --env <id>', { prefix: 'aem-ef' });
@@ -117,11 +136,11 @@ async function readCredentialFromFile(path) {
 }
 
 async function readCredentialFromTab() {
-  const tab = await browser.findTab({ domain: 'developer.adobe.com' });
+  const tab = await browser.findTab({ urlMatch: /^https:\/\/developer\.adobe\.com\// });
   if (!tab) {
     cli.die('no developer.adobe.com tab open - open your ADC credential page first', { prefix: 'aem-ef' });
   }
-  const raw = await browser.evalAsync(tab, async () => {
+  const parsed = await browser.evalAsync(tab, async () => {
     const text = document.body.innerText || '';
     const out = {};
     const idMatch = text.match(/\b[0-9a-f]{32}\b/);
@@ -140,9 +159,8 @@ async function readCredentialFromTab() {
         out.clientSecret = v;
       }
     }
-    return JSON.stringify(out);
+    return out;
   });
-  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
   if (!parsed.clientId) {
     cli.die('could not read client ID from the ADC tab - open the OAuth Server-to-Server credential page', { prefix: 'aem-ef' });
   }
@@ -165,7 +183,7 @@ async function mintToken(clientId, clientSecret, scopes) {
     }).toString(),
   });
   let data = {};
-  try { data = await resp.json(); } catch (e) { data = {}; }
+  try { data = await resp.json(); } catch { data = {}; }
   if (!resp.ok || !data.access_token) {
     const msg = data.error_description || data.error || 'unknown';
     cli.die('IMS token exchange failed (' + resp.status + '): ' + msg, { prefix: 'aem-ef' });
@@ -174,9 +192,10 @@ async function mintToken(clientId, clientSecret, scopes) {
 }
 
 async function resolveToken() {
-  const verbatim = flags.token || process.env.AEM_EDGE_FUNCTIONS_TOKEN;
-  if (verbatim) return verbatim;
+  return flags.token || process.env.AEM_EDGE_FUNCTIONS_TOKEN || mintFromCredentials();
+}
 
+async function mintFromCredentials() {
   let clientId = flags['client-id'] || process.env.AEM_EDGE_FUNCTIONS_ADC_CLIENT_ID;
   let clientSecret = flags['client-secret'] || process.env.AEM_EDGE_FUNCTIONS_ADC_CLIENT_SECRET;
   let scopes = flags.scopes || process.env.AEM_EDGE_FUNCTIONS_ADC_SCOPES || DEFAULT_SCOPES;
@@ -201,8 +220,7 @@ async function resolveToken() {
   return mintToken(clientId, clientSecret, scopes);
 }
 
-function makeClient(token) {
-  const baseUrl = resolveBaseUrl();
+function makeClient(baseUrl, token) {
   return {
     baseUrl: baseUrl,
     get: async function (path) {
@@ -234,21 +252,21 @@ function fmtDate(iso) {
 }
 
 async function doList() {
-  const token = await resolveToken();
-  const client = makeClient(token);
+  const baseUrl = resolveBaseUrl();
+  const client = makeClient(baseUrl, await resolveToken());
   const res = await client.get('/edgeFunctions');
   if (!res.ok) {
     let detail = res.body;
     try {
       const j = JSON.parse(res.body);
       detail = j.error || j.detail || res.body;
-    } catch (e) { detail = res.body; }
+    } catch { detail = res.body; }
     cli.die('list failed (HTTP ' + res.status + '): ' + detail, { prefix: 'aem-ef' });
   }
   let parsed;
   try {
     parsed = JSON.parse(res.body);
-  } catch (e) {
+  } catch {
     cli.die('non-JSON response from CDN API', { prefix: 'aem-ef' });
   }
   if (flags.json) return cli.out(parsed);
@@ -304,28 +322,38 @@ async function doPurge() {
   else if (keys.length === 1) description = 'surrogate key ' + keys[0];
   else description = 'surrogate keys ' + keys.join(', ');
 
-  const token = await resolveToken();
-  const client = makeClient(token);
+  const baseUrl = resolveBaseUrl();
+  const client = makeClient(baseUrl, await resolveToken());
   const res = await client.post('/edgeFunctions/' + encodeURIComponent(service) + '/purge', body);
   if (!res.ok) cli.die('purge failed (HTTP ' + res.status + '): ' + res.body, { prefix: 'aem-ef' });
-  console.log(c.green('OK'), 'purged ' + description + (flags.soft ? ' (soft)' : '') + ' for ' + c.bold(service));
-  if (flags.json && res.body) {
-    try { cli.out(JSON.parse(res.body)); } catch (e) { console.log(res.body); }
+  if (!flags.json) {
+    console.log(c.green('OK'), 'purged ' + description + (flags.soft ? ' (soft)' : '') + ' for ' + c.bold(service));
+    return;
   }
+  let answer;
+  try {
+    answer = JSON.parse(res.body);
+  } catch {
+    answer = { status: res.status, body: res.body };
+  }
+  cli.out(answer);
 }
 
 async function doToken() {
-  const token = await resolveToken();
+  if (flags.token) {
+    cli.die('token mints from an ADC credential and does not echo --token', { prefix: 'aem-ef' });
+  }
+  const token = await mintFromCredentials();
   if (flags.json) return cli.out({ access_token: token });
   process.stdout.write(token + '\n');
 }
 
-if (cmd === 'list') {
-  await doList();
-} else if (cmd === 'purge') {
-  await doPurge();
-} else if (cmd === 'token') {
-  await doToken();
-} else {
+const COMMANDS = { list: doList, purge: doPurge, token: doToken };
+if (!Object.hasOwn(COMMANDS, cmd)) {
   cli.die('unknown command: ' + cmd + ' (try: list, purge, token)', { prefix: 'aem-ef' });
+}
+try {
+  await COMMANDS[cmd]();
+} catch (err) {
+  cli.die(err?.message || String(err), { prefix: 'aem-ef' });
 }

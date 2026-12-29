@@ -16,6 +16,20 @@ List and purge Edge Functions deployed on the Adobe Managed CDN. The companion
 `aem-edge-functions` command mints scoped ADC tokens and calls the CDN compute
 API directly.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `aem-edge-functions` to the
+`#!/usr/bin/env jsh` script `scripts/aem-edge-functions.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for `--tab`.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which aem-edge-functions
+```
+
+The IMS and CDN hosts don't answer a browser page, so SLICC needs slicc-extension or a
+linked `slicc` to reach them.
+
 ## Workflow
 
 1. Confirm the target:
@@ -34,8 +48,8 @@ API directly.
    aem-edge-functions purge --site my.site.com --service wknd-compute --all --tab
    aem-edge-functions purge --site my.site.com --service wknd-compute --surrogate-key key1 --soft --tab
    ```
-5. Validate success by checking the command exits 0. For machine-readable output,
-   add `--json`.
+5. Validate success by checking the command exits 0: every failure exits 1, with
+   `--json` too. For machine-readable output, add `--json`; stdout is then only JSON.
 
 ## Common Commands
 
@@ -51,8 +65,8 @@ aem-edge-functions list --site my.site.com \
 # Classic AEMaaCS environment instead of an EDS site
 aem-edge-functions list --program 166706 --env 12345
 
-# Mint a token for other tooling
-aem-edge-functions token --site my.site.com --tab
+# Mint a token for other tooling, without showing it
+AEM_CDN_TOKEN="$(aem-edge-functions token --tab)"
 ```
 
 ## Targets
@@ -76,7 +90,7 @@ The list endpoint is `GET {base}/edgeFunctions`, sending only
 
 ## Credentials
 
-1. `--token <jwt>` or `AEM_EDGE_FUNCTIONS_TOKEN` — use verbatim.
+1. `--token <jwt>` or `AEM_EDGE_FUNCTIONS_TOKEN` — use verbatim (`list` and `purge`).
 2. `--client-id` + `--client-secret` (+ `--scopes`), or the env vars
    `AEM_EDGE_FUNCTIONS_ADC_CLIENT_ID` / `_SECRET` / `_SCOPES` — mint via IMS.
 3. `--adc-config <file.json>` — an ADC project JSON or credentials-only JSON
@@ -97,9 +111,12 @@ Use `references/api-auth.md` for IMS token and API contract details.
 | `aem-edge-functions list` | List deployed edge functions (table or `--json`) |
 | `aem-edge-functions purge --service <name> --all` | Purge all cached content for one function |
 | `aem-edge-functions purge --service <name> --surrogate-key <k>` | Purge by surrogate key (repeatable; add `--soft` for soft purge) |
-| `aem-edge-functions token` | Mint and print a scoped CDN access token (use with other tooling) |
+| `aem-edge-functions token` | Mint a scoped CDN access token from an ADC credential and print it |
 
-All commands accept the same target + credential flags. Add `--json` for raw output.
+`list` and `purge` take the target and credential flags above. `token` needs only an ADC
+credential (2 to 4). Its output is a secret: capture it in a variable or pipe it into the
+tool that needs it, and never print it in the conversation. `--json` prints the CDN API's
+answer, or `{ "access_token": … }` for `token`.
 
 ### Purge Modes
 

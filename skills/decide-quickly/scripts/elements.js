@@ -27,40 +27,68 @@ function unescapeYaml(value) {
   return value.replace(/\\([\\n"])/g, (_, ch) => (ch === 'n' ? '\n' : ch));
 }
 
-const SNAPSHOT_LINE =
-  /^(\s*)- ([A-Za-z][\w-]*)(?: "((?:\\.|[^"\\])*)")?(?: \[ref=([^\]]+)\])?(?:: "((?:\\.|[^"\\])*)")?(.*)$/;
+const QUOTED_NODE = /^'((?:[^']|'')*)'(?::\s*(.*))?$/;
+const PLAIN_NODE = /^([A-Za-z][\w-]*(?: "(?:\\.|[^"\\])*")?(?: \[[^\]]*\])*)(?::\s*(.*))?$/;
+const NODE_KEY = /^([A-Za-z][\w-]*)(?: "((?:\\.|[^"\\])*)")?/;
+
+function parseNode(rawLine) {
+  const body = /^\s*- (.*)$/.exec(rawLine)?.[1];
+  if (!body) return null;
+  const quoted = QUOTED_NODE.exec(body);
+  const [, text, rawValue = ''] = quoted || PLAIN_NODE.exec(body) || [];
+  if (!text) return null;
+  const key = quoted ? text.replace(/''/g, "'") : text;
+  const [named, role, label = ''] = NODE_KEY.exec(key) || [];
+  if (!role) return null;
+  const attributes = key.slice(named.length);
+  const inQuotes = /^"((?:\\.|[^"\\])*)"/.exec(rawValue);
+  return {
+    role: role.toLowerCase(),
+    label: unescapeYaml(label),
+    ref: /\[ref=([^\]]+)\]/.exec(attributes)?.[1],
+    checked: /\[checked(?:=true)?\]/.test(attributes),
+    value: inQuotes ? unescapeYaml(inQuotes[1]) : rawValue.trim(),
+  };
+}
 
 function elementsFromSnapshot(snapshot) {
   let title = '';
   const elements = [];
 
   for (const rawLine of snapshot.split('\n')) {
-    const titleMatch = /^Page Title:\s*(.*)$/.exec(rawLine.trim());
+    const titleMatch = /^(?:- )?Page Title:\s*(.*)$/.exec(rawLine.trim());
     if (titleMatch && !title) {
       title = normalizeFormTitle(titleMatch[1].trim());
       continue;
     }
 
-    const match = SNAPSHOT_LINE.exec(rawLine);
-    if (!match) continue;
-    const role = ROLE_MAP[match[2].toLowerCase()];
+    const node = parseNode(rawLine);
+    const role = node && ROLE_MAP[node.role];
     if (!role) continue;
 
-    const label = match[3] ? unescapeYaml(match[3]) : '';
-    const token = match[4] || `e${elements.length + 1}`;
-    const value = match[5] !== undefined ? unescapeYaml(match[5]) : '';
-    const rest = match[6] ?? '';
-    const checkedMatch = /\[checked(?:=(true|false))?\]/.exec(rest);
-    const element = { role, label, index: elements.length, token };
-    if (role === 'CheckBox') {
-      element.checked = checkedMatch ? checkedMatch[1] !== 'false' : false;
-    } else if (value) {
-      element.value = value;
-    }
+    const element = {
+      role,
+      label: node.label,
+      index: elements.length,
+      token: node.ref || `e${elements.length + 1}`,
+    };
+    if (role === 'CheckBox') element.checked = node.checked;
+    else if (node.value) element.value = node.value;
     elements.push(element);
   }
 
   return { title, elements };
 }
 
-module.exports = { normalizeFormTitle, elementsFromSnapshot };
+function findRef(form, role, label, { nth, of } = { nth: 1, of: 1 }) {
+  const alike = form.elements.filter((element) => element.role === role && element.label === label);
+  if (alike.length !== of) {
+    const name = `${role} ${JSON.stringify(label)}`;
+    throw new Error(
+      `the page has ${alike.length} fields like ${name}, the plan had ${of}: plan again`
+    );
+  }
+  return alike[nth - 1].token;
+}
+
+module.exports = { normalizeFormTitle, elementsFromSnapshot, findRef };

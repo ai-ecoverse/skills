@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // check-llm-cliches.jsh — LLM cliché detector (CLI)
 //
 // Derived from Simon Willison's LLM cliché highlighter
@@ -882,8 +883,8 @@ function helpText() {
   return [
     'Usage: check-llm-cliches <file> [--json] [--all] [--pattern <id>]...',
     '       check-llm-cliches review --path <file> [--id <id>]',
-    '       check-llm-cliches --test',
-    '       check-llm-cliches --list',
+    '       check-llm-cliches --test [--json]',
+    '       check-llm-cliches --list [--json]',
     '',
     'Detect LLM writing clichés. Engine derived from Simon Willison\'s',
     'llm-cliche-highlighter (Apache-2.0).',
@@ -1026,68 +1027,64 @@ function reviewContribution(filePath, id, report) {
 
 const USAGE_ERROR = 2;
 
-try {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
-  if (flags.help) {
-    process.stdout.write(helpText());
-    process.exit(0);
-  }
-  if (flags.list) {
-    process.stdout.write(listPatterns());
-    process.exit(0);
-  }
-  if (flags.test) {
-    const results = runSelfTests();
-    const failed = results.filter((r) => !r.ok);
-    if (flags.json) {
-      process.stdout.write(JSON.stringify({ passed: results.length - failed.length, failed }, null, 2) + '\n');
-    } else {
-      process.stdout.write(
-        failed.length === 0
-          ? 'Self-tests: all ' + results.length + ' passed\n'
-          : 'Self-tests: ' + (results.length - failed.length) + ' passed, ' + failed.length + ' failed\n'
-      );
-      for (const r of failed) {
-        process.stdout.write('FAIL ' + r.name + ': ' + r.message + '\n');
-      }
-    }
-    process.exit(failed.length === 0 ? 0 : 1);
-  }
+function selfTestReport(json) {
+  const results = runSelfTests();
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length) process.exitCode = 1;
+  const passed = results.length - failed.length;
+  if (json) return JSON.stringify({ passed, failed }, null, 2) + '\n';
+  if (failed.length === 0) return 'Self-tests: all ' + results.length + ' passed\n';
+  return (
+    'Self-tests: ' + passed + ' passed, ' + failed.length + ' failed\n' +
+    failed.map((r) => 'FAIL ' + r.name + ': ' + r.message + '\n').join('')
+  );
+}
+
+function catalogReport(json) {
+  if (!json) return listPatterns();
+  const catalog = patterns.map((p) => ({ id: p.id, name: p.name, group: p.group || 'LLM cliché' }));
+  return JSON.stringify(catalog, null, 2) + '\n';
+}
+
+function emptyContribution(filePath, id) {
+  return {
+    source: 'check-llm-cliches',
+    id: id || ('cliches:' + filePath),
+    path: filePath,
+    title: String(filePath).split('/').pop(),
+    summary: 'Empty file',
+    severity: 'info',
+    findings: [],
+  };
+}
+
+async function main(argv) {
+  const { positional, flags } = parseArgs(argv);
+  if (flags.help) return helpText();
+  if (flags.list) return catalogReport(flags.json);
+  if (flags.test) return selfTestReport(flags.json);
   const asReview = positional[0] === 'review';
   const filePath = asReview ? (flags.path || positional[1]) : positional[0];
   if (!filePath) {
     process.stderr.write(helpText());
-    process.exit(USAGE_ERROR);
-  }
-  const fs = require('fs');
-  const text = await fs.promises.readFile(filePath, 'utf8');
-  if (!text.trim()) {
-    if (asReview) {
-      process.stdout.write(JSON.stringify({
-        source: 'check-llm-cliches',
-        id: flags.id || ('cliches:' + filePath),
-        path: filePath,
-        title: String(filePath).split('/').pop(),
-        summary: 'Empty file',
-        severity: 'info',
-        findings: [],
-      }) + '\n');
-      process.exit(0);
-    }
-    process.stdout.write('Input file is empty or contains only whitespace; no analysis to perform.\n');
-    process.exit(0);
+    process.exitCode = USAGE_ERROR;
+    return '';
   }
   const enabled = enabledSet(flags);
-  const report = analyze(text, enabled);
-  if (asReview) {
-    process.stdout.write(JSON.stringify(reviewContribution(filePath, flags.id, report)) + '\n');
-  } else if (flags.json) {
-    process.stdout.write(JSON.stringify({ file: filePath, ...report }, null, 2) + '\n');
-  } else {
-    process.stdout.write(formatMarkdown(filePath, report));
+  const text = await require('fs').promises.readFile(filePath, 'utf8');
+  if (!text.trim() && asReview) return JSON.stringify(emptyContribution(filePath, flags.id)) + '\n';
+  if (!text.trim() && !flags.json) {
+    return 'Input file is empty or contains only whitespace; no analysis to perform.\n';
   }
+  const report = analyze(text, enabled);
+  if (asReview) return JSON.stringify(reviewContribution(filePath, flags.id, report)) + '\n';
+  if (flags.json) return JSON.stringify({ file: filePath, ...report }, null, 2) + '\n';
+  return formatMarkdown(filePath, report);
+}
+
+try {
+  process.stdout.write(await main(process.argv.slice(2)));
 } catch (err) {
-  if (err && err.name === 'NodeExitError') throw err;
   process.stderr.write((err && err.message ? err.message : String(err)) + '\n');
-  process.exit(USAGE_ERROR);
+  process.exitCode = USAGE_ERROR;
 }

@@ -1,217 +1,198 @@
-// check-ai-patterns.jsh — AI Pattern Checker (Comprehensive Analysis)
-// Checks vocabulary rates, em-dash usage, and structural patterns
-// Usage: check-ai-patterns <file> [multiplier]
-
+#!/usr/bin/env jsh
 const fs = require('fs');
-const skill = require('sliccy:skill');
+const cli = require('sliccy:cli');
+const {
+  parseArgs,
+  loadRates,
+  countWords,
+  vocabulary,
+  tableRow,
+  jsonEntry,
+} = require('./vocabulary.js');
 
-const args = process.argv.slice(2);
-if (args.some((a) => a === '--help' || a === '-h')) {
-  require('sliccy:cli').help(`check-ai-patterns — AI pattern checker (vocabulary rates, em-dash usage, structural patterns)\n\nUsage: check-ai-patterns <file> [multiplier]\n\n  multiplier  flag words used this many times more than expected (default: 3)`);
+const P = { prefix: 'check-ai-patterns' };
+const DASH_THRESHOLD = 5;
+const USAGE = 'Usage: check-ai-patterns <file> [multiplier] [--json]';
+const HELP = `check-ai-patterns — AI pattern checker (vocabulary rates, em-dash usage, structural patterns)
+
+${USAGE}
+
+  multiplier  flag words used this many times more than expected (default: 3)
+  --json      print every section and the score as JSON`;
+
+const PHRASES = [
+  ['it.s important to (note|remember|consider)', 'Hedging preamble'],
+  ['it.s worth (noting|mentioning)', 'Worth noting'],
+  ['in today.s world', "In today's world"],
+  ['in this (article|guide|post)', 'Article opener'],
+  ['let.s (dive|delve)', "Let's dive/delve"],
+  ['at the end of the day', 'At the end of the day'],
+  ['in conclusion', 'In conclusion'],
+  ['to sum up', 'To sum up'],
+  ['not only .+? but also', 'Not only...but also'],
+  ['it.s not (just|simply) .+?, it.s', "It's not X, it's Y"],
+  ['(stands|serves) as a testament', 'Testament phrase'],
+  ['plays a (vital|crucial|pivotal|significant) role', 'Plays X role'],
+  ['(rich|complex) tapestry', 'Tapestry metaphor'],
+  ['navigat(e|ing) the .+? landscape', 'Navigate landscape'],
+  ['embark on a journey', 'Embark journey'],
+  ['beacon of', 'Beacon of'],
+  ['despite .+? challenges', 'Despite challenges'],
+];
+
+const JUXTAPOSITIONS = [
+  ['not (just|simply|merely|only) [^.!?]{1,40}, but', 'Not just X, but Y'],
+  ['not about [^.!?]{1,30}it.s about', "Not about X, it's about Y"],
+  ['it.s not [^.!?]{1,30}it.s', "It's not X, it's Y"],
+  ['not only [^.!?]{1,60}but also', 'Not only...but also'],
+  ['more than (just |simply |merely )[a-z]', 'More than just X'],
+  ['go(es)? beyond [^.!?]{5,30}to', 'Goes beyond X to Y'],
+];
+
+const VERDICTS = {
+  high: [
+    'Confidence: HIGH',
+    'Multiple strong indicators of AI-generated content across categories.',
+  ],
+  medium: ['Confidence: MEDIUM', 'Several indicators present. Content warrants closer review.'],
+  low: [
+    'Confidence: LOW',
+    'Few indicators detected. Likely human-written or well-edited AI.',
+  ],
+  pass: ['Result: PASS', 'No significant AI patterns detected.'],
+};
+
+function countPatterns(lowercase, patterns) {
+  return patterns
+    .map(([source, label]) => ({
+      label,
+      count: (lowercase.match(new RegExp(source, 'gi')) || []).length,
+    }))
+    .filter((entry) => entry.count > 0);
 }
 
-// Load AI word base rates from reference file (references/ai_word_rates.txt)
-const _ratesText = await fs.promises.readFile(`${skill.dir}/../references/ai_word_rates.txt`, 'utf8');
-const WORD_RATES = {};
-for (const line of _ratesText.split('\n')) {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#')) continue;
-  const [word, rate] = trimmed.split(':');
-  if (word && rate) WORD_RATES[word.trim()] = parseFloat(rate.trim());
+const sum = (entries) => entries.reduce((total, entry) => total + entry.count, 0);
+const list = (entries) => `${entries.map((e) => `- **${e.label}**: ${e.count}`).join('\n')}\n`;
+
+function scoreOf(dashOveruse, violations, phraseCount) {
+  let score = dashOveruse ? 2 : 0;
+  if (violations >= 6) score += 3;
+  else if (violations >= 3) score += 2;
+  else if (violations >= 1) score += 1;
+  if (phraseCount >= 3) score += 2;
+  else if (phraseCount >= 1) score += 1;
+  return score;
 }
 
-const filePath = args[0];
-const multiplier = parseFloat(args[1]) || 3;
-
-if (!filePath) {
-  process.stderr.write('Usage: check-ai-patterns <file> [multiplier]\n');
-  process.exit(1);
+function confidenceOf(score) {
+  if (score >= 5) return 'high';
+  if (score >= 3) return 'medium';
+  return score >= 1 ? 'low' : 'pass';
 }
 
-const content = await fs.promises.readFile(filePath, 'utf8');
+const args = parseArgs(process.argv.slice(2));
+if (args.help) cli.help(HELP);
+if (args.unknown) cli.die(`unknown option: ${args.unknown}\n${USAGE}`, P);
+const [filePath, multiplierArg] = args.positional;
+if (!filePath) cli.die(USAGE, { prefix: '' });
+const multiplier = parseFloat(multiplierArg) || 3;
+
+const rates = await loadRates();
+let content;
+try {
+  content = await fs.promises.readFile(filePath, 'utf8');
+} catch (err) {
+  cli.die(`cannot read ${filePath}: ${err.message}`, P);
+}
 const lowercase = content.toLowerCase();
-const totalWords = content.split(/\s+/).filter(w => w.length > 0).length;
+const totalWords = countWords(content);
 
-if (totalWords === 0) {
-  process.stdout.write('Input file is empty or contains only whitespace; no analysis to perform.\n');
-  process.exit(0);
+if (totalWords === 0 && !args.json) {
+  console.log('Input file is empty or contains only whitespace; no analysis to perform.');
+  return;
 }
 
-const today = new Date().toISOString().slice(0, 10);
+const emDashes = (content.match(/\u2014/g) || []).length;
+const doubleHyphens = (content.match(/--/g) || []).length;
+const totalDashes = emDashes + doubleHyphens;
+const dashRate = totalWords > 0 ? ((totalDashes * 1000) / totalWords).toFixed(2) : '0';
+const dashOveruse = parseFloat(dashRate) > DASH_THRESHOLD;
 
-process.stdout.write('# AI Pattern Analysis Report\n\n');
-process.stdout.write(`**File:** \`${filePath}\`\n`);
-process.stdout.write(`**Total words:** ${totalWords}\n`);
-process.stdout.write(`**Analysis date:** ${today}\n\n`);
+const found = vocabulary(content, totalWords, rates, multiplier);
+const flagged = found.filter((entry) => entry.violation);
 
-// ── Section 1: Em-Dash Analysis ──────────────────────────────
+const phrases = countPatterns(lowercase, PHRASES);
+const juxtapositions = countPatterns(lowercase, JUXTAPOSITIONS);
+const phraseCount = sum(phrases) + sum(juxtapositions);
 
-process.stdout.write('## 1. Em-Dash Analysis\n\n');
+const score = scoreOf(dashOveruse, flagged.length, phraseCount);
+const confidence = confidenceOf(score);
 
-const emDashCount = (content.match(/\u2014/g) || []).length;
-const doubleHyphen = (content.match(/--/g) || []).length;
-const totalDashes = emDashCount + doubleHyphen;
-const dashRate = totalWords > 0 ? (totalDashes * 1000 / totalWords).toFixed(2) : '0';
-const dashThreshold = 5;
-
-process.stdout.write(`- Em-dashes (—): ${emDashCount}\n`);
-process.stdout.write(`- Double-hyphens (--): ${doubleHyphen}\n`);
-process.stdout.write(`- **Total:** ${totalDashes}\n`);
-process.stdout.write(`- **Rate:** ${dashRate} per 1000 words\n`);
-process.stdout.write(`- **Threshold:** ${dashThreshold} per 1000 words\n\n`);
-
-const dashFlag = parseFloat(dashRate) > dashThreshold ? 1 : 0;
-if (dashFlag) {
-  process.stdout.write(`⚠️  **Em-dash overuse detected** (${dashRate} > ${dashThreshold})\n\n`);
-} else {
-  process.stdout.write('✓ Em-dash rate within normal range\n\n');
+if (args.json) {
+  cli.out({
+    file: filePath,
+    words: totalWords,
+    multiplier,
+    dashes: {
+      em: emDashes,
+      doubleHyphen: doubleHyphens,
+      total: totalDashes,
+      ratePerThousand: Number(dashRate),
+      threshold: DASH_THRESHOLD,
+      overuse: dashOveruse,
+    },
+    vocabulary: found.map(jsonEntry),
+    violations: flagged.length,
+    phrases,
+    juxtapositions,
+    phraseCount,
+    score,
+    maxScore: 7,
+    confidence,
+  });
+  return;
 }
 
-// ── Section 2: Vocabulary Analysis ───────────────────────────
-
-process.stdout.write('## 2. Vocabulary Analysis\n\n');
-process.stdout.write(`Checking ${multiplier}x threshold against corpus base rates...\n\n`);
-
-let vocabViolations = 0;
-let vocabTotal = 0;
-const violationWords = [];
-
-process.stdout.write('| Word | Count | Expected | Rate/M | Base/M | Ratio |\n');
-process.stdout.write('|------|-------|----------|--------|--------|-------|\n');
-
-for (const [word, baseRate] of Object.entries(WORD_RATES)) {
-  const regex = new RegExp(`\\b${word}\\b`, 'gi');
-  const matches = lowercase.match(regex);
-  const count = matches ? matches.length : 0;
-
-  if (count > 0) {
-    vocabTotal += count;
-    const expected = (totalWords * baseRate / 1000000).toFixed(2);
-    const actualRate = (count * 1000000 / totalWords).toFixed(2);
-    let ratio;
-    if (parseFloat(expected) > 0.01) {
-      ratio = (count / parseFloat(expected)).toFixed(1);
-    } else {
-      ratio = (parseFloat(actualRate) / baseRate).toFixed(1);
-    }
-    const isViolation = parseFloat(actualRate) > baseRate * multiplier;
-    if (isViolation) {
-      vocabViolations++;
-      violationWords.push(`${word}(${count})`);
-      process.stdout.write(`| **${word}** | ${count} | ${expected} | ${actualRate} | ${baseRate} | **${ratio}x** |\n`);
-    } else {
-      process.stdout.write(`| ${word} | ${count} | ${expected} | ${actualRate} | ${baseRate} | ${ratio}x |\n`);
-    }
-  }
+const out = [
+  '# AI Pattern Analysis Report\n\n',
+  `**File:** \`${filePath}\`\n`,
+  `**Total words:** ${totalWords}\n`,
+  `**Analysis date:** ${new Date().toISOString().slice(0, 10)}\n\n`,
+  '## 1. Em-Dash Analysis\n\n',
+  `- Em-dashes (—): ${emDashes}\n`,
+  `- Double-hyphens (--): ${doubleHyphens}\n`,
+  `- **Total:** ${totalDashes}\n`,
+  `- **Rate:** ${dashRate} per 1000 words\n`,
+  `- **Threshold:** ${DASH_THRESHOLD} per 1000 words\n\n`,
+  dashOveruse
+    ? `⚠️  **Em-dash overuse detected** (${dashRate} > ${DASH_THRESHOLD})\n\n`
+    : '✓ Em-dash rate within normal range\n\n',
+  '## 2. Vocabulary Analysis\n\n',
+  `Checking ${multiplier}x threshold against corpus base rates...\n\n`,
+  '| Word | Count | Expected | Rate/M | Base/M | Ratio |\n',
+  '|------|-------|----------|--------|--------|-------|\n',
+  ...found.map(tableRow),
+  `\n**AI vocabulary instances:** ${sum(found)}\n`,
+];
+if (flagged.length > 0) {
+  out.push(`**Violations:** ${flagged.length} words exceed ${multiplier}x threshold\n`);
+  out.push(`**Flagged:** ${flagged.map((e) => `${e.word}(${e.count})`).join(' ')}\n`);
 }
-
-process.stdout.write(`\n**AI vocabulary instances:** ${vocabTotal}\n`);
-if (vocabViolations > 0) {
-  process.stdout.write(`**Violations:** ${vocabViolations} words exceed ${multiplier}x threshold\n`);
-  process.stdout.write(`**Flagged:** ${violationWords.join(' ')}\n`);
+out.push('\n## 3. Phrase Patterns\n\n');
+if (juxtapositions.length > 0) {
+  out.push(`**Forced juxtapositions found:** ${sum(juxtapositions)}\n`, list(juxtapositions), '\n');
 }
-process.stdout.write('\n');
-
-// ── Section 3: Phrase Patterns ───────────────────────────────
-
-process.stdout.write('## 3. Phrase Patterns\n\n');
-
-let phraseCount = 0;
-const phraseList = [];
-
-function checkPhrase(pattern, label) {
-  const regex = new RegExp(pattern, 'gi');
-  const matches = lowercase.match(regex);
-  const count = matches ? matches.length : 0;
-  if (count > 0) {
-    phraseCount += count;
-    phraseList.push(`- **${label}**: ${count}`);
-  }
-}
-
-checkPhrase("it.s important to (note|remember|consider)", "Hedging preamble");
-checkPhrase("it.s worth (noting|mentioning)", "Worth noting");
-checkPhrase("in today.s world", "In today's world");
-checkPhrase("in this (article|guide|post)", "Article opener");
-checkPhrase("let.s (dive|delve)", "Let's dive/delve");
-checkPhrase("at the end of the day", "At the end of the day");
-checkPhrase("in conclusion", "In conclusion");
-checkPhrase("to sum up", "To sum up");
-checkPhrase("not only .+? but also", "Not only...but also");
-checkPhrase("it.s not (just|simply) .+?, it.s", "It's not X, it's Y");
-checkPhrase("(stands|serves) as a testament", "Testament phrase");
-checkPhrase("plays a (vital|crucial|pivotal|significant) role", "Plays X role");
-checkPhrase("(rich|complex) tapestry", "Tapestry metaphor");
-checkPhrase("navigat(e|ing) the .+? landscape", "Navigate landscape");
-checkPhrase("embark on a journey", "Embark journey");
-checkPhrase("beacon of", "Beacon of");
-checkPhrase("despite .+? challenges", "Despite challenges");
-
-// Forced juxtapositions
-let juxtCount = 0;
-const juxtList = [];
-
-function checkJuxt(pattern, label) {
-  const regex = new RegExp(pattern, 'gi');
-  const matches = lowercase.match(regex);
-  const count = matches ? matches.length : 0;
-  if (count > 0) {
-    juxtCount += count;
-    juxtList.push(`- **${label}**: ${count}`);
-  }
-}
-
-checkJuxt("not (just|simply|merely|only) [^.!?]{1,40}, but", "Not just X, but Y");
-checkJuxt("not about [^.!?]{1,30}it.s about", "Not about X, it's about Y");
-checkJuxt("it.s not [^.!?]{1,30}it.s", "It's not X, it's Y");
-checkJuxt("not only [^.!?]{1,60}but also", "Not only...but also");
-checkJuxt("more than (just |simply |merely )[a-z]", "More than just X");
-checkJuxt("go(es)? beyond [^.!?]{5,30}to", "Goes beyond X to Y");
-
-if (juxtCount > 0) {
-  process.stdout.write(`**Forced juxtapositions found:** ${juxtCount}\n`);
-  process.stdout.write(juxtList.join('\n') + '\n\n');
-  phraseCount += juxtCount;
-}
-
-if (phraseCount > 0) {
-  process.stdout.write(`**AI phrases found:** ${phraseCount}\n`);
-  process.stdout.write(phraseList.join('\n') + '\n');
-} else {
-  process.stdout.write('No common AI phrases detected.\n');
-}
-process.stdout.write('\n');
-
-// ── Section 4: Summary ──────────────────────────────────────
-
-process.stdout.write('## 4. Summary\n\n');
-
-let score = 0;
-if (dashFlag) score += 2;
-if (vocabViolations >= 6) score += 3;
-else if (vocabViolations >= 3) score += 2;
-else if (vocabViolations >= 1) score += 1;
-if (phraseCount >= 3) score += 2;
-else if (phraseCount >= 1) score += 1;
-
-process.stdout.write('| Category | Finding |\n');
-process.stdout.write('|----------|--------|\n');
-process.stdout.write(`| Em-dash rate | ${dashRate} per 1000 words |\n`);
-process.stdout.write(`| Vocabulary violations | ${vocabViolations} |\n`);
-process.stdout.write(`| AI phrases | ${phraseCount} |\n`);
-process.stdout.write(`| **Score** | ${score} / 7 |\n\n`);
-
-if (score >= 5) {
-  process.stdout.write('### Confidence: HIGH\n');
-  process.stdout.write('Multiple strong indicators of AI-generated content across categories.\n');
-} else if (score >= 3) {
-  process.stdout.write('### Confidence: MEDIUM\n');
-  process.stdout.write('Several indicators present. Content warrants closer review.\n');
-} else if (score >= 1) {
-  process.stdout.write('### Confidence: LOW\n');
-  process.stdout.write('Few indicators detected. Likely human-written or well-edited AI.\n');
-} else {
-  process.stdout.write('### Result: PASS\n');
-  process.stdout.write('No significant AI patterns detected.\n');
-}
-
+if (phraseCount > 0) out.push(`**AI phrases found:** ${phraseCount}\n`, list(phrases));
+else out.push('No common AI phrases detected.\n');
+const [title, detail] = VERDICTS[confidence];
+out.push(
+  '\n## 4. Summary\n\n',
+  '| Category | Finding |\n',
+  '|----------|--------|\n',
+  `| Em-dash rate | ${dashRate} per 1000 words |\n`,
+  `| Vocabulary violations | ${flagged.length} |\n`,
+  `| AI phrases | ${phraseCount} |\n`,
+  `| **Score** | ${score} / 7 |\n\n`,
+  `### ${title}\n${detail}\n`
+);
+process.stdout.write(out.join(''));
