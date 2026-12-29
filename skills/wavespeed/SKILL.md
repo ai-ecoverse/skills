@@ -118,8 +118,13 @@ Every command takes `--json`.
 - `reconcile` lists recent tasks by status, model and age, for when a task id or a callback was
   lost.
 - `api` reaches any other endpoint of `https://api.wavespeed.ai`, by path or full URL. Any other
-  host, plain `http:` included, is refused before anything is sent, so the key goes nowhere else.
+  host, plain `http:` included, is refused before anything is sent. A trailing `/` is dropped from
+  the path, because WaveSpeed only redirects such paths.
   It has no `--confirm` gate: a `POST` to a model's path bills at once. Only `GET`s are retried.
+
+Redirects are never followed for a request with the key, so no other host gets it: a command that
+meets one exits 1. In a browser the error can't tell a redirect from an unreachable host, so it
+names both. Outputs are downloaded without the key, and there redirects are followed.
 
 ### `run` spends money and requires `--confirm`
 

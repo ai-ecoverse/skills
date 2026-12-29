@@ -101,10 +101,8 @@ test('aem-ext put counts the file bytes with fs.promises.readFile', async () => 
     documentPath: () => 'index.html',
     credential: async () => ({}),
     sourceUrl: () => 'https://admin.hlx.page/source/acme/site/index.html',
-    authCurlArgs: () => [],
     isHelix5: () => false,
-    shellQuote: (s) => s,
-    exec: async () => ({ exitCode: 0, stdout: '{}\n200' }),
+    apiFetch: async () => ({ status: 200, text: '{}' }),
     cli: {
       out: (v) => outs.push(v),
       die: (m) => {

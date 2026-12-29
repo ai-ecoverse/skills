@@ -614,6 +614,21 @@ async function curlAuthFetch(method, url, cred, opts = {}) {
 
 // ── HTTP (one wrapper — see the header note on why not http.client) ───────────
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the credential. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 async function apiFetch(method, url, opts = {}) {
   const cred = opts.cred || (await credential());
   // A cookie credential authenticates ONLY through curl (file-header note). Route it
@@ -629,9 +644,9 @@ async function apiFetch(method, url, opts = {}) {
 
   let res;
   try {
-    res = await fetch(url, { method, headers, body: opts.body });
+    res = await fetch(url, { method, headers, body: opts.body, redirect: 'error' });
   } catch (err) {
-    cli.die(`request to ${url} failed: ${err.message}`, { prefix: PREFIX });
+    cli.die(`request to ${url} failed: ${unanswered(err, url).message}`, { prefix: PREFIX });
   }
 
   const text = await res.text();
@@ -1596,10 +1611,6 @@ async function cmdPut() {
   const file = words[2];
   if (!file) cli.die('usage: aem-ext put <url-or-path> <vfs-file>', { prefix: PREFIX });
   const path = documentPath(t.path);
-  // Byte-faithful upload. fs.readFile returns a byte-per-codepoint string, so handing it
-  // to fetch re-UTF-8-encodes every byte and stores mojibake for any non-ASCII content
-  // (verified: em-dash e28094 -> c3a2c280c294). curl --data-binary @file streams the real
-  // bytes off the VFS, which also avoids holding the file in memory (review: Codex P1).
   // Helix 5's source endpoint additionally needs a multipart 'data' part rather than a
   // raw body, so branch on the backend (review: Codex P1).
   const raw = await fs.promises.readFile(file);
@@ -1612,6 +1623,16 @@ async function cmdPut() {
     // Bytes, not a string: the browser fetch sends them unchanged (no re-encoding).
     if (isHelix5()) cli.die('--tab is for Helix 6 (api.aem.live); Helix 5 needs another credential', { prefix: PREFIX });
     const res = await tabFetch(cred, 'PUT', url, { contentType: 'text/html', body: new Uint8Array(raw) });
+    status = res.status;
+    body = res.text;
+  } else if (cred.kind !== 'cookie') {
+    let content = { contentType: 'text/html', body: raw };
+    if (isHelix5()) {
+      const form = new FormData();
+      form.append('data', new Blob([raw], { type: 'text/html' }), file.split('/').pop());
+      content = { body: form };
+    }
+    const res = await apiFetch('PUT', url, { ...content, cred });
     status = res.status;
     body = res.text;
   } else {

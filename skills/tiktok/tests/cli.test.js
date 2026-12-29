@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { is, ok } from 'tst';
+import { answer, away, network, REASONS } from './redirects.js';
 import { run } from './run.js';
 
 const ID = '7210798564014837035';
@@ -362,11 +363,25 @@ test('filmstrip on its own reports a dead player and exits 1', async () => {
 
 const PORTRAIT = { codedWidth: 1920, codedHeight: 1080, rotation: 90, codec: 'avc', duration: 3 };
 
-async function post(dir, flags, { meta, probe = PORTRAIT } = {}) {
+async function post(dir, flags, { meta, probe = PORTRAIT, moved = [], kind } = {}) {
   const file = path.join(dir, 'clip.mp4');
   const bytes = Buffer.from(Array.from({ length: 2048 }, (_, i) => i % 256));
   fs.writeFileSync(file, bytes);
   const uploads = [];
+  const web = network(async (url, init) => {
+    if (moved.includes(new URL(url).host)) return away();
+    if (url.startsWith('https://www.tiktok.com/top/v1?')) {
+      const StoreInfos = [{ StoreUri: 'store/uri', Auth: 'SpaceKey/x' }];
+      const node = { Vid: 'v1', UploadHost: 'up.example', SessionKey: 'sk', StoreInfos };
+      return answer({ Result: { InnerUploadAddress: { UploadNodes: [node] } } });
+    }
+    uploads.push([url, Buffer.from(await init.body.get('file').arrayBuffer())]);
+    const video_meta = { Width: 1080, Height: 1920, Duration: 3, Size: bytes.length, ...meta };
+    return answer({
+      code: 2000,
+      data: { post_upload_resp: { results: [{ vid: 'v1', video_meta }] } },
+    });
+  }, kind);
   const r = await tiktok(['post', ...flags, file], {
     probe,
     api: {
@@ -378,23 +393,16 @@ async function post(dir, flags, { meta, probe = PORTRAIT } = {}) {
         single_post_resp_list: [{ item_id: '99' }],
       },
     },
-    fetch: async (url, init) => {
-      const answer = (doc) => ({ status: 200, text: async () => JSON.stringify(doc) });
-      if (url.startsWith('https://www.tiktok.com/top/v1?')) {
-        const StoreInfos = [{ StoreUri: 'store/uri', Auth: 'SpaceKey/x' }];
-        const node = { Vid: 'v1', UploadHost: 'up.example', SessionKey: 'sk', StoreInfos };
-        return answer({ Result: { InnerUploadAddress: { UploadNodes: [node] } } });
-      }
-      uploads.push([url, Buffer.from(await init.body.get('file').arrayBuffer())]);
-      const video_meta = { Width: 1080, Height: 1920, Duration: 3, Size: bytes.length, ...meta };
-      return answer({
-        code: 2000,
-        data: { post_upload_resp: { results: [{ vid: 'v1', video_meta }] } },
-      });
-    },
+    fetch: web.fetch,
   });
   const published = r.calls.find((c) => c.path === '/tiktok/web/project/post/v1/');
-  return { ...r, bytes, uploads, published: published && JSON.parse(published.body) };
+  return {
+    ...r,
+    bytes,
+    uploads,
+    sent: web.calls,
+    published: published && JSON.parse(published.body),
+  };
 }
 
 test('post uploads the exact bytes and publishes to only you, with pure JSON on stdout', async () => {
@@ -425,6 +433,41 @@ test('post stops before publishing when the server saw other dimensions or bytes
     const blind = await post(dir, [], { probe: null });
     is(blind.exitCode, 0, blind.stderr);
     ok(blind.stderr.includes('could not read the dimensions of'), blind.stderr);
+  });
+});
+
+test('post sends its upload credentials in requests that fail at a redirect', async () => {
+  await inTemp(async (dir) => {
+    const r = await post(dir, ['--json']);
+    is(r.exitCode, 0, r.stderr);
+    is(
+      r.sent.map((c) => [new URL(c.url).host, c.headers['x-amz-security-token'], c.redirect]),
+      [
+        ['www.tiktok.com', 't', 'error'],
+        ['up.example', undefined, 'error'],
+      ]
+    );
+    is(r.sent[1].headers.Authorization, 'SpaceKey/x');
+  });
+});
+
+test('post stops at a redirect, asks no other host and publishes nothing', async () => {
+  await inTemp(async (dir) => {
+    for (const kind of Object.keys(REASONS)) {
+      for (const [host, asked] of [
+        ['www.tiktok.com', ['www.tiktok.com']],
+        ['up.example', ['www.tiktok.com', 'up.example']],
+      ]) {
+        const r = await post(dir, ['--json'], { moved: [host], kind });
+        is([r.exitCode, r.stdout, r.published], [1, '', undefined], `${kind} ${host}`);
+        is(
+          r.sent.map((c) => new URL(c.url).host),
+          asked
+        );
+        ok(r.stderr.includes(REASONS[kind](`https://${host}`)), r.stderr);
+        ok(r.stderr.includes('no other host got the upload credentials'), r.stderr);
+      }
+    }
   });
 });
 

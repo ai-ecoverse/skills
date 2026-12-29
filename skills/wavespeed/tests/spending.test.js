@@ -12,7 +12,7 @@ const flaky = (failures, body, status = 503) => {
   let left = failures;
   return () =>
     left-- > 0
-      ? new Response('{"message":"busy"}', { status })
+      ? new Response('{"message":"busy"}', { status, headers: { 'retry-after': '0' } })
       : new Response(JSON.stringify(body), { status: 200 });
 };
 

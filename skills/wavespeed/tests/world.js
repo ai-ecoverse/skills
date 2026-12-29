@@ -42,43 +42,28 @@ export function legacyStore(initial, { readOnly = false } = {}) {
   };
 }
 
-function withParams(baseUrl, path, params) {
-  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(path);
-  const url = absolute ? path : `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
-  const query = new URLSearchParams(params || {}).toString();
-  return query ? `${url}${url.includes('?') ? '&' : '?'}${query}` : url;
-}
+const failure = (message, code) =>
+  Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error(message), { code }),
+  });
 
-function httpModule(fetch) {
-  const client = ({ baseUrl, token, retry = {} }) => {
-    const request = async (method, path, { body, params } = {}) => {
-      const url = withParams(baseUrl, path, params);
-      const headers = { Authorization: `Bearer ${await token()}` };
-      for (let attempt = 1; ; attempt++) {
-        const res = await fetch(url, { method, headers, body });
-        const text = await res.text();
-        if (res.ok) {
-          try {
-            return JSON.parse(text);
-          } catch {
-            return text;
-          }
-        }
-        if (attempt >= (retry.maxAttempts ?? 1) || !(retry.on || []).includes(res.status)) {
-          const message = `HTTP ${res.status} ${res.statusText} ${url}: ${text}`;
-          throw Object.assign(new Error(message), { status: res.status });
-        }
-      }
-    };
-    return Object.fromEntries(
-      ['get', 'post', 'put', 'patch', 'delete'].map((verb) => [
-        verb,
-        (path, opts) => request(verb.toUpperCase(), path, opts),
-      ])
-    );
-  };
-  return { client };
-}
+const NETWORKS = {
+  browser: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: ECONNREFUSED', 'ECONNREFUSED'),
+  },
+  linked: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: EACCES', 'EACCES'),
+  },
+  host: { refuses: [], redirected: () => failure('unexpected redirect') },
+  outdated: { refuses: ['manual', 'error'] },
+};
+
+export const redirectTo =
+  (location, status = 307) =>
+  () =>
+    new Response(null, { status, headers: { location } });
 
 export function gateway({ hooks = [], missing = false, setupNote = '' } = {}) {
   const ran = [];
@@ -128,30 +113,41 @@ export async function wavespeed(
     legacy = legacyStore(null),
     env = { WAVESPEED_API_KEY: KEY },
     slicc = gateway(),
+    network = 'browser',
   } = {}
 ) {
   const calls = [];
+  const { refuses, redirected } = NETWORKS[network];
   const fetch = async (url, init = {}) => {
+    const { redirect = 'follow' } = init;
+    if (refuses.includes(redirect)) throw failure(`redirect: ${redirect}: ENOTSUP`, 'ENOTSUP');
     const { origin, pathname, searchParams } = new URL(url);
     const key = `${init.method || 'GET'} ${pathname.replace('/api/v3', '')}`;
     calls.push({
       key,
       origin,
+      redirect,
       query: Object.fromEntries(searchParams),
       auth: init.headers?.Authorization,
+      type: init.headers?.['Content-Type'],
       body: init.body,
     });
     const route =
       routes[key] || (key === 'GET /models' ? { data: [MODEL] } : [404, { message: 'no route' }]);
-    if (typeof route === 'function') return route(url, init);
     const [status, body] = Array.isArray(route) ? route : [200, route];
-    return new Response(JSON.stringify(body), { status });
+    const res =
+      typeof route === 'function'
+        ? await route(url, init)
+        : new Response(JSON.stringify(body), { status });
+    const location = res.headers.get('location');
+    if (!location || redirect === 'manual') return res;
+    if (redirect === 'error') throw redirected();
+    return fetch(new URL(location, url).href, init);
   };
   const r = await run('scripts/wavespeed.jsh', words, {
     env,
     fetch,
     modules: {
-      'sliccy:http': httpModule(fetch),
       'sliccy:skill': { config: legacy.config },
       'sliccy:time': { ago: () => new Date('2026-12-29T00:00:00Z') },
       'sliccy:exec': slicc.exec,

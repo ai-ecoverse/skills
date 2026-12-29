@@ -5,8 +5,6 @@ const { randomUUID } = require('crypto');
 
 const BASE = 'https://api.elevenlabs.io/v1';
 const { origin: ORIGIN } = new URL(BASE);
-const REDIRECTS = [301, 302, 303, 307, 308];
-const MAX_REDIRECTS = 5;
 const DEFAULT_VOICE = '21m00Tcm4TlvDq8ikWAM';
 const DEFAULT_MODEL = 'eleven_multilingual_v2';
 const DEFAULT_STT_MODEL = 'scribe_v1';
@@ -127,46 +125,37 @@ function ownUrl(path) {
       `refusing to send the API key to ${url.origin}: only ${ORIGIN} gets it. Nothing was sent.`
     );
   }
+  url.pathname = url.pathname.replace(/(.)\/+$/, '$1');
   return url.href;
 }
 
-async function fetchOneHop(url, init) {
-  try {
-    return await fetch(url, { ...init, redirect: 'manual' });
-  } catch (err) {
-    const { code, message } = err?.cause || {};
-    if (code !== 'ENOTSUP' || !/^redirect:\s*manual\b/i.test(message)) throw err;
+function unanswered(err) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error(
+      "this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry."
+    );
   }
-  const res = await fetch(url, { ...init, redirect: 'follow' });
-  const { origin } = new URL(res.url || url);
-  if (origin === ORIGIN) return res;
-  await res.body?.cancel();
-  throw new Error(
-    `ElevenLabs redirected this request to ${origin}, and the network followed it with your API key. ` +
-      'Revoke that key in ElevenLabs, then store a new one with `eleven auth <key>`.'
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${ORIGIN} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the API key. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
   );
 }
 
 async function send(key, url, init = {}) {
-  const { method = 'GET' } = init;
-  const request = { ...init, headers: { ...init.headers, 'xi-api-key': key } };
-  let target = url;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetchOneHop(target, request);
-    const location = REDIRECTS.includes(res.status) && res.headers.get('location');
-    if (!location) return res;
-    await res.body?.cancel();
-    const next = new URL(location, target);
-    const repeats = method === 'GET' || res.status === 307 || res.status === 308;
-    if (next.origin !== ORIGIN || !repeats) {
-      throw new Error(
-        `ElevenLabs answered ${res.status} with a redirect to ${next.origin}${next.pathname}. ` +
-          'It was not followed, so your API key went nowhere else.'
-      );
-    }
-    target = next.href;
+  try {
+    return await fetch(url, {
+      ...init,
+      headers: { ...init.headers, 'xi-api-key': key },
+      redirect: 'error',
+    });
+  } catch (err) {
+    throw unanswered(err);
   }
-  throw new Error(`ElevenLabs redirected this request more than ${MAX_REDIRECTS} times`);
 }
 
 async function api(key, method, path, { body, query } = {}) {

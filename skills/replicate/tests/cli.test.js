@@ -25,20 +25,50 @@ function legacyStore(initial, { readOnly = false } = {}) {
   };
 }
 
+const failure = (message, code) =>
+  Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error(message), { code }),
+  });
+
+const NETWORKS = {
+  browser: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: ECONNREFUSED', 'ECONNREFUSED'),
+  },
+  linked: {
+    refuses: ['manual'],
+    redirected: () => failure('net-head: EACCES', 'EACCES'),
+  },
+  host: { refuses: [], redirected: () => failure('unexpected redirect') },
+  outdated: { refuses: ['manual', 'error'] },
+};
+
 async function replicate(
   words,
-  { routes = {}, fs = nodeFs(), legacy = legacyStore(null), env = {}, stored = TOKEN } = {}
+  {
+    routes = {},
+    fs = nodeFs(),
+    legacy = legacyStore(null),
+    env = {},
+    stored = TOKEN,
+    network = 'browser',
+  } = {}
 ) {
   if (stored && !(STATE in fs.files))
     fs.writeFileSync(STATE, `${JSON.stringify({ token: stored })}\n`);
   const calls = [];
+  const { refuses, redirected } = NETWORKS[network];
   const fetch = async (url, init = {}) => {
+    const { redirect = 'follow', headers, body: sent } = init;
+    if (refuses.includes(redirect)) throw failure(`redirect: ${redirect}: ENOTSUP`, 'ENOTSUP');
     const { origin, pathname, searchParams } = new URL(url);
     const key = `${init.method || 'GET'} ${pathname.replace('/v1', '')}`;
-    calls.push({ key, origin, query: [...searchParams], headers: init.headers, body: init.body });
+    calls.push({ key, origin, redirect, query: [...searchParams], headers, body: sent });
     if (routes[key] instanceof Error) throw routes[key];
-    const [status, body] = routes[key] || [404, { detail: `no route ${key}` }];
-    return new Response(JSON.stringify(body), { status });
+    const [status, body, location] = routes[key] || [404, { detail: `no route ${key}` }];
+    if (!location) return new Response(JSON.stringify(body), { status });
+    if (redirect === 'error') throw redirected();
+    return fetch(new URL(location, url).href, init);
   };
   const r = await run('scripts/replicate.jsh', words, {
     env,
@@ -330,6 +360,88 @@ test('api keeps every --query and never sends the token to another host', async 
     is(evil.exitCode, 1);
     is(evil.calls, []);
   }
+});
+
+const AWAY = [307, null, 'https://evil.example/steal'];
+const REQUESTS = [
+  [['account'], 'GET /account', { username: 'ada' }],
+  [['models', 'list'], 'GET /models', { results: [] }],
+  [['models', 'search', 'flux'], 'GET /search', { models: [] }],
+  [['prediction', 'get', 'p1'], 'GET /predictions/p1', { id: 'p1', status: 'succeeded' }],
+  [['prediction', 'cancel', 'p1'], 'POST /predictions/p1/cancel', { id: 'p1', status: 'canceled' }],
+  [['api', 'GET', '/hardware'], 'GET /hardware', []],
+];
+
+test('every request with the token asks fetch to fail at a redirect', async () => {
+  for (const [words, route, body] of REQUESTS) {
+    const r = await replicate(words, { routes: { [route]: [200, body] } });
+    is(r.exitCode, 0, r.stderr);
+    is(
+      r.calls.map((c) => [c.key, c.headers.Authorization, c.redirect]),
+      [[route, `Bearer ${TOKEN}`, 'error']]
+    );
+  }
+  const run = await replicate(['run', 'acme/cat', '--confirm'], {
+    routes: {
+      ...RUNS,
+      'POST /predictions': [201, { id: 'p1', status: 'starting' }],
+      'GET /predictions/p1': [200, { id: 'p1', status: 'succeeded', output: 'x' }],
+    },
+  });
+  is(run.exitCode, 0, run.stderr);
+  is(
+    run.calls.map((c) => [c.key, c.redirect]),
+    [
+      ['GET /models/acme/cat', 'error'],
+      ['POST /predictions', 'error'],
+      ['GET /predictions/p1', 'error'],
+    ]
+  );
+});
+
+test('a redirect ends every command with exit 1, and no other host is asked', async () => {
+  for (const [network, reason] of [
+    ['browser', "https://api.replicate.com can't be reached, or it answered with a redirect. "],
+    ['linked', "https://api.replicate.com can't be reached, or it answered with a redirect. "],
+    ['host', 'https://api.replicate.com answered with a redirect. '],
+  ]) {
+    for (const [words, route] of REQUESTS) {
+      for (const extra of [[], ['--json']]) {
+        const r = await replicate([...words, ...extra], { network, routes: { [route]: AWAY } });
+        is(r.exitCode, 1, `${network} ${words}`);
+        is(
+          r.calls.map((c) => c.key),
+          [route]
+        );
+        is(r.stdout, '');
+        ok(r.stderr.startsWith(`replicate: ${reason}`), r.stderr);
+        ok(r.stderr.includes('no other host got the API token'), r.stderr);
+        ok(!r.stderr.includes(TOKEN));
+      }
+    }
+  }
+});
+
+test('a redirected submit is sent once, and still points to the prediction list', async () => {
+  const r = await replicate(['run', 'acme/cat', 'n=2', '--confirm', '--json'], {
+    routes: { ...RUNS, 'POST /predictions': AWAY },
+  });
+  is(r.exitCode, 1);
+  is(
+    r.calls.map((c) => c.key),
+    ['GET /models/acme/cat', 'POST /predictions']
+  );
+  is(r.stdout, '');
+  ok(r.stderr.includes('no other host got the API token'), r.stderr);
+  ok(r.stderr.includes('`replicate prediction list`'), r.stderr);
+});
+
+test('a SLICC that cannot refuse redirects sends nothing and says to update it', async () => {
+  const r = await replicate(['account', '--json'], { network: 'outdated' });
+  is(r.exitCode, 1);
+  is(r.calls, []);
+  is(r.stdout, '');
+  ok(r.stderr.includes('nothing was sent. Reload it'), r.stderr);
 });
 
 test('models search passes --limit', async () => {
