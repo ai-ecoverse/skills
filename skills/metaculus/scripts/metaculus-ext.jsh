@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // metaculus-ext.jsh — SLICC-only extensions to the `metaculus` skill that are
 // NOT expressible through the public Metaculus API. Kept in a separate binary
 // (`metaculus-ext`) so `metaculus` itself stays a clean API client.
@@ -23,18 +24,25 @@
 
 const cli     = require('sliccy:cli');
 const fmt     = require('sliccy:fmt');
-const skill   = require('sliccy:skill');
 const c       = require('sliccy:color');
 const browser = require('sliccy:browser');
+const { tokenStore } = require('./token-store.js');
 
 const API = 'https://www.metaculus.com/api';
 
 function str(v) { return typeof v === 'string' ? v : undefined; }
 function num(v, d) { const n = Number(str(v)); return Number.isFinite(n) ? n : d; }
 
-// ─── token-backed API (reuses the metaculus skill config) ────────────────────
+// ─── token-backed API (reuses the token `metaculus auth` stored) ─────────────
+const store = tokenStore({
+  fs: require('fs'),
+  os: require('os'),
+  env: process.env,
+  skill: require('sliccy:skill'),
+  warn: (msg) => cli.warn(msg, { prefix: 'metaculus-ext' }),
+});
 async function getToken() {
-  const t = process.env.METACULUS_TOKEN || ((await skill.config()) || {}).token;
+  const t = process.env.METACULUS_TOKEN || (await store.load());
   if (!t) cli.die('No API token. Run `metaculus auth <token>` first.', { prefix: 'metaculus-ext' });
   return t;
 }
@@ -280,6 +288,5 @@ async function main() {
 }
 
 await main().catch((e) => {
-  if (e?.name === 'NodeExitError') throw e;
   cli.die(e.message, { prefix: 'metaculus-ext' });
 });

@@ -10,23 +10,42 @@ CLI access to the [Metaculus](https://www.metaculus.com) forecasting API:
 browse/search questions, read detail, submit and withdraw forecasts, comment,
 and list tournaments.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `metaculus` and
+`metaculus-ext` to the `#!/usr/bin/env jsh` scripts in `scripts/`. It depends on
+`@ai-ecoverse/sliccy-browser`, which only `metaculus-ext` uses, for the
+metaculus.com tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v metaculus metaculus-ext
+```
+
 ## Setup / auth
 
 Get a personal API token from <https://www.metaculus.com/accounts/settings/>
-(API section), then store it once:
+(API section), then store it once. Have the user run this in their own
+terminal, so the token stays out of the chat:
 
 ```sh
-metaculus auth <token>        # saved to git-ignored skill config
-metaculus auth --show         # show masked stored token
+metaculus auth <token>        # stores the token for both commands
+metaculus auth --show         # shows it masked
 ```
 
-Token resolution order: `--token <t>` flag | `METACULUS_TOKEN` env var | stored
-config. Almost every endpoint requires authentication.
+The token goes to `$XDG_STATE_HOME/metaculus/auth.json`
+(`~/.local/state/metaculus/auth.json` by default), readable only by the user. A
+token that an older version kept in the skill folder moves there on first use.
+
+Token resolution order: `--token <t>` flag (`metaculus` only) |
+`METACULUS_TOKEN` env var | stored token. Almost every endpoint requires
+authentication. A failure exits non-zero with the reason on stderr, with
+`--json` too.
 
 ## Commands
 
 ```sh
-metaculus me                                   # your account profile
+metaculus me [--json]                          # your account profile
 
 # Browse / search questions (posts)
 metaculus questions [--search q] [--status open|closed|resolved|upcoming] \
@@ -95,7 +114,7 @@ though the question is still open.
   `active` vs `withdrawn`. Default `--status active` = the forecasts you're
   **currently** making; `--status withdrawn` / `all` for the rest.
 - `metaculus question <id>` includes a `my_forecast` block with `active` and a
-  human `status` ("withdrawn (auto-expired)").
+  human `status` (`active`, or `withdrawn or expired`: the API doesn't say which).
 
 Don't treat "questions I've ever forecast on and are still open" as "my current
 predictions" — most may have auto-withdrawn.
