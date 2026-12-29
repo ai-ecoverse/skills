@@ -1,0 +1,17 @@
+{
+  "name": "@ai-ecoverse/firefly",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The firefly CLI for jsh: text-to-image with Adobe Firefly Services (sizes, seeds, content class, negative prompts, custom models, downloads), on IMS client credentials. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `firefly` on PATH.",
+  "bin": {
+    "firefly": "scripts/firefly.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

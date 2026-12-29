@@ -1,6 +1,7 @@
+#!/usr/bin/env jsh
 // firefly.jsh — Adobe Firefly Services image generation CLI
-// Auth: Adobe IMS server-to-server (client_credentials) — token cached in
-// skill.config(), lives ~24h. Generate is async: submit → poll statusUrl.
+// Auth: Adobe IMS server-to-server (client_credentials) — the token lives ~24h.
+// Generate is async: submit → poll statusUrl.
 //
 // Wire format verified live 2026-07-24 against firefly-api.adobe.io/v3:
 //  • IMS token: POST ims-na1.adobelogin.com/ims/token/v3 (form-urlencoded,
@@ -15,6 +16,9 @@ const color = require('sliccy:color');
 const fmt = require('sliccy:fmt');
 const skill = require('sliccy:skill');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { randomUUID } = require('crypto');
 
 // ─── Constants ─────────────────────────────────────────────────────────────
 
@@ -98,8 +102,8 @@ ${color.bold('COMMANDS')}
     ${color.gray('--negative <text>')}        Negative prompt
     ${color.gray('--model <v>')}              image3 | image4_standard | image4_ultra | image4_custom
     ${color.gray('--custom-model <id>')}      Custom model assetId (implies --model image4_custom)
-    ${color.gray('--download [dir]')}         Download outputs (default dir /workspace)
-    ${color.gray('--json')}                   Output raw job result
+    ${color.gray('--download [dir]')}         Download outputs (default dir ~/firefly-images)
+    ${color.gray('--json')}                   Output raw job result (plus saved paths with --download)
   ${color.cyan('models')}                     List the org's trained custom models
     ${color.gray('--json')}                   Output raw response
   ${color.cyan('status <statusUrl>')}         Poll a generate job by its full status URL
@@ -109,18 +113,19 @@ ${color.bold('COMMANDS')}
 
 ${color.bold('EXAMPLES')}
   firefly login --client-id XXX --client-secret YYY
-  firefly login --from /workspace/firefly-creds.json
+  firefly login --from ~/firefly-creds.json
   firefly generate "a red panda astronaut, photorealistic" --size 1024x1024 --n 1
-  firefly generate "neon city skyline" --n 2 --content-class art --download /shared
-  firefly generate "a tiny robot watering a plant" --model image4_ultra --download /shared
+  firefly generate "neon city skyline" --n 2 --content-class art --download ~/art
+  firefly generate "a tiny robot watering a plant" --model image4_ultra --download ~/art
   firefly models
-  firefly generate "portrait in my brand style" --custom-model <assetId> --download /shared
+  firefly generate "portrait in my brand style" --custom-model <assetId> --download ~/art
   firefly generate "a calm forest" --json | jq -r '.result.outputs[0].image.url'
   firefly status "https://firefly-epo853211.adobe.io/v3/status/urn:ff:jobs:..."
 
 ${color.bold('AUTH')}
-  Run ${color.cyan('firefly login')} once. Credentials are stored in skill config; the
-  IMS access token is cached and auto-refreshed (~24h lifetime).
+  Run ${color.cyan('firefly login')} once. The credentials and the IMS access token (~24h,
+  refreshed automatically) are stored in $XDG_STATE_HOME/firefly/auth.json
+  (default ~/.local/state/firefly/).
 
 ${color.bold('MODELS')}
   ${color.gray('--model')} sets the x-model-version header. Valid: ${VALID_MODELS.join(', ')}.
@@ -138,15 +143,77 @@ ${color.bold('SIZES')}
 
 // ─── Config / token lifecycle ──────────────────────────────────────────────
 
+const CONFIG_KEYS = ['client_id', 'client_secret', 'org_id', 'scopes', 'access_token', 'token_expires_at'];
+let loadedConfig;
+
+function homeDir() {
+  return process.env.HOME || os.homedir();
+}
+
+function stateDir() {
+  return `${process.env.XDG_STATE_HOME || `${homeDir()}/.local/state`}/firefly`;
+}
+
+function stateFile() {
+  return `${stateDir()}/auth.json`;
+}
+
+async function writeConfig(config) {
+  const dir = stateDir();
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+  const file = stateFile();
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  loadedConfig = config;
+}
+
+async function migrateLegacyConfig() {
+  let legacy;
+  try {
+    legacy = (await skill.config()) || {};
+  } catch {
+    return {};
+  }
+  if (!legacy.client_id || !legacy.client_secret) return {};
+  const moved = Object.fromEntries(CONFIG_KEYS.map((key) => [key, legacy[key] ?? null]));
+  await writeConfig(moved);
+  try {
+    await skill.config(Object.fromEntries(CONFIG_KEYS.map((key) => [key, null])));
+  } catch (err) {
+    cli.warn(`moved the credentials to ${stateFile()} but could not clear the old skill config: ${err.message}`, { prefix: 'firefly' });
+  }
+  return moved;
+}
+
 async function loadConfig() {
-  // MUST await before the `|| {}` fallback: skill.config() returns a Promise,
-  // which is always truthy, so `skill.config() || {}` never falls back to {}.
-  return (await skill.config()) || {};
+  if (loadedConfig) return loadedConfig;
+  const file = stateFile();
+  let text;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') cli.die(`cannot read ${file}: ${err.message}`, { prefix: 'firefly' });
+    loadedConfig = await migrateLegacyConfig();
+    return loadedConfig;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    loadedConfig = parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    cli.die(`${file} is not valid JSON. Delete it and run: firefly login`, { prefix: 'firefly' });
+  }
+  return loadedConfig;
 }
 
 async function saveConfig(updates) {
-  const cur = await loadConfig();
-  await skill.config({ ...cur, ...updates });
+  await writeConfig({ ...(await loadConfig()), ...updates });
 }
 
 /** Exchange client_credentials for an IMS bearer token. Throws on failure. */
@@ -220,24 +287,38 @@ function shortJobId(jobId) {
 }
 
 async function downloadOutputs(outputs, dir, jobId) {
-  const target = dir && typeof dir === 'string' ? dir : '/workspace';
-  try { await fs.promises.mkdir(target, { recursive: true }); } catch { /* exists */ }
+  const target = typeof dir === 'string' && dir ? dir : `${homeDir()}/firefly-images`;
   const saved = [];
   const short = shortJobId(jobId);
   for (let i = 0; i < outputs.length; i++) {
-    const url = outputs[i]?.image?.url;
-    if (!url) continue;
-    const res = await fetch(url);
-    if (!res.ok) {
-      cli.warn(`Failed to download output ${i + 1} (${res.status})`);
-      continue;
+    const file = path.join(target, `firefly-${short}-${i + 1}.png`);
+    try {
+      const url = outputs[i]?.image?.url;
+      if (!url) throw new Error('no image URL');
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await fs.promises.mkdir(target, { recursive: true });
+      await fs.promises.writeFile(file, Buffer.from(await res.arrayBuffer()));
+      saved.push(file);
+    } catch (err) {
+      cli.warn(`could not save output ${i + 1}: ${err.message}`, { prefix: 'firefly' });
+      saved.push(null);
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    const path = `${target.replace(/\/$/, '')}/firefly-${short}-${i + 1}.png`;
-    await fs.promises.writeFile(path, buf);
-    saved.push(path);
   }
   return saved;
+}
+
+async function report(body, flags, { statusUrl, jobId, model }) {
+  const result = body.result || body;
+  const saved = flags.download == null
+    ? null
+    : await downloadOutputs(result.outputs || [], flags.download, jobId);
+  if (flags.json) cli.out(saved ? { ...body, saved } : body);
+  else printOutputs(result, saved, model);
+  const failed = saved ? saved.filter((file) => !file).length : 0;
+  if (failed) {
+    cli.die(`${failed} of ${saved.length} images were not saved. Retry within ~1h with: firefly status "${statusUrl}" --download`, { prefix: 'firefly' });
+  }
 }
 
 function printOutputs(result, savedPaths, model) {
@@ -296,7 +377,7 @@ async function cmdLogin(flags) {
     let raw;
     try {
       raw = await fs.promises.readFile(flags.from, 'utf8');
-    } catch (err) {
+    } catch {
       cli.die(`Could not read --from file: ${flags.from}`, { prefix: 'firefly' });
     }
     let creds;
@@ -324,7 +405,6 @@ async function cmdLogin(flags) {
   try {
     tok = await exchangeToken(clientId, clientSecret, scopes);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(`Credential verification failed. ${err.message}`, { prefix: 'firefly' });
   }
 
@@ -424,15 +504,7 @@ async function cmdGenerate(positional, flags) {
 
   const final = await pollStatus(statusUrl, headers);
 
-  if (flags.json) { cli.out(final); return; }
-
-  const result = final.result || final;
-  let saved = null;
-  if (flags.download != null) {
-    const dir = typeof flags.download === 'string' ? flags.download : '/workspace';
-    saved = await downloadOutputs(result.outputs || [], dir, final.jobId || job.jobId);
-  }
-  printOutputs(result, saved, model);
+  await report(final, flags, { statusUrl, jobId: final.jobId || job.jobId, model });
 }
 
 async function cmdStatus(positional, flags) {
@@ -453,7 +525,6 @@ async function cmdStatus(positional, flags) {
   try {
     body = await pollStatus(statusUrl, headers);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     const msg = String(err?.message || err);
     if (/\(401\)|\(403\)/.test(msg)) {
       cli.die(`Firefly auth error. Run: firefly login`, { prefix: 'firefly' });
@@ -461,15 +532,7 @@ async function cmdStatus(positional, flags) {
     cli.die(msg, { prefix: 'firefly' });
   }
 
-  if (flags.json) { cli.out(body); return; }
-
-  const result = body.result || body;
-  let saved = null;
-  if (flags.download != null) {
-    const dir = typeof flags.download === 'string' ? flags.download : '/workspace';
-    saved = await downloadOutputs(result.outputs || [], dir, body.jobId);
-  }
-  printOutputs(result, saved);
+  await report(body, flags, { statusUrl, jobId: body.jobId });
 }
 
 async function cmdModels(flags) {
@@ -548,6 +611,5 @@ try {
       cli.die(`Unknown command: ${cmd}\nRun: firefly --help`, { prefix: 'firefly' });
   }
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw — CLAUDE.md §6
   cli.die(err?.message || String(err), { prefix: 'firefly' });
 }
