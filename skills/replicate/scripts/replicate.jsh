@@ -1,53 +1,13 @@
+#!/usr/bin/env jsh
 // replicate.jsh — Replicate.com CLI client.
-//
-// Auth (priority order): --token flag | REPLICATE_API_TOKEN env | skill config
-// Store a token with: replicate auth login <token>
-//
-// USAGE
-//   replicate auth login <token>         Store API token in skill config
-//   replicate auth logout                Remove stored token
-//   replicate auth token                 Show masked stored token
-//
-//   replicate account                    Authenticated account info (GET /v1/account)
-//
-//   replicate model get <owner/name>     Model details
-//   replicate model versions <owner/name>    List versions
-//   replicate model schema <owner/name>  Input/output schema from OpenAPI spec
-//   replicate models list [--cursor c]   List public models (paginated)
-//   replicate models search <query>      Search public models (beta)
-//
-//   replicate prediction get <id>        Prediction details
-//   replicate prediction list            Your predictions (paginated)
-//   replicate prediction cancel <id>     Cancel a running prediction
-//
-//   replicate training get <id>          Training details
-//   replicate training list              Your trainings
-//
-//   replicate deployment list            Your deployments
-//
-//   replicate hardware list              Available hardware SKUs
-//
-//   replicate collections list           Curated model collections
-//   replicate collections get <slug>     Models in a collection
-//
-//   replicate run <owner/name[:version]> [key=value ...] --confirm
-//     Flags: --confirm (required to actually POST)  --dry-run (print request, no POST)
-//            --json  --no-wait  --version <id>  --token <t>
-//     Input values: strings, numbers, booleans (true/false), or JSON (values starting
-//     with { or [). Force a type with key:TYPE=value suffixes:
-//       prompt:str=00123   → string "00123" (keep leading zeros, prevent number coercion)
-//       steps:num=5        → number 5
-//       flag:bool=false    → boolean false
-//       opts:json={"k":1}  → object { k: 1 }
-//
-//   replicate api <METHOD> <path> [--data '<json>'] [--query k=v]
-//     Raw authenticated HTTP call. METHOD defaults to GET.
-//     Absolute URLs must target https://api.replicate.com (credential leak guard).
 
 const cli   = require('sliccy:cli');
 const fmt   = require('sliccy:fmt');
 const skill = require('sliccy:skill');
 const c     = require('sliccy:color');
+const fs    = require('fs');
+const os    = require('os');
+const { randomUUID } = require('crypto');
 
 const BASE = 'https://api.replicate.com/v1';
 
@@ -57,16 +17,78 @@ const BASE = 'https://api.replicate.com/v1';
  *  only return a value when it's actually a string. */
 function str(v) { return typeof v === 'string' ? v : undefined; }
 
+function asList(v) { return v === undefined ? [] : Array.isArray(v) ? v : [v]; }
+
 // ─── config ──────────────────────────────────────────────────────────────────
 
+let loadedConfig;
+
+function stateDir() {
+  const base = process.env.XDG_STATE_HOME || `${process.env.HOME || os.homedir()}/.local/state`;
+  return `${base}/replicate`;
+}
+
+function stateFile() {
+  return `${stateDir()}/auth.json`;
+}
+
+async function writeConfig(config) {
+  const dir = stateDir();
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  await fs.promises.chmod(dir, 0o700);
+  const file = stateFile();
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    await fs.promises.rename(tmp, file);
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  loadedConfig = config;
+}
+
+async function migrateLegacyConfig() {
+  let legacy;
+  try {
+    legacy = (await skill.config()) || {};
+  } catch {
+    return {};
+  }
+  if (!legacy.token) return {};
+  const moved = { token: legacy.token };
+  await writeConfig(moved);
+  try {
+    await skill.config({ token: null });
+  } catch (err) {
+    cli.warn(`moved the token to ${stateFile()} but could not clear the old skill config: ${err.message}`);
+  }
+  return moved;
+}
+
 async function loadConfig() {
-  // skill.config() returns a Promise — always await before `|| {}`.
-  return (await skill.config()) || {};
+  if (loadedConfig) return loadedConfig;
+  const file = stateFile();
+  let text;
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw new Error(`cannot read ${file}: ${err.message}`);
+    loadedConfig = await migrateLegacyConfig();
+    return loadedConfig;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${file} is not valid JSON. Delete it and run: replicate auth login <token>`);
+  }
+  loadedConfig = parsed && typeof parsed === 'object' ? parsed : {};
+  return loadedConfig;
 }
 
 async function saveConfig(updates) {
-  const cur = await loadConfig();
-  await skill.config({ ...cur, ...updates });
+  await writeConfig({ ...(await loadConfig()), ...updates });
 }
 
 async function getToken(explicit) {
@@ -93,7 +115,7 @@ async function getToken(explicit) {
  * path:   e.g. '/account' or full URL
  * opts.body:    JS object → sent as JSON
  * opts.headers: extra headers (e.g. Prefer)
- * opts.query:   object merged into query string
+ * opts.query:   object or [key, value] pairs merged into query string
  * Returns parsed JSON or throws with the API error message.
  */
 async function api(token, method, path, { body, headers: extraHeaders, query } = {}) {
@@ -314,17 +336,20 @@ async function cmdAuth(positional, flags) {
       process.stderr.write(c.yellow('Warning: token does not start with r8_ — verify it is a valid Replicate API token.\n'));
     }
     await saveConfig({ token });
-    return console.log(c.green('✓ API token saved to skill config.'));
+    if (flags.json) return cli.out({ stored: true });
+    return console.log(c.green('✓ API token saved.'));
   }
   if (sub === 'logout') {
     const cfg = await loadConfig();
-    if (!cfg.token) return console.log(c.dim('No token stored.'));
-    await saveConfig({ token: undefined });
-    return console.log(c.green('✓ Token removed from skill config.'));
+    const had = Boolean(cfg.token);
+    if (had) await saveConfig({ token: undefined });
+    if (flags.json) return cli.out({ stored: false, removed: had });
+    return console.log(had ? c.green('✓ Token removed.') : c.dim('No token stored.'));
   }
   if (sub === 'token' || sub === 'status' || sub === 'show') {
     const cfg = await loadConfig();
     const t = cfg.token;
+    if (flags.json) return cli.out({ stored: Boolean(t), token: t ? `${t.slice(0, 6)}…${t.slice(-4)}` : null });
     if (!t) return console.log(c.dim('No token stored. Run: replicate auth login <token>'));
     return console.log(`Stored token: ${c.cyan(t.slice(0, 6))}…${c.dim(t.slice(-4))}`);
   }
@@ -332,6 +357,7 @@ async function cmdAuth(positional, flags) {
   const cfg = await loadConfig();
   const stored = !!cfg.token;
   const envSet = !!process.env.REPLICATE_API_TOKEN;
+  if (flags.json) return cli.out({ stored, env: envSet });
   console.log('');
   console.log(`  ${c.dim('token stored')}  ${stored ? c.green('yes') : c.dim('no')}`);
   console.log(`  ${c.dim('env var set')}   ${envSet  ? c.green('yes') : c.dim('no')}`);
@@ -644,14 +670,14 @@ async function cmdRun(token, positional, flags) {
   if (!flags.confirm) {
     const modelLabel = `${owner}/${name}` + (versionId ? ` (v:${versionId.slice(0, 16)}…)` : '');
     if (flags.json) {
-      // In JSON mode emit to stderr so stdout stays valid JSON
-      process.stderr.write(JSON.stringify({
+      cli.out({
         preview: true,
+        submitted: false,
         model: modelLabel,
         endpoint: `POST https://api.replicate.com/v1${endpoint}`,
         body: reqBody,
         message: 'Pass --confirm to create this prediction.',
-      }) + '\n');
+      });
     } else {
       console.log('');
       console.log(c.yellow('  Preview — no prediction created yet.'));
@@ -689,7 +715,6 @@ async function cmdRun(token, positional, flags) {
     prediction = await pollPrediction(token, prediction);
   }
 
-  // Fix: in JSON mode emit the prediction object but still exit nonzero on failure
   if (flags.json) {
     cli.out(prediction);
     if (prediction.status !== 'succeeded') process.exit(1);
@@ -719,7 +744,7 @@ async function cmdApi(token, positional, flags) {
   } else {
     path = positional[0];
   }
-  if (!path) return cli.die('usage: replicate api [METHOD] <path-or-url> [--data <json>] [--query k=v]');
+  if (!path) return cli.die('usage: replicate api [METHOD] <path-or-url> [--data <json>] [--query k=v ...]');
 
   let body;
   const rawData = str(flags.data) || str(flags.d);
@@ -727,12 +752,10 @@ async function cmdApi(token, positional, flags) {
     try { body = JSON.parse(rawData); } catch { body = rawData; }
   }
 
-  const query = {};
-  const queryFlag = str(flags.query) || str(flags.q);
-  if (queryFlag) {
-    const [k, ...rest] = queryFlag.split('=');
-    query[k] = rest.join('=');
-  }
+  const query = asList(flags.query).map((q) => {
+    const [k, ...rest] = String(q).split('=');
+    return [k, rest.join('=')];
+  });
 
   const result = await api(token, method, path, { body, query });
   cli.out(result);
@@ -744,7 +767,8 @@ const HELP = `
 replicate — Replicate.com CLI client
 
 USAGE
-  replicate auth login <token>         Store API token in skill config
+  replicate auth                       Show whether a token is stored or in the environment
+  replicate auth login <token>         Store API token
   replicate auth logout                Remove stored token
   replicate auth token                 Show masked stored token
 
@@ -754,7 +778,7 @@ USAGE
   replicate model versions <owner/name>    List versions
   replicate model schema <owner/name>  Input/output schema
   replicate models list                List public models (first page)
-  replicate models search <query>      Search public models (beta)
+  replicate models search <query> [--limit n]   Search public models (beta)
 
   replicate prediction get <id>        Prediction details
   replicate prediction list            Your predictions
@@ -787,14 +811,15 @@ USAGE
            --version <id> (override version)  --token <t>
            --confirm  --dry-run
 
-  replicate api [METHOD] <path-or-url> [--data '<json>'] [--query k=v]
+  replicate api [METHOD] <path-or-url> [--data '<json>'] [--query k=v ...]
     Authenticated raw API call. METHOD defaults to GET.
     Absolute URLs must target https://api.replicate.com (credential leak guard).
     Example: replicate api /account
     Example: replicate api GET /models/stability-ai/sdxl
 
 AUTH
-  Token priority: --token <t>  |  REPLICATE_API_TOKEN env  |  stored config
+  Token priority: --token <t>  |  REPLICATE_API_TOKEN env  |  stored token
+  Stored in $XDG_STATE_HOME/replicate/auth.json (default ~/.local/state/replicate/)
   Get a token at https://replicate.com/account/api-tokens
 
 FLAGS
@@ -904,12 +929,10 @@ async function main() {
         return cli.die(`unknown command: ${cmd}\nRun 'replicate --help' for usage.`);
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err; // mandatory re-throw
     cli.die(err.message + (err.status ? ` (HTTP ${err.status})` : ''), { prefix: 'replicate' });
   }
 }
 
 await main().catch((e) => {
-  if (e?.name === 'NodeExitError') throw e;
-  require('sliccy:cli').die(e.message, { prefix: 'replicate' });
+  cli.die(e.message, { prefix: 'replicate' });
 });

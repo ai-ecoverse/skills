@@ -15,7 +15,17 @@ allowed-tools: bash
 # Replicate — CLI Client for Replicate.com
 
 Run AI models, manage predictions and trainings, and interact with the full
-Replicate HTTP API from the shell via the `replicate` script.
+Replicate HTTP API from the shell with the `replicate` command.
+
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `replicate` to the
+`#!/usr/bin/env jsh` script `scripts/replicate.jsh`. It needs no other package.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+which replicate
+```
 
 ## Step 1: Authenticate
 
@@ -36,9 +46,13 @@ export REPLICATE_API_TOKEN=r8_<your-token>
 The script resolves the token in priority order:
 1. `--token <t>` flag on the command
 2. `REPLICATE_API_TOKEN` environment variable
-3. Config stored by `replicate auth login`
+3. Token stored by `replicate auth login`
 
-**Never commit the token.** It is stored in `scripts/.config` which is git-ignored.
+The stored token is in `$XDG_STATE_HOME/replicate/auth.json` (default
+`~/.local/state/replicate/`, directory 0700, file 0600), outside the package folder, so
+an update keeps you logged in. A token an older version saved in `scripts/.config` moves
+there on first use. `replicate auth` says whether one is stored, `replicate auth token`
+prints it masked, and `replicate auth logout` removes it.
 
 ## Step 2: Choose What to Do
 
@@ -48,7 +62,7 @@ The script resolves the token in priority order:
 Use `--dry-run` to inspect the resolved request without submitting it.
 
 ```bash
-# Preview what would be submitted (no prediction created)
+# Preview what would be submitted (no prediction created; with --json: {"preview": true, "submitted": false, …})
 replicate run black-forest-labs/flux-schnell prompt="a photo of a cat astronaut"
 
 # Actually create the prediction
@@ -108,7 +122,7 @@ replicate models list
 
 # Search models (beta — uses /v1/search)
 replicate models search "flux lora portrait"
-replicate models search "text to speech"
+replicate models search "text to speech" --limit 20    # default 10
 ```
 
 ### Manage predictions
@@ -168,7 +182,12 @@ replicate api /models/stability-ai/sdxl/versions
 
 # POST with a JSON body
 replicate api POST /predictions --data '{"version":"...","input":{"prompt":"test"}}'
+
+# Query parameters: repeat --query
+replicate api /search --query query=flux --query limit=5
 ```
+
+`replicate api POST` has no `--confirm` gate: a `POST /predictions` bills at once.
 
 Absolute URLs passed to `replicate api` must target `https://api.replicate.com`.
 Any other host is rejected to prevent the bearer token being sent elsewhere.
