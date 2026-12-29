@@ -106,5 +106,5 @@ intent --intent "what is the main heading?"
 
 - **Tests:** `tests/*.test.js`, run with SLICC's `tst` (CI copies the skill onto a live leader and runs them).
 - **Dependencies:** `package.json` pins `@ai-ecoverse/kev.js` and `onnxruntime-web` exactly; Renovate proposes the updates. The runtime reads both versions from it, so a bump needs no other change. Run `intent pull` again after one.
-- **Evals:** `evals/harness` holds the goals and arms for `tools/harness-evals`; a push to the PR starts a hosted round.
+- **Evals:** `evals/harness` holds the goals and arms for `tools/harness-evals`. That harness needs a SLICC 6 leader, so CI doesn't run it any more; the evals are to move to a SLICC 7 runner (#430).
 - **Benchmark driver:** `intent-arm` drives both. See [references/evals.md](references/evals.md).
