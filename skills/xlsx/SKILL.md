@@ -125,16 +125,25 @@ excel ls [path]                       List a folder (root if omitted)
 excel info <path|id>                  Metadata for a file or folder
 excel search <query>                  Search your OneDrive
 excel download <path|id> [--out F]    Download a file (default: same name locally)
-excel upload <localfile> [remotepath] Upload/replace a file (default: /<basename>)
-excel new <remotepath.xlsx> --data S  Build a workbook (via xlsx) and upload it
+excel upload <localfile> [remotepath] Upload a file (default: /<basename>); --confirm to replace one
+excel new <remotepath.xlsx> --data S  Build a workbook (via xlsx) and upload it; --confirm to replace one
 excel mkdir <path>                    Create a folder
-excel rm <path|id>                    Delete a file or folder
+excel rm <path|id> --confirm          Delete a file, or a folder with all it holds
 excel open <path|id>                  Open the item in the browser (Excel for the Web)
 excel whoami                          Signed-in account + token expiry
 excel token [--refresh]               The token's account, expiry and scopes
 ```
 
 Every command takes `--json`.
+
+### Deleting and replacing need `--confirm`
+Without `--confirm`, `excel rm`, and `excel upload` / `excel new` onto a file that
+already exists, change nothing: they show the item at stake (name, kind, size,
+child count of a folder, id) and exit 1. With `--json` the preview is
+`{ "dryRun": true, "action": "delete" | "replace", "item": {…} }` on stdout. Show it
+to the user, and add `--confirm` only once they agree. `rm` prints the exact command
+to run, by item id, so it deletes the item that was shown. A new file needs no
+`--confirm`, and `rm` never deletes the root of the drive.
 
 ### Addressing
 Targets are drive **paths** (`/Reports/Q3.xlsx`, `Q3.xlsx`) or item **IDs**.
@@ -165,7 +174,8 @@ excel ls /Reports
 excel download /Reports/Q3.xlsx --out ./q3.xlsx   # then: xlsx read ./q3.xlsx
 xlsx set-cell ./q3.xlsx B2 99 --number
 xlsx read ./q3.xlsx --range A1:B5                  # verify the edit before uploading
-excel upload ./q3.xlsx /Reports/Q3.xlsx           # replace in place
+excel upload ./q3.xlsx /Reports/Q3.xlsx           # shows the file it would replace, exits 1
+excel upload ./q3.xlsx /Reports/Q3.xlsx --confirm # replace in place
 excel new /Reports/new.xlsx --data '[["Name","Value"],["foo",42]]'
 excel open /Reports/Q3.xlsx                       # edit in Excel for the Web
 ```

@@ -269,9 +269,13 @@ test('upload PUTs the bytes, and download writes them', async () => {
   );
   is(up.exitCode, 0, up.stderr);
   is(JSON.parse(up.stdout), item);
-  is(up.api.seen[0].call, put);
-  is(Array.from(up.api.seen[0].body), Array.from(BOOK));
-  is(up.api.seen[0].headers['Content-Type'], 'application/octet-stream');
+  is(
+    up.api.seen.map((s) => s.call),
+    [`GET ${GRAPH}/me/drive/root:/R%26D/Q3.xlsx?${SELECT}`, put],
+    'a new file needs no --confirm'
+  );
+  is(Array.from(up.api.seen[1].body), Array.from(BOOK));
+  is(up.api.seen[1].headers['Content-Type'], 'application/octet-stream');
   const [create] = up.tab.calls;
   is(create.slice(0, 2), ['xlsx', 'create']);
   is(create.slice(3), ['--data', "[['it's']]", '--sheet', 'S 1']);
@@ -301,7 +305,7 @@ test('a boolean flag before the target does not swallow it', async () => {
   is(JSON.parse(r.stdout), { id: '01ABC', name: 'a' });
 });
 
-test('open passes the URL as one argument, and rm and open report with --json', async () => {
+test('open passes the URL as one argument, and reports with --json', async () => {
   const webUrl = "https://x.test/it's?a=1&b=$(id)";
   const open = await excel(['open', 'Q3.xlsx', '--json'], {
     answers: {
@@ -311,10 +315,133 @@ test('open passes the URL as one argument, and rm and open report with --json', 
   is(open.exitCode, 0, open.stderr);
   is(open.tab.calls, [['playwright-cli', 'open', webUrl]]);
   is(JSON.parse(open.stdout), { name: 'Q3.xlsx', webUrl });
-  const rm = await excel(['rm', 'old.xlsx', '--json'], {
-    answers: { [`DELETE ${GRAPH}/me/drive/root:/old.xlsx`]: {} },
-  });
-  is(JSON.parse(rm.stdout), { deleted: 'old.xlsx' });
+});
+
+const FOLDER = {
+  id: '01FOLDER!7',
+  name: 'Reports',
+  size: 2048,
+  folder: { childCount: 3 },
+  webUrl: 'https://x.test/Reports',
+  lastModifiedDateTime: '2026-01-02T03:04:05Z',
+};
+const meta = (rel, fields = SELECT) => `GET ${GRAPH}/me/drive/root:/${rel}?${fields}`;
+const calls = (r) => r.api.seen.map((s) => s.call);
+const REMOVE = {
+  [meta('Reports', `${SELECT},root`)]: FOLDER,
+  [`DELETE ${GRAPH}/me/drive/items/01FOLDER!7`]: {},
+  [`DELETE ${GRAPH}/me/drive/root:/Reports`]: {},
+};
+
+test('rm without --confirm shows the item, sends no DELETE and exits 1', async () => {
+  for (const name of ['rm', 'del', 'delete']) {
+    const r = await excel([name, '/Reports'], { answers: REMOVE });
+    is(calls(r), [meta('Reports', `${SELECT},root`)]);
+    is(r.exitCode, 1);
+    for (const fact of ['would delete', 'dir', 'Reports', '3 item(s)', '2.0KB', '01FOLDER!7'])
+      ok(r.stdout.includes(fact), fact);
+    ok(r.stderr.includes("excel rm --id '01FOLDER!7' --confirm"), r.stderr);
+  }
+  const json = await excel(['rm', '/Reports', '--json'], { answers: REMOVE });
+  is(calls(json), [meta('Reports', `${SELECT},root`)]);
+  is(json.exitCode, 1);
+  is(JSON.parse(json.stdout), { dryRun: true, action: 'delete', item: FOLDER });
+});
+
+test('rm --confirm deletes the item it looked up, by id', async () => {
+  const r = await excel(['rm', '/Reports', '--confirm', '--json'], { answers: REMOVE });
+  is(r.exitCode, 0, r.stderr);
+  is(calls(r), [meta('Reports', `${SELECT},root`), `DELETE ${GRAPH}/me/drive/items/01FOLDER!7`]);
+  is(JSON.parse(r.stdout), { deleted: '/Reports', id: '01FOLDER!7', name: 'Reports' });
+});
+
+test('rm --confirm refuses the root of the drive, a second target and a missing item', async () => {
+  const root = { ...FOLDER, name: 'root', root: {} };
+  const answers = {
+    [`GET ${GRAPH}/me/drive/root?${SELECT},root`]: root,
+    [`DELETE ${GRAPH}/me/drive/root`]: {},
+    [`DELETE ${GRAPH}/me/drive/items/01FOLDER!7`]: {},
+    [`DELETE ${GRAPH}/me/drive/root:/My`]: {},
+    [`DELETE ${GRAPH}/me/drive/root:/gone.xlsx`]: {},
+  };
+  for (const [words, why] of [
+    [['/'], 'the root of the drive'],
+    [['My', 'File.xlsx'], 'takes one target'],
+    [['gone.xlsx'], 'graph 404'],
+  ]) {
+    const r = await excel(['rm', ...words, '--confirm', '--json'], { answers });
+    is(r.exitCode, 1, why);
+    ok(r.stderr.includes(why), r.stderr);
+    is(r.stdout, '');
+    is(
+      calls(r).filter((call) => !call.startsWith('GET ')),
+      []
+    );
+  }
+});
+
+test('upload and new replace an existing file only with --confirm', async () => {
+  const old = { ...FOLDER, id: 'I1', name: 'Q3.xlsx', folder: undefined, file: {} };
+  const put = `PUT ${GRAPH}/me/drive/root:/Q3.xlsx:/content?${SELECT}`;
+  const answers = { [meta('Q3.xlsx')]: old, [put]: { id: 'I1', name: 'Q3.xlsx', size: 6 } };
+  const dir = tempDir();
+  try {
+    const local = path.join(dir, 'Q3.xlsx');
+    fs.writeFileSync(local, BOOK);
+    for (const words of [
+      ['upload', local],
+      ['new', 'Q3.xlsx', '--data', '[]'],
+    ]) {
+      const held = await excel(words, { answers });
+      is(calls(held), [meta('Q3.xlsx')]);
+      is(held.exitCode, 1);
+      for (const fact of ['would replace', 'Q3.xlsx', '2.0KB', '(6B)'])
+        ok(held.stdout.includes(fact), fact);
+      ok(held.stderr.includes('--confirm'), held.stderr);
+      const json = await excel([...words, '--json'], { answers });
+      is(json.exitCode, 1);
+      is(JSON.parse(json.stdout), {
+        dryRun: true,
+        action: 'replace',
+        item: JSON.parse(JSON.stringify(old)),
+      });
+      const sent = await excel([...words, '--confirm', '--json'], { answers });
+      is(sent.exitCode, 0, sent.stderr);
+      is(calls(sent), [put]);
+      is(JSON.parse(sent.stdout).id, 'I1');
+    }
+    const folder = await excel(['upload', local, '/Reports'], {
+      answers: { [meta('Reports')]: FOLDER },
+    });
+    is(folder.exitCode, 1);
+    ok(folder.stderr.includes('/Reports is a folder'), folder.stderr);
+    is(calls(folder), [meta('Reports')]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('upload stops when it cannot tell whether the file exists', async () => {
+  const tab = browser();
+  const seen = [];
+  const dir = tempDir();
+  try {
+    const local = path.join(dir, 'Q3.xlsx');
+    fs.writeFileSync(local, BOOK);
+    const r = await run('scripts/excel.jsh', ['upload', local], {
+      modules: { 'sliccy:exec': tab.exec, child_process: tab.child_process },
+      env: { HOME: dir, EXCEL_GRAPH_TOKEN: TOKEN },
+      fetch: async (_url, { method }) => {
+        seen.push(method);
+        return Response.json({ error: { code: 'busy' } }, { status: method === 'GET' ? 503 : 200 });
+      },
+    });
+    is(r.exitCode, 1);
+    ok(r.stderr.includes('graph 503'), r.stderr);
+    is(seen, ['GET']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('token shows the account, and only --reveal prints the token', async () => {
