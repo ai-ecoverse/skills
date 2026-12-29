@@ -627,7 +627,37 @@ async function cmdCollectionsGet(token, slug, flags) {
   console.log(fmt.table(rows));
 }
 
+const RUN_FLAGS = [...SWITCHES, 'version', 'token'];
+
+function refuseStrayFlags(flags) {
+  const stray = Object.keys(flags).filter((name) => !RUN_FLAGS.includes(name));
+  if (!stray.length) return;
+  const typed = stray.map((name) => (name.length === 1 ? `-${name}` : `--${name}`)).join(', ');
+  throw new Error(
+    `replicate run does not know ${typed}. Nothing was sent.\n` +
+    `  Write model inputs as key=value, without dashes: ${stray[0]}=<value>`
+  );
+}
+
+function unsettled(message) {
+  return `${message}\n  The request was sent once and not retried: the prediction may still have been created and billed. ` +
+    'Look for it with `replicate prediction list` before you run this again.';
+}
+
+async function createPrediction(token, endpoint, options) {
+  let prediction;
+  try {
+    prediction = await api(token, 'POST', endpoint, options);
+  } catch (err) {
+    if (err.status < 500) throw err;
+    throw new Error(unsettled(err.message + (err.status ? ` (HTTP ${err.status})` : '')));
+  }
+  if (!prediction?.id) throw new Error(unsettled('Replicate answered without a prediction id'));
+  return prediction;
+}
+
 async function cmdRun(token, positional, flags) {
+  refuseStrayFlags(flags);
   // positional[0] = owner/name[:version], rest = key=value inputs
   const ref = positional[0];
   if (!ref) return cli.die(
@@ -714,7 +744,7 @@ async function cmdRun(token, positional, flags) {
   // Progress always goes to stderr so stdout in --json mode stays clean JSON
   console.error(c.dim(`Creating prediction for ${owner}/${name}${versionId ? ` (v:${versionId.slice(0, 12)}…)` : ''}…`));
 
-  let prediction = await api(token, 'POST', endpoint, {
+  let prediction = await createPrediction(token, endpoint, {
     body: reqBody,
     headers: preferHeader,
   });
@@ -730,7 +760,15 @@ async function cmdRun(token, positional, flags) {
 
   // If the Prefer: wait=60 sync response didn't finish, poll
   if (!TERMINAL_STATES.has(prediction.status)) {
-    prediction = await pollPrediction(token, prediction);
+    const { id } = prediction;
+    try {
+      prediction = await pollPrediction(token, prediction);
+    } catch (err) {
+      throw new Error(
+        `${err.message}${err.status ? ` (HTTP ${err.status})` : ''}\n` +
+        `  Prediction ${id} was created and may be billed. Follow it with \`replicate prediction get ${id}\`; do not run this again.`
+      );
+    }
   }
 
   if (flags.json) {
@@ -816,6 +854,9 @@ USAGE
     Create a prediction and wait for output.
     --confirm is required to actually POST (prevents accidental billable runs).
     --dry-run prints the resolved request body and exits without POSTing.
+    It is submitted once. After a 5xx or a dropped connection the prediction may exist
+    and be billed: check \`replicate prediction list\` before you run it again.
+    Inputs are key=value. Any other --flag (--prompt x) exits 1 and submits nothing.
 
     Input values are auto-coerced: numbers, booleans (true/false), JSON ({...}/[...]),
     or strings. Use key:TYPE=value to force a specific type:
