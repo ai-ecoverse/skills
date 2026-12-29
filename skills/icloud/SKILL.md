@@ -26,7 +26,7 @@ This skill is an npm package: `package.json` `bin` maps `icloud` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which icloud
+command -v icloud
 ```
 
 ## Prerequisites

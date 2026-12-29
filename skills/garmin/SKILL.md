@@ -27,7 +27,7 @@ This skill is an npm package: `package.json` `bin` maps `garmin` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which garmin
+command -v garmin
 ```
 
 ## Usage

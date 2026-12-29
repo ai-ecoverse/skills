@@ -21,7 +21,7 @@ This skill is an npm package: `package.json` `bin` maps `eleven`, `say-11` and `
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which eleven say-11 hear-11
+command -v eleven say-11 hear-11
 ```
 
 Playback uses `afplay`, which SLICC 7 has (`@ai-ecoverse/slicc-audio`). It plays in SLICC's tab,

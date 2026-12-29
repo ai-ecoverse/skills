@@ -31,7 +31,7 @@ scripts are not commands by themselves (measured on slicc-agent 8.13.0, with the
 
 ```bash
 cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: aem, aem-ext
-which aem aem-ext
+command -v aem aem-ext
 ```
 
 Outside SLICC 7, `npm install -g` this folder and run the commands with slicc-jsh.

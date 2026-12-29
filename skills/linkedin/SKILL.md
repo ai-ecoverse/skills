@@ -17,7 +17,7 @@ This skill is an npm package: `package.json` `bin` maps `linkedin` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which linkedin
+command -v linkedin
 ```
 
 Settings and watch state live in `$XDG_STATE_HOME/linkedin` (else

@@ -24,7 +24,7 @@ This skill is an npm package: `package.json` `bin` maps `aem-edge-functions` to 
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which aem-edge-functions
+command -v aem-edge-functions
 ```
 
 The IMS and CDN hosts don't answer a browser page, so SLICC needs slicc-extension or a

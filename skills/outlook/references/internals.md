@@ -41,6 +41,8 @@ browser, and the request is replayed **exactly once**. Never a loop.
 - If re-extraction yields the *same* token, `reacquireToken()` returns `null` and the
   original HTTP error is surfaced — replaying with a token that just failed is
   pointless, and a permanently unauthorised session must still fail loudly.
+  A token from the plaintext cache that was just rejected is skipped, so the retry
+  captures one from the network instead.
 - `effectiveToken()` routes the remaining calls of a multi-request command straight
   to the replacement, so only the first one pays for the retry.
 - Replaying a POST is safe: 401/403 means the request was rejected before it was

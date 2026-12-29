@@ -21,7 +21,7 @@ no network or package download is needed at runtime.
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>   # or: pnpm add -g <this skill's folder>
-which fountain
+command -v fountain
 ```
 
 Review's Fountain preview runs `fountain render` from the panel's `cgi-bin/`,

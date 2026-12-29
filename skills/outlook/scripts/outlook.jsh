@@ -428,26 +428,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Run a JS expression in the Outlook tab via the sliccy:browser bridge and
-// return the trimmed string result (or null on error / empty result).
 async function evalInTab(tabId, scriptStr) {
   try {
-    const result = await browser.eval(tabId, scriptStr);
-    if (result === null || result === undefined) return null;
-    const raw = String(result).trim();
-    if (!raw || raw === 'null' || raw === 'undefined') return null;
-    return raw;
+    return (await browser.eval(tabId, scriptStr)) ?? null;
   } catch {
     return null;
   }
-}
-
-function unwrapEvalString(raw) {
-  // browser.eval returns raw values; defensively unwrap a JSON-quoted string.
-  if (raw && raw.startsWith('"') && raw.endsWith('"')) {
-    try { return JSON.parse(raw); } catch { /* fall through */ }
-  }
-  return raw;
 }
 
 // Strategy 1 — legacy plaintext MSAL cache (old outlook.office.com client).
@@ -469,18 +455,11 @@ async function extractTokenFromCache(tabId) {
     'var exp=parseInt(e.expiresOn||0);',
     'if(exp*1000<Date.now())continue;',  // skip expired
     'if(scopes>bestScopes){best=e;bestScopes=scopes;}}catch(x){}}',
-    'if(best)return JSON.stringify({secret:best.secret,expiresOn:best.expiresOn,resource:best.target?best.target.split(" ")[0].split("/").slice(0,3).join("/"):"unknown"});',
-    'return null})()',
+    'return best?best.secret:null})()',
   ].join('');
 
-  const raw = await evalInTab(tabId, extractScript);
-  if (!raw) return null;
-  try {
-    let parsed = unwrapEvalString(raw);
-    const data = typeof parsed === 'string' ? JSON.parse(parsed) : parsed;
-    if (data && data.secret) return data.secret;
-  } catch { /* fall through */ }
-  return null;
+  const token = await evalInTab(tabId, extractScript);
+  return typeof token === 'string' && token ? token : null;
 }
 
 // Decode a JWT's payload (base64url, no signature check — we only need the
@@ -592,9 +571,8 @@ async function captureTokenFromNetwork(tabId) {
 
   let tok = null;
   for (let i = 0; i < 15; i++) {
-    const raw = await evalInTab(tabId, '(window.__owaTok||null)');
-    if (raw) {
-      const candidate = unwrapEvalString(raw);
+    const candidate = await evalInTab(tabId, '(window.__owaTok||null)');
+    if (typeof candidate === 'string') {
       // Revalidate exp/aud here rather than trusting the three-dot-parts shape
       // check alone — see isFreshBearerCandidate() above for why.
       if (isFreshBearerCandidate(candidate)) {
@@ -616,7 +594,7 @@ async function extractTokenFromBrowser() {
 
   // 1. Legacy plaintext MSAL cache.
   const cached = await extractTokenFromCache(tabId);
-  if (cached) {
+  if (cached && !_rejectedTokens.has(cached)) {
     await writeCache(cachePath('token'), cached);
     return cached;
   }

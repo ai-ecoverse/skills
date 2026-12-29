@@ -27,7 +27,7 @@ The source **must**:
 - Exit `0` on success. Sources that exit non-zero, print empty stdout, or emit
   non-object / invalid JSON are logged as a `WARNING` and dropped; ingest
   continues with the remaining sources.
-- Be **optional**. A missing command (`which` fails) is skipped, not an error.
+- Be **optional**. A missing command (`command -v` fails) is skipped, not an error.
   Review works with zero integrations installed.
 
 Do not write to the sprinkle from a source. Sources emit JSON; only `review ingest`
@@ -115,7 +115,7 @@ an operation by parsing the label.
 
 ## How `review ingest` consumes the contract
 
-1. **Discover sources.** With no positional args, run `which [cmd]` for each name in `KNOWN_INTEGRATIONS` (`pangram`, `check-llm-cliches`) and keep those found on PATH. Otherwise use the names supplied as positional args.
+1. **Discover sources.** With no positional args, run `command -v [cmd]` for each name in `KNOWN_INTEGRATIONS` (`pangram`, `check-llm-cliches`) and keep those found on PATH. Otherwise use the names supplied as positional args.
 2. **Invoke in parallel.** `[cmd] review --path PATH [--id ID]` for every discovered source.
 3. **Validate JSON.** Non-zero exit, empty stdout, or a non-object is a stderr `WARNING`; ingest continues.
 4. **Upsert the card** via `ensure-item` (once).

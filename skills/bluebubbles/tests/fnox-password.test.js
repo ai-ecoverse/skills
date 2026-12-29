@@ -23,16 +23,16 @@ return {
   const spawns = [];
   const stdout = [];
   const stderr = [];
-  const spawnImpl =
-    opts.spawn ||
-    (async (argv) => {
-      if (argv[0] === 'which') return { exitCode: 0, stdout: '/usr/bin/fnox\n', stderr: '' };
-      return { exitCode: 0, stdout: 'child-ok\n', stderr: '' };
-    });
+  const spawnImpl = opts.spawn || (async () => ({ exitCode: 0, stdout: 'child-ok\n', stderr: '' }));
 
-  const execFn = async () => ({ exitCode: 0, stdout: '', stderr: '' });
+  const execFn = async (command) => {
+    if (command === 'command -v fnox' && opts.noFnox)
+      return { exitCode: 1, stdout: '', stderr: '' };
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
   execFn.spawn = async (argv) => {
     spawns.push(argv.slice());
+    if (argv[0] === 'which') return { exitCode: 127, stdout: '', stderr: 'which: not found' };
     return spawnImpl(argv);
   };
 
@@ -168,8 +168,7 @@ test('getCfg re-execs via fnox when credentials are missing and propagates child
   const h = await loadHelpers({
     pinned: 'https://bb.example.com',
     env: {},
-    spawn: async (argv) => {
-      if (argv[0] === 'which') return { exitCode: 0, stdout: '/usr/bin/fnox\n', stderr: '' };
+    spawn: async () => {
       return { exitCode: 42, stdout: childOut, stderr: childErr };
     },
   });
@@ -194,8 +193,7 @@ test('getCfg re-execs via fnox when the env password is only a placeholder', asy
   const h = await loadHelpers({
     pinned: 'https://bb.example.com',
     env: { BLUEBUBBLES_PASSWORD: PLACEHOLDER },
-    spawn: async (argv) => {
-      if (argv[0] === 'which') return { exitCode: 0, stdout: '/usr/bin/fnox\n', stderr: '' };
+    spawn: async () => {
       return { exitCode: 0, stdout: 'ok\n', stderr: '' };
     },
   });
@@ -209,6 +207,18 @@ test('getCfg re-execs via fnox when the env password is only a placeholder', asy
   is(caught.code, 0);
   is(h.stdout.join(''), 'ok\n');
   ok(h.spawns.some((a) => a.includes('--only') && a.includes('BLUEBUBBLES_PASSWORD')));
+});
+
+test('without fnox on PATH getCfg starts nothing and prints the auth help', async () => {
+  const h = await loadHelpers({ pinned: 'https://bb.example.com', env: {}, noFnox: true });
+  let caught;
+  try {
+    await h.getCfg();
+  } catch (err) {
+    caught = err;
+  }
+  ok(caught && String(caught.message).includes('bluebubbles login'));
+  is(h.spawns, []);
 });
 
 test('BLUEBUBBLES_FNOX_TRIED prevents a second fnox dispatch and reaches authDie', async () => {
@@ -235,8 +245,7 @@ test('a child error on stderr only is shown with its exit code, not replaced by 
   const h = await loadHelpers({
     pinned: 'https://bb.example.com',
     env: {},
-    spawn: async (argv) => {
-      if (argv[0] === 'which') return { exitCode: 0, stdout: '/usr/bin/fnox\n', stderr: '' };
+    spawn: async () => {
       return { exitCode: 1, stdout: '', stderr: childErr };
     },
   });
@@ -256,8 +265,7 @@ test('fnox exec failure with no output at all falls through to authDie', async (
   const h = await loadHelpers({
     pinned: 'https://bb.example.com',
     env: {},
-    spawn: async (argv) => {
-      if (argv[0] === 'which') return { exitCode: 0, stdout: '/usr/bin/fnox\n', stderr: '' };
+    spawn: async () => {
       return { exitCode: 1, stdout: '', stderr: '' };
     },
   });

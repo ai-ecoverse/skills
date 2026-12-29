@@ -247,8 +247,8 @@ async function reexecViaFnox() {
   if (process.env[FNOX_TRIED] === '1') return false;
   const script = process.argv[1];
   if (!script || typeof script !== 'string') return false;
-  const which = await exec.spawn(['which', 'fnox']).catch(() => null);
-  if (!which || which.exitCode !== 0) return false;
+  const found = await exec('command -v fnox').catch(() => null);
+  if (!found || found.exitCode !== 0) return false;
   const args = process.argv.slice(2).map((a) => String(a));
   const res = await exec.spawn(fnoxReexecArgv(script, args));
   const out = res && res.stdout ? String(res.stdout) : '';

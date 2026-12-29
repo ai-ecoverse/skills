@@ -22,7 +22,7 @@ This skill is an npm package: `package.json` `bin` maps `wavespeed` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which wavespeed
+command -v wavespeed
 ```
 
 ## Authentication

@@ -34,7 +34,7 @@ This skill is an npm package: `package.json` `bin` maps `xlsx` and `excel` to
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which xlsx excel
+command -v xlsx excel
 ```
 
 ## Commands

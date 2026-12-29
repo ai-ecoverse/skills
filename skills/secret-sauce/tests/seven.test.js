@@ -21,6 +21,12 @@ test('the template is a SLICC 7 command: jsh shebang, package bin, sliccy-browse
   ok(SKILL.includes("from 'tst'"), 'tests use tst');
 });
 
+test('packages are declared, not bundled, and no SLICC 6 packaging is taught', () => {
+  ok(SKILL.includes('list them in `dependencies`'));
+  is(SKILL.match(/esbuild|\bipk\b|NodeExitError|dual-runtime|static specifiers/gi), null);
+  is(SKILL.match(/^│.*\b(?:auth|watch)\.jsh/gm), null);
+});
+
 test('the built-ins list does not say that http, vm or worker_threads throw', () => {
   is(/`http`\/`https`\/`net`\/`tls`\/`dns`\/`vm`\/`worker_threads` throw/.test(SKILL), false);
   is(SKILL.includes('`readFileBinary`, `writeFileBinary`, `readDir`, `exists`'), false);

@@ -24,7 +24,7 @@ This skill is an npm package: `package.json` `bin` maps `replicate` to the
 
 ```sh
 cd /opt/user && pnpm add <this skill's folder>
-which replicate
+command -v replicate
 ```
 
 ## Step 1: Authenticate
