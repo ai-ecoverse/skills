@@ -20,37 +20,53 @@ Direct GraphQL access to the ZSA Oryx keyboard configurator at
 `oryx.zsa.io`. Use the bundled `oryx` command instead of clicking through
 the configurator UI.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `oryx` to the
+`#!/usr/bin/env jsh` script `scripts/oryx.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the token of an open zsa.io tab.
+
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v oryx
+```
+
+`oryx grid` and `oryx where` need no login, so they check the install.
+
 ## Quick start
 
 ```bash
 oryx whoami                          # who am I logged in as
 oryx layouts                         # list my layouts (with revision history)
-oryx get vqyGO                       # summary of layout vqyGO at latest revision
-oryx layers vqyGO                    # list layers in vqyGO
-oryx keys vqyGO --layer=0            # compact keymap for layer 0
-oryx combos vqyGO --rev=ZPKlzJ       # combos in revision ZPKlzJ
-oryx download vqyGO --type=zip       # download QMK source zip
-oryx download vqyGO --type=hex -o fw.hex   # download flashable firmware
+oryx get <layoutId>                  # summary of a layout at its latest revision
+oryx layers <layoutId>               # list its layers
+oryx keys <layoutId> --layer=0       # compact keymap for layer 0
+oryx combos <layoutId> --rev=<rev>   # combos in one revision
+oryx download <layoutId> --type=zip  # download QMK source zip
+oryx download <layoutId> --type=hex -o fw.hex   # download flashable firmware
 ```
 
 ## Authentication
 
 Oryx uses a JWT Bearer token. The skill resolves it in this order:
 
-1. **Config file** at `/workspace/skills/oryx/.config`:
+1. **State file** `$XDG_STATE_HOME/oryx/config.json`, or
+   `~/.local/state/oryx/config.json` when `XDG_STATE_HOME` is unset:
    ```json
    { "jwtToken": "eyJ..." }
    ```
 2. **Browser** — `localStorage.jwtToken` on any open `oryx.zsa.io` /
    `configure.zsa.io` tab (preferred) or any other `*.zsa.io` tab.
 
-The Oryx API does **not** validate `Origin`, so direct `fetch()` from the
-SLICC runtime works once a token is in hand — no `playwright-cli eval`
-detour is needed.
+The Oryx API does **not** validate `Origin`, so the script calls it with a
+plain `fetch()` once a token is in hand.
 
 When a request fails with 401/403, the script tells you to log into
-<https://oryx.zsa.io> in the browser and retry. To make the JWT durable
-across browser sessions, copy it into `.config`.
+<https://oryx.zsa.io> in the browser and retry. The browser is enough for
+normal use. The state file is for running without a tab: have the user create
+it themselves, readable only by them (folder `0700`, file `0600`), so the token
+never passes through the chat. A `.config` that an older version kept in the
+skill folder is moved there on the first run.
 
 ## Identifiers
 
@@ -58,11 +74,11 @@ Most resources are addressed by short hash IDs:
 
 | Resource   | Example     | Where you see it                          |
 |------------|-------------|-------------------------------------------|
-| `User`     | `v6bjL`     | `oryx whoami`                             |
-| `Layout`   | `vqyGO`     | URL: `configure.zsa.io/<geom>/layouts/<id>/...` |
-| `Revision` | `ZPKlzJ`    | `oryx layouts` (per-layout list)          |
-| `Layer`    | `Oy7Jzg`    | `oryx layers <layoutId>`                  |
-| `Tag`      | `VYj`       | `oryx tags`                               |
+| `User`     | `a1B2c`     | `oryx whoami`                             |
+| `Layout`   | `d3E4f`     | URL: `configure.zsa.io/<geom>/layouts/<id>/...` |
+| `Revision` | `g5H6jK`    | `oryx layouts` (per-layout list)          |
+| `Layer`    | `m7N8pQ`    | `oryx layers <layoutId>`                  |
+| `Tag`      | `r9S`       | `oryx tags`                               |
 
 `<rev>` arguments accept either a real revision hash or the literal string
 `latest`. Geometry is one of `voyager`, `moonlander`, `ergodox_ez`, etc.
@@ -87,7 +103,7 @@ Coord syntax: `<side>.<row>.<finger>`
 | finger  | `pky-out` \| `pky` \| `rng` \| `mid` \| `idx` \| `idx-in` |
 |         | `in` \| `out` (thumb keys)                               |
 
-Most commands that take `--pos=N` also accept `--at=<coord>`:
+`oryx key-update` takes `--at=<coord>` instead of `--pos=N`:
 
 ```bash
 oryx key-update <layerHashId> --at=L.upper.pky --json='{...}'
@@ -108,16 +124,19 @@ oryx tags  [--filter=foo]   [--limit=100]
 oryx get      <hashId> [--rev=latest] [--geom=voyager]   # summary + layer headers
 oryx full     <hashId> [--rev=latest] [--geom=voyager]   # full layout (config, keys, combos)
 oryx layers   <hashId> [--rev=latest]
-oryx keys     <hashId> --layer=N [--rev=latest] [--raw]  # compact, or raw JSON
+oryx keys     <hashId> --layer=N [--rev=latest] [--geom=voyager] [--raw]  # compact, or raw JSON
 oryx combos   <hashId> [--rev=latest]
 oryx download <hashId> [--rev=latest] [--type=hex|zip] [-o file]
 ```
+
+Every command prints JSON except `grid`, `schema` and `download`, which print
+text and take `--json`. A failure exits non-zero with the reason on stderr.
 
 ## Mutations
 
 ```bash
 oryx fork          <revisionHashId>                  # create an editable fork of a revision
-oryx clone         <revisionHashId> --title=...      # create a new layout from a parent
+oryx clone         <revisionHashId> --title=... [--geom=voyager]   # new layout from a parent
 oryx privacy       <hashId> public|private
 oryx title         <hashId> <new title…>
 oryx layout-tags   <hashId> <tagId1,tagId2,...>
@@ -130,7 +149,7 @@ oryx layer-delete  <layerHashId>
 oryx layer-restore <layerHashId>
 oryx layer-add     <revisionHashId> --pos=N [--title=...] [--keys='[…]']
 
-oryx key-update    <layerHashId> --pos=N --json='{...key blob...}'
+oryx key-update    <layerHashId> (--pos=N | --at=<coord>) --json='{...key blob...}'
 oryx swap-keys     <srcLayerId> <dstLayerId> [--src-pos=A] [--dst-pos=B]
 
 oryx combo-add     <revisionHashId> --layer=I --indices=1,2,3 --name=Foo --trigger='{...}'
@@ -156,19 +175,16 @@ oryx schema [--type=Query|Mutation|<TypeName>]        # introspect a type
 
 ## What's where
 
-- `scripts/oryx.jsh` — the CLI itself (auto-registered as `/usr/bin/oryx`).
+- `scripts/oryx.jsh` — the CLI itself.
 - `references/endpoints.md` — full GraphQL endpoint catalog with examples.
 - `assets/schema.json` — cached introspection result for offline reference.
-- `.config.example` — template for `.config`.
-- `.config` (gitignored via `skills/oryx/.config`) — `{"jwtToken":"..."}`
-  if you want to bypass the browser dependency.
 
 ## Notes
 
 - The Oryx GraphQL endpoint is `https://oryx.zsa.io/graphql`. There are
   no known rate limits, but be polite with mutations.
 - Compiled firmware lives behind signed `rails/active_storage` redirects.
-  `oryx download` follows the redirects automatically (`curl -L`).
+  `oryx download` follows the redirects.
 - After `oryx compile`, give the build a few seconds before downloading —
   the response includes the new `hexUrl`/`zipUrl` directly when the build
   is ready.
