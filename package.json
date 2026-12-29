@@ -22,7 +22,7 @@
     "@ai-ecoverse/slicc-jsh": "0.65.2",
     "@ai-ecoverse/slicc-kernel": "1.227.24",
     "@ai-ecoverse/slicc-shared-web": "3.18.0",
-    "@ai-ecoverse/wasi-pnpm": "12.31.0-1",
+    "@ai-ecoverse/wasi-pnpm": "12.31.0-2",
     "@ai-ecoverse/wasm-bash": "5.3.0-30",
     "@ai-ecoverse/wasm-coreutils": "9.12.0-20",
     "@biomejs/biome": "2.6.11",
