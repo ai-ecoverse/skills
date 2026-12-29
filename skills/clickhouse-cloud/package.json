@@ -1,0 +1,21 @@
+{
+  "name": "@ai-ecoverse/clickhouse-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The clickhouse-cloud CLI for jsh: ClickHouse Cloud organizations, services, cost and utilization reports, and SQL, on the session of a logged-in console.clickhouse.cloud tab. Every request runs inside the tab. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `clickhouse-cloud` on PATH.",
+  "bin": {
+    "clickhouse-cloud": "scripts/clickhouse-cloud.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // clickhouse-cloud — cost & utilization reporting for ClickHouse Cloud.
 //
 // This is the *console / control-plane* API (org billing, service inventory,
@@ -7,14 +8,13 @@
 // Auth model (see references/endpoints.md): the internal APIs
 // (control-plane-internal.clickhouse.cloud, console-api-internal.clickhouse.cloud)
 // require BOTH an `Authorization: Bearer <JWT>` AND an
-// `Origin: https://console.clickhouse.cloud` header. SLICC's own fetch() sends
-// Origin: localhost and cannot attach the app's live token, so every call runs
-// as a page-context fetch INSIDE the logged-in console tab via
-// `playwright-cli eval-file`. The Auth0 access token is read from localStorage
-// in-page and never leaves the browser / is never printed.
+// `Origin: https://console.clickhouse.cloud` header. A fetch() from the script
+// has neither, so every call runs as a page-context fetch INSIDE the logged-in
+// console tab via `sliccy:browser`. The Auth0 access token is read from
+// localStorage in-page and never leaves the browser / is never printed.
 
-const exec = require('sliccy:exec');
-const fs   = require('fs');
+const browser = require('sliccy:browser');
+const fs = require('fs');
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -79,53 +79,24 @@ const BYTE_TYPES = new Set([
 
 // ─── Tab management ────────────────────────────────────────────────────────────
 
-let _tabId = null;
-
-// Probe a tab: does it hold a live control-plane-web Auth0 access token?
-async function tabHasToken(tabId) {
-  const probe = '(() => { try { const k = Object.keys(localStorage).find(k => k.startsWith("@@auth0spajs@@") && k.includes("control-plane-web")); return k && JSON.parse(localStorage.getItem(k)).body.access_token ? "yes" : "no"; } catch (e) { return "no"; } })()';
-  const tmp = '/shared/.chc_probe_' + Date.now() + '_' + Math.floor(Math.random() * 1e6) + '.js';
-  await fs.promises.writeFile(tmp, probe);
-  let r;
-  try { r = await exec('playwright-cli eval-file ' + tmp + ' --tab=' + tabId); }
-  finally { await fs.promises.rm(tmp).catch(function () {}); }
-  return r.exitCode === 0 && /yes/.test(r.stdout || '');
-}
+let _tab = null;
 
 async function findTab() {
-  const list = await exec('playwright-cli tab-list');
-  const stdout = list.stdout || '';
-  if (_tabId && stdout.includes(_tabId)) return _tabId;
-  _tabId = null;
-
-  // Collect every open console.clickhouse.cloud tab.
-  const re = new RegExp('\\[([A-F0-9]+)\\]\\s+https?://[^\\s]*' + CONSOLE_HOST.replace(/\./g, '\\.'), 'g');
-  const candidates = [];
-  let m = re.exec(stdout);
-  while (m !== null) {
-    candidates.push(m[1]);
-    m = re.exec(stdout);
-  }
-
-  if (!candidates.length) {
+  if (_tab) return _tab;
+  _tab = await browser.findTab({ urlMatch: /^https:\/\/console\.clickhouse\.cloud\// });
+  if (!_tab) {
     console.error('No logged-in ClickHouse Cloud console tab found.');
     console.error('Open https://' + CONSOLE_HOST + ' and sign in, then retry.');
     process.exit(1);
   }
-  // Prefer a tab that actually carries a live token (tabs can be mid-reload).
-  for (const c of candidates) {
-    if (await tabHasToken(c)) { _tabId = c; return _tabId; }
-  }
-  // Fall back to the first candidate; apiCall surfaces a clear no-token error.
-  _tabId = candidates[0];
-  return _tabId;
+  return _tab;
 }
 
 // ─── Page-context API call (token stays in the browser) ─────────────────────────
 
 async function apiCall(method, url, body, ctype) {
   assertAllowedUrl(url);
-  const tabId = await findTab();
+  const tab = await findTab();
   const bodyJson = body == null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
   const code = [
     '(async () => {',
@@ -146,20 +117,10 @@ async function apiCall(method, url, body, ctype) {
     '})()',
   ].join('\n');
 
-  const tmp = '/shared/.chc_eval_' + Date.now() + '_' + Math.floor(Math.random() * 1e6) + '.js';
-  await fs.promises.writeFile(tmp, code);
-  let result;
-  try {
-    result = await exec('playwright-cli eval-file ' + tmp + ' --tab=' + tabId);
-  } finally {
-    await fs.promises.rm(tmp).catch(function () {});
+  const parsed = await browser.evalAsync(tab, code);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Unexpected answer from the console tab: ' + String(parsed).slice(0, 300));
   }
-  if (result.exitCode !== 0) {
-    throw new Error('page-context eval failed: ' + (result.stderr || result.stdout || 'unknown'));
-  }
-  let parsed;
-  try { parsed = JSON.parse(result.stdout.trim()); }
-  catch (e) { throw new Error('Could not parse eval output: ' + result.stdout.slice(0, 300)); }
 
   if (parsed.__error === 'no-token') {
     console.error('Console session token not found. Sign in at https://' + CONSOLE_HOST + ' and retry.');
@@ -193,7 +154,8 @@ function parseArgs(args) {
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a.startsWith('--')) {
+    if (a === '--json' || a === '--tsv') opts[a.slice(2)] = true;
+    else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq !== -1) opts[a.slice(2, eq)] = a.slice(eq + 1);
       else {
@@ -585,7 +547,7 @@ function showHelp() {
   console.log('  api <METHOD> <URL> [--body=..]   Raw authenticated passthrough\n');
   console.log('Global flags:');
   console.log('  --org=ID       Organization id (auto-detected if you have exactly one)');
-  console.log('  --json         Emit raw JSON instead of a formatted table\n');
+  console.log('  --json         Emit raw JSON instead of a formatted table (api always prints the raw body)\n');
   console.log('cost flags:');
   console.log('  --period=P     BILL_DATE (default). Billing usage period type.\n');
   console.log('metrics flags:');
@@ -605,7 +567,7 @@ function showHelp() {
   console.log('Examples:');
   console.log('  clickhouse-cloud cost');
   console.log('  clickhouse-cloud services');
-  console.log('  clickhouse-cloud metrics 6f3c51d6-c282-421a-a46d-54fc08d4ce99 --period=LAST_WEEK');
+  console.log('  clickhouse-cloud metrics <svc> --period=LAST_WEEK');
   console.log('  clickhouse-cloud metrics <svc> --type=S3_STORAGE_USAGE --period=LAST_MONTH');
   console.log('  clickhouse-cloud metrics <svc> --metric=disk_storage');
   console.log('  clickhouse-cloud query "SELECT count() FROM system.query_log" --service=<svc>');

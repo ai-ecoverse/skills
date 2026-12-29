@@ -14,12 +14,15 @@ query proxy (session-authenticated, no separate database password). The
 workflow (fixed service, its own credentials); use this skill's `query` when you
 want to run arbitrary SQL against any service you can see in the console.
 
-## Setup
+## Install (SLICC 7)
 
-The CLI is a `.jsh` script. Register it once per session:
+This skill is an npm package: `package.json` `bin` maps `clickhouse-cloud` to
+the `#!/usr/bin/env jsh` script `scripts/clickhouse-cloud.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` for the console tab.
 
-```bash
-touch /usr/bin/clickhouse-cloud; hash -r
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v clickhouse-cloud
 ```
 
 ## Auth (page-context, no secrets stored)
@@ -27,12 +30,11 @@ touch /usr/bin/clickhouse-cloud; hash -r
 The ClickHouse Cloud internal APIs
 (`control-plane-internal.clickhouse.cloud`, `console-api-internal.clickhouse.cloud`)
 require **both** an `Authorization: Bearer <JWT>` **and** an
-`Origin: https://console.clickhouse.cloud` header. SLICC's own `fetch()` sends
-`Origin: localhost` and cannot attach the app's live token, so a direct fetch is
-CORS/401-rejected.
+`Origin: https://console.clickhouse.cloud` header. A direct `fetch()` or `curl`
+has neither, so it is rejected.
 
 Instead, every call runs as a **page-context fetch inside the logged-in console
-tab** via `playwright-cli eval-file`. The Auth0 access token is read from
+tab** via `sliccy:browser`. The Auth0 access token is read from
 `localStorage` in-page and used only there — it is never printed, stored, or
 committed. This requires an open, signed-in **console.clickhouse.cloud** tab. If
 none is found (or the session expired), the CLI tells the user to sign in at
@@ -51,7 +53,8 @@ clickhouse-cloud api <METHOD> <URL> [--body=..]   # raw authenticated passthroug
 ```
 
 Global flags: `--org=ID` (auto-detected when you have exactly one org),
-`--json` (raw JSON instead of a table).
+`--json` (raw JSON instead of a table; `api` always prints the raw body). A
+failure exits non-zero with the reason on stderr, with `--json` too.
 
 ### query
 
@@ -103,9 +106,9 @@ schemas.
 ## Examples
 
 ```bash
-clickhouse-cloud cost --org=22dae0af-de0d-46cf-ad85-d0f8b8fcdd94
-clickhouse-cloud services --org=22dae0af-de0d-46cf-ad85-d0f8b8fcdd94
-clickhouse-cloud metrics 6f3c51d6-c282-421a-a46d-54fc08d4ce99 --org=<org> --period=LAST_WEEK
-clickhouse-cloud metrics 6f3c51d6-c282-421a-a46d-54fc08d4ce99 --org=<org> --type=S3_STORAGE_USAGE --period=LAST_MONTH
-clickhouse-cloud metrics 6f3c51d6-c282-421a-a46d-54fc08d4ce99 --metric=disk_storage
+clickhouse-cloud cost --org=<orgId>
+clickhouse-cloud services --org=<orgId>
+clickhouse-cloud metrics <svcId> --org=<orgId> --period=LAST_WEEK
+clickhouse-cloud metrics <svcId> --org=<orgId> --type=S3_STORAGE_USAGE --period=LAST_MONTH
+clickhouse-cloud metrics <svcId> --metric=disk_storage
 ```

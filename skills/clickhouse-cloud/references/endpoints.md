@@ -16,9 +16,8 @@ All internal endpoints require **both**:
   → `JSON.parse(value).body.access_token`.
 - `Origin: https://console.clickhouse.cloud` — server validates it.
 
-Because SLICC `fetch()` forces `Origin: localhost` and cannot inject the token,
-calls must be made **from the page context** of an open, signed-in console tab
-(`playwright-cli eval-file`). Direct Node `fetch()` returns 401 `UNAUTHORIZED`
+Calls must be made **from the page context** of an open, signed-in console tab
+(`sliccy:browser`'s `evalAsync`). Direct Node `fetch()` returns 401 `UNAUTHORIZED`
 even with the token; page-context without the token also returns 401 — you need
 both. Confirmed live: token + page origin ⇒ 200.
 
@@ -232,5 +231,3 @@ allowed-host set alongside the two `*-internal` hosts.
   `performance.getEntriesByType('resource')` plus grepping the JS bundle for
   `rpcAction:"..."`, metric enums, and URL builders, then validated with live
   calls against org `22dae0af-…` / service `6f3c51d6-…`.
-- Test IDs: org `22dae0af-de0d-46cf-ad85-d0f8b8fcdd94`,
-  service `6f3c51d6-c282-421a-a46d-54fc08d4ce99`.
