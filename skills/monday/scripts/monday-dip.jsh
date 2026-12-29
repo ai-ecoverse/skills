@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // monday-dip — render a `monday` JSON plan as a dip (inline shtml widget).
 //
 // This is the canonical presentation template for `monday` output. It turns a
@@ -6,9 +7,9 @@
 // The cone runs this and emits the resulting shtml block in chat.
 //
 // Usage:
-//   monday gh --rate-importance 9-1 --rate-urgency 8-1 --rate-effort --budget 90m \
-//     > /tmp/plan.json 2>/dev/null
-//   monday-dip /tmp/plan.json        # prints the shtml to stdout
+//   plan=$(mktemp)
+//   monday gh --rate-importance 9-1 --rate-urgency 8-1 --rate-effort --budget 90m > "$plan"
+//   monday-dip "$plan"               # prints the shtml to stdout
 //
 // Design rules (keep them — they are the point):
 //   * NO EMOJIS. Icons are Lucide via <i data-lucide="name" class="sprinkle-icon">.
@@ -22,9 +23,9 @@
 const fs = require('fs');
 const cli = require('sliccy:cli');
 
-const USAGE = 'usage: monday-dip <plan.json>   (a JSON array from `monday`)';
+const USAGE = 'usage: monday-dip <plan.json> [--json]   (a JSON array from `monday`)';
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
-  cli.help(`monday-dip — render a \`monday\` JSON plan as a dip (inline shtml widget)\n\n${USAGE}\n\nPrints the shtml block to stdout.`);
+  cli.help(`monday-dip — render a \`monday\` JSON plan as a dip (inline shtml widget)\n\n${USAGE}\n\nPrints the shtml to stdout; answer with it in a \`\`\`shtml code block.\n--json prints the lists the card shows (now, later, followup, fyi) instead.`);
 }
 
 const path = process.argv.find((a, i) => i >= 2 && !a.startsWith('-'));
@@ -51,7 +52,8 @@ const esc = (s) =>
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/`/g, '&#96;');
 
 const scoreOf = (it) => (it.importance || 0) * (it.urgency || 0);
 const priorityWord = (it) => {
@@ -61,6 +63,13 @@ const priorityWord = (it) => {
   if (s >= 6) return ['Medium', '--informative'];
   return ['Low', '--positive'];
 };
+const actionData = (it, ...keys) =>
+  esc(JSON.stringify(Object.fromEntries(keys.map((key) => [key, it[key]]))));
+const hasUrl = (it) => /^https?:\/\//i.test(it.url || '');
+const titleLink = (it, cls = '') =>
+  hasUrl(it)
+    ? `<a href="${esc(it.url)}" class="${cls}" data-action="open" data-action-data="${actionData(it, 'id', 'title', 'url')}">${esc(it.title)}</a>`
+    : `<span class="${cls}">${esc(it.title)}</span>`;
 // Lucide icon for the source item type.
 const typeIcon = (it) => {
   const t = (it.type || '').toLowerCase();
@@ -81,6 +90,11 @@ const later = hasBuckets ? byBucket('later') : [];
 const followup = hasBuckets ? byBucket('followup') : items.filter((it) => it.category === 'waiting');
 const fyi = hasBuckets ? byBucket('fyi') : items.filter((it) => it.actionable === false && it.category !== 'waiting');
 
+if (process.argv.includes('--json')) {
+  cli.out({ now, later, followup, fyi });
+  process.exit(0);
+}
+
 const nowMinutes = now.reduce((a, it) => a + (it.effort_minutes || 0), 0);
 const haveEffort = now.some((it) => it.effort_minutes != null);
 
@@ -88,15 +102,10 @@ const haveEffort = now.some((it) => it.effort_minutes != null);
 function todoRow(it) {
   const [word, cls] = priorityWord(it);
   const eff = effortText(it);
-  // Build the lick payload as a JS object literal: JSON is valid JS, and
-  // esc() turns the quotes into &quot; which the browser decodes back inside
-  // the attribute — so slicc.lick receives a real object, not a string.
-  const doneData = esc(JSON.stringify({ id: it.id, title: it.title }));
-  const deferData = esc(JSON.stringify({ id: it.id }));
   return `      <div class="monday-item">
         <div class="monday-item__head">
           <i data-lucide="${typeIcon(it)}" class="sprinkle-icon sprinkle-icon--s"></i>
-          <a href="${esc(it.url)}" target="_blank" class="monday-item__title">${esc(it.title)}</a>
+          ${titleLink(it, 'monday-item__title')}
         </div>
         <div class="monday-item__meta">
           <span class="sprinkle-badge sprinkle-badge${cls}">${word}</span>
@@ -105,16 +114,16 @@ function todoRow(it) {
         </div>
         ${it.summary ? `<div class="monday-item__why">${esc(it.summary)}</div>` : ''}
         <div class="monday-item__actions">
-          <button class="sprinkle-btn sprinkle-btn--primary sprinkle-btn--s" onclick="window.open('${esc(it.url)}','_blank')"><i data-lucide="external-link" class="sprinkle-icon sprinkle-icon--xs"></i> Open</button>
-          <button class="sprinkle-btn sprinkle-btn--s" onclick="slicc.lick({action:'done',data:${doneData}})"><i data-lucide="check" class="sprinkle-icon sprinkle-icon--xs"></i> Done</button>
-          <button class="sprinkle-btn sprinkle-btn--secondary sprinkle-btn--s" onclick="slicc.lick({action:'defer',data:${deferData}})"><i data-lucide="clock" class="sprinkle-icon sprinkle-icon--xs"></i> Later</button>
+          ${hasUrl(it) ? `<button class="sprinkle-btn sprinkle-btn--primary sprinkle-btn--s" data-action="open" data-action-data="${actionData(it, 'id', 'title', 'url')}"><i data-lucide="external-link" class="sprinkle-icon sprinkle-icon--xs"></i> Open</button>` : ''}
+          <button class="sprinkle-btn sprinkle-btn--s" data-action="done" data-action-data="${actionData(it, 'id', 'title')}"><i data-lucide="check" class="sprinkle-icon sprinkle-icon--xs"></i> Done</button>
+          <button class="sprinkle-btn sprinkle-btn--secondary sprinkle-btn--s" data-action="defer" data-action-data="${actionData(it, 'id')}"><i data-lucide="clock" class="sprinkle-icon sprinkle-icon--xs"></i> Later</button>
         </div>
       </div>`;
 }
 
 function listRow(it) {
   const eff = effortText(it);
-  return `        <li><i data-lucide="${typeIcon(it)}" class="sprinkle-icon sprinkle-icon--xs"></i> <a href="${esc(it.url)}" target="_blank">${esc(it.title)}</a> <span class="monday-src">${esc(it.subtitle || '')}${eff ? ` · ${esc(eff)}` : ''}</span></li>`;
+  return `        <li><i data-lucide="${typeIcon(it)}" class="sprinkle-icon sprinkle-icon--xs"></i> ${titleLink(it)} <span class="monday-src">${esc(it.subtitle || '')}${eff ? ` · ${esc(eff)}` : ''}</span></li>`;
 }
 
 // ── assemble ─────────────────────────────────────────────────────────────────
@@ -123,9 +132,8 @@ const laterRows = later.map(listRow).join('\n');
 const fyiRows = fyi.map(listRow).join('\n');
 // "Waiting on others" rows get a Nudge action — the ball is in someone else's court.
 function followupRow(it) {
-  const nudge = esc(JSON.stringify({ id: it.id, title: it.title }));
   const eff = effortText(it);
-  return `        <li><i data-lucide="hourglass" class="sprinkle-icon sprinkle-icon--xs"></i> <a href="${esc(it.url)}" target="_blank">${esc(it.title)}</a> <span class="monday-src">${esc(it.subtitle || '')}${eff ? ` · ${esc(eff)}` : ''}</span> <button class="sprinkle-btn sprinkle-btn--secondary sprinkle-btn--s" onclick="slicc.lick({action:'nudge',data:${nudge}})"><i data-lucide="send" class="sprinkle-icon sprinkle-icon--xs"></i> Nudge</button></li>`;
+  return `        <li><i data-lucide="hourglass" class="sprinkle-icon sprinkle-icon--xs"></i> ${titleLink(it)} <span class="monday-src">${esc(it.subtitle || '')}${eff ? ` · ${esc(eff)}` : ''}</span> <button class="sprinkle-btn sprinkle-btn--secondary sprinkle-btn--s" data-action="nudge" data-action-data="${actionData(it, 'id', 'title')}"><i data-lucide="send" class="sprinkle-icon sprinkle-icon--xs"></i> Nudge</button></li>`;
 }
 const followupRows = followup.map(followupRow).join('\n');
 
@@ -135,12 +143,12 @@ const intro = now.length
   : 'Nothing needs your action right now.';
 
 const style = `  <style>
-    .monday-item { padding: 10px 0; border-top: 1px solid var(--s2-color-border, rgba(128,128,128,.25)); }
+    .monday-item { padding: 10px 0; border-top: 1px solid var(--s2-border-default); }
     .monday-item__head { display: flex; align-items: center; gap: 6px; }
     .monday-item__title { font-weight: 600; text-decoration: none; }
     .monday-item__meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; font-size: 12px; }
-    .monday-eff { display: inline-flex; align-items: center; gap: 3px; opacity: .8; }
-    .monday-src { opacity: .6; }
+    .monday-eff { display: inline-flex; align-items: center; gap: 3px; color: var(--s2-content-secondary); }
+    .monday-src { color: var(--s2-content-secondary); }
     .monday-item__why { font-size: 13px; margin-bottom: 6px; }
     .monday-item__actions { display: flex; gap: 6px; }
     .monday-list { font-size: 13px; margin: 8px 0 0; padding-left: 4px; list-style: none; }
@@ -177,7 +185,8 @@ ${fyiRows}
       </details>`
   : '';
 
-const shtml = `<div class="sprinkle-action-card">
+const shtml = `<title>Your plan</title>
+<div class="sprinkle-action-card">
 ${style}
   <div class="sprinkle-action-card__header">
     <i data-lucide="calendar-check" class="sprinkle-icon sprinkle-icon--l"></i> Your plan
@@ -191,10 +200,9 @@ ${followupBlock}
 ${fyiBlock}
   </div>
   <div class="sprinkle-action-card__actions">
-    <button class="sprinkle-btn sprinkle-btn--secondary" onclick="slicc.lick({action:'replan',data:{budget:'120m'}})"><i data-lucide="refresh-cw" class="sprinkle-icon sprinkle-icon--xs"></i> Re-plan for 2h</button>
-    <button class="sprinkle-btn sprinkle-btn--primary" onclick="slicc.lick({action:'start',data:{}})"><i data-lucide="play" class="sprinkle-icon sprinkle-icon--xs"></i> Start now list</button>
+    <button class="sprinkle-btn sprinkle-btn--secondary" data-action="replan" data-action-data='{"budget":"120m"}'><i data-lucide="refresh-cw" class="sprinkle-icon sprinkle-icon--xs"></i> Re-plan for 2h</button>
+    <button class="sprinkle-btn sprinkle-btn--primary" data-action="start"><i data-lucide="play" class="sprinkle-icon sprinkle-icon--xs"></i> Start now list</button>
   </div>
-  <script>if (window.LucideIcons) LucideIcons.render();</script>
 </div>`;
 
 process.stdout.write(shtml + '\n');

@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/monday",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The monday and monday-dip CLIs for jsh: merge the inboxes of installed source commands into one ranked list, rate items with SLICC's agent command, and render the plan as a chat card. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `monday` and `monday-dip` on PATH.",
+  "bin": {
+    "monday": "scripts/monday.jsh",
+    "monday-dip": "scripts/monday-dip.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
