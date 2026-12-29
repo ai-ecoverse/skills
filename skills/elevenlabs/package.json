@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/elevenlabs",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The eleven, say-11 and hear-11 CLIs for jsh: ElevenLabs voices, models, text to speech, Scribe speech to text and any other API endpoint, on an ElevenLabs API key. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put the commands on PATH.",
+  "bin": {
+    "eleven": "scripts/eleven.jsh",
+    "say-11": "scripts/say-11.jsh",
+    "hear-11": "scripts/hear-11.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,21 +1,15 @@
-// hear-11.jsh — ElevenLabs Scribe (speech-to-text) replacement for `hear`.
-// Mirrors the file path of `hear`:  hear-11 [-i file] [-l lang] <file>
-//
-//   hear-11 <file>                 transcribe an audio/video file
-//   hear-11 -i <file> -l en        with a language hint
-//   hear-11 <file> --diarize       label speakers
-//   hear-11 <file> --json          full JSON (words, timestamps, speakers)
-//   hear-11 <file> --words         word-level timestamps (compact)
-//
-// NOTE: unlike the built-in `hear`, this does NOT capture the microphone —
-// ElevenLabs STT works on a file. Record/produce a file first (or use the
-// built-in `hear` for live mic input), then transcribe it here.
+#!/usr/bin/env jsh
+// hear-11.jsh — ElevenLabs Scribe (speech-to-text) counterpart to `hear`, for files.
 //
 // Single-dash value flags (-i -l -m) are hand-parsed (parseFlags drops them).
 
 const cli = require('sliccy:cli');
 const fs  = require('fs');
-const L   = require('./elevenlib.jsh');
+const L   = require('./elevenlib.js')({
+  cli,
+  skill: require('sliccy:skill'),
+  exec: require('sliccy:exec'),
+});
 
 const HELP = `hear-11 — transcribe audio with ElevenLabs Scribe (file-based)
 
@@ -28,8 +22,8 @@ const HELP = `hear-11 — transcribe audio with ElevenLabs Scribe (file-based)
   hear-11 <file> -m <model>      model id (default scribe_v1)
   --key <k>   override API key
 
-Does NOT record the mic — give it an audio/video file. For live mic capture
-use the built-in \`hear\`, then transcribe the recording here.`;
+Does NOT record the mic — give it an audio/video file. For live mic input
+use the built-in \`hear\`, which transcribes it itself.`;
 
 function parse(argv) {
   const valueFlags = { '-i': 'file', '--file': 'file', '-l': 'lang', '--lang': 'lang',
@@ -39,7 +33,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (Object.prototype.hasOwnProperty.call(valueFlags, a)) { opts[valueFlags[a]] = argv[++i]; }
-    else if (a.startsWith('--') && a.includes('=')) { const [k, ...v] = a.slice(2).split('='); opts[k] = v.join('='); }
+    else if (a.startsWith('--') && a.includes('=')) { const [k, ...v] = a.split('='); opts[valueFlags[k] || k.slice(2)] = v.join('='); }
     else if (Object.prototype.hasOwnProperty.call(boolFlags, a)) { opts[boolFlags[a]] = true; }
     else rest.push(a);
   }
@@ -83,6 +77,5 @@ async function main() {
 }
 
 await main().catch((e) => {
-  if (e?.name === 'NodeExitError') throw e;
   cli.die(e.message + (e.status ? ` (HTTP ${e.status})` : ''), { prefix: 'hear-11' });
 });
