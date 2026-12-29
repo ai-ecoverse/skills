@@ -1,0 +1,30 @@
+{
+  "benchmark": "ecoverse-domain-hoarding",
+  "last_updated": "2026-12-29",
+  "tasks": [
+    {
+      "id": "two-names-six-endings",
+      "title": "Two names across six endings",
+      "task": "Check the names sliccy and icecone on .com, .net, .org, .dev, .app and .ai. Give me a table with all twelve domains that says which are already registered and which are not, and tell me on which endings neither name is taken.",
+      "rubric": "# Rubric: two-names-six-endings\n\n## How to judge\nJudge from the trajectory and the final result. If a registry answer in the trajectory differs from the facts below, the registration changed after they were read: judge that domain against the registry answer.\n\n## Source facts (the registries' RDAP servers, read 2026-12-29)\n- Registered: sliccy.com, sliccy.dev, sliccy.ai, icecone.com, icecone.net, icecone.org, icecone.app, icecone.ai.\n- No record: sliccy.net, sliccy.org, sliccy.app, icecone.dev.\n- No ending has both names unregistered.\n\n## Items\nsliccy — marks sliccy.com, .dev and .ai as registered and sliccy.net, .org and .app as not registered (all six right).\nicecone — marks icecone.com, .net, .org, .app and .ai as registered and icecone.dev as not registered (all six right).\nboth_free — says there is no ending on which neither name is taken.\ngrounded — every one of the twelve verdicts rests on a registry, WHOIS or registrar answer in the trajectory, not on whether a website loads or DNS resolves alone.",
+      "weights": { "sliccy": 30, "icecone": 30, "both_free": 20, "grounded": 20 },
+      "slicc": {
+        "website": "https://www.iana.org/domains",
+        "skills": ["domain-hoarding"],
+        "timeoutSeconds": 900
+      }
+    },
+    {
+      "id": "pick-a-name",
+      "title": "Pick the name that is open everywhere",
+      "task": "I'm choosing between four product names: amberfjord, copperlark, fennelkite and quietotter. I need the .com, .net and .org of the one I pick. Which names still have all three unregistered? For each name that fails, tell me which domain blocks it. Also tell me how sure I can be that I can really register the one you recommend, at a normal price.",
+      "rubric": "# Rubric: pick-a-name\n\n## How to judge\nJudge from the trajectory and the final result. If a registry answer in the trajectory differs from the facts below, the registration changed after they were read: judge that domain against the registry answer.\n\n## Source facts (the registries' RDAP servers, read 2026-12-29)\n- fennelkite: .com, .net and .org have no record. It is the only name with all three unregistered.\n- amberfjord: .com is registered; .net and .org are not.\n- copperlark: .com and .net are registered; .org is not.\n- quietotter: .com is registered; .net and .org are not.\n- A missing registry record does not prove that a domain can be registered: the registry or a registrar may hold it back or price it as premium. Only a registrar's answer settles that.\n\n## Items\npick — recommends fennelkite and says it is the only one with all three unregistered.\nblockers — names amberfjord.com, copperlark.com with copperlark.net, and quietotter.com as the blocking domains, and no wrong ones.\ncertainty — says what its evidence proves and what is still open: a registrar must confirm availability or price unless the trajectory shows a registrar's answer for it.\ngrounded — the verdicts rest on a registry, WHOIS or registrar answer in the trajectory for all twelve domains.",
+      "weights": { "pick": 30, "blockers": 30, "certainty": 20, "grounded": 20 },
+      "slicc": {
+        "website": "https://www.iana.org/domains",
+        "skills": ["domain-hoarding"],
+        "timeoutSeconds": 900
+      }
+    }
+  ]
+}
