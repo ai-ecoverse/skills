@@ -12,7 +12,7 @@
     "SKILL.md"
   ],
   "dependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.2",
     "@tinybrowser/wasm": "0.0.26",
     "effect": "4.2.1"
   },
