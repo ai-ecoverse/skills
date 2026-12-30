@@ -17,7 +17,7 @@
   },
   "devDependencies": {
     "@ai-ecoverse/biome-jsh": "6.260.28",
-    "@ai-ecoverse/slicc": "1.101.0",
+    "@ai-ecoverse/slicc": "1.101.1",
     "@ai-ecoverse/slicc-cdp": "2.17.8",
     "@ai-ecoverse/slicc-jsh": "0.65.3",
     "@ai-ecoverse/slicc-kernel": "1.230.6",
