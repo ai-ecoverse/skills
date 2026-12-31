@@ -43,6 +43,7 @@ export function engine({
   replies = {},
   born,
   callLog,
+  startServer,
   pause = () => new Promise((r) => setTimeout(r, 1)),
 } = {}) {
   const spawned = [];
@@ -69,7 +70,7 @@ export function engine({
     },
   };
   return {
-    ...core.createIntent({ exec, fs, browser, system1, callLog, pause }),
+    ...core.createIntent({ exec, fs, browser, system1, callLog, pause, startServer }),
     spawned,
     asked,
     acted: () =>

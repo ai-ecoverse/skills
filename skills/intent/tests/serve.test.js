@@ -119,6 +119,26 @@ test('a server that died is not asked, and the next one clears its spool', async
   });
 });
 
+test('a server is trusted for longer until System 1 is loaded, which can hold up its heartbeat', async () => {
+  await withHome(async () => {
+    const loading = spool.openSpool();
+    loading.beat({ at: Date.now() - 30_000, trustMs: 60_000 });
+    is(spool.findServer(), loading.dir);
+    loading.beat({ at: Date.now() - 61_000, trustMs: 60_000 });
+    is(spool.findServer(), null);
+    loading.close();
+  });
+  await served(async ({ dir }) => {
+    const trust = () => JSON.parse(fs.readFileSync(path.join(dir, 'serve.json'), 'utf8')).trustMs;
+    const caller = engine();
+    await caller.call({ intent: 'list the buttons', tab: TAB });
+    is(trust(), 60_000);
+    await caller.call({ intent: 'click Buy', tab: TAB });
+    await new Promise((r) => setTimeout(r, 50));
+    is(trust(), undefined);
+  });
+});
+
 test('answers nobody fetched are deleted after a while', async () => {
   await withHome(async () => {
     const queue = spool.openSpool();

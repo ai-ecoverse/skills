@@ -100,7 +100,7 @@ intent --intent "what is this domain for?"
 - **One step per call.** Each call is one intent: open, click, type, select, check, press, scroll, ask a question, verify a claim, wait for a state, or list matching links or rows.
 - **Not sure means no action.** The answer starts with `?` and lists candidates with refs; pass the right one with `--ref e41`.
 - **Raw commands still work.** Any playwright-cli command runs through intent with its intent stated: `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`.
-- **Keep the model loaded.** For many calls, `intent serve` keeps System 1 loaded.
+- **Keep the model loaded.** On a GPU, the first call that needs System 1 starts `intent serve`, which keeps it loaded and stops after 15 minutes without a call.
 - **Nothing to build.** The skill is an npm package. kev.js, onnxruntime-web and `sliccy:browser` are its dependencies; `intent pull` downloads the model weights.
 
 [SKILL.md](SKILL.md) is what an agent reads: the intent kinds, how to phrase intents, and the escape hatches (`--candidates`, `--dry-run`, `--full`). How System 1 decides, and how accurate each model is: [references/system1.md](references/system1.md).

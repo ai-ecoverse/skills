@@ -17,6 +17,9 @@ const clip = (text, max) => {
 
 const PAGE_CHANGED = /refused: the page changed while slicc was checking it/;
 const NOT_NOW = /refused: (?:target is on|the page changed while|slicc could not finish checking)/;
+const UNCHECKED = /refused: slicc could not finish checking/;
+const OPENS = new Set(['open', 'tab-new', 'goto', 'navigate']);
+const REOPEN_AFTER_MS = [500, 1500];
 const READS = new Set(['snapshot', 'screenshot', 'tab-list', 'eval']);
 const RETRY_AFTER_MS = [300, 600];
 const RETRY_LOOK_AFTER_MS = [300, 600, 1200, 2400, 4800];
@@ -39,12 +42,32 @@ function tabTools({ exec, say = async () => {}, evalJs = null, pause = sleep }) 
     return result;
   }
 
+  async function opening(work) {
+    let result = await work();
+    const unchecked = () => result.exitCode !== 0 && UNCHECKED.test(result.stderr || '');
+    for (const ms of REOPEN_AFTER_MS) {
+      if (!unchecked()) return result;
+      await pause(ms);
+      result = await work();
+    }
+    if (!unchecked()) return result;
+    const tries = REOPEN_AFTER_MS.length + 1;
+    const stderr = `${result.stderr.trim()}; tried ${tries} times, so wait a few seconds and open it again\n`;
+    return { ...result, stderr };
+  }
+
+  const spawnRaw = (argv) => {
+    const once = () => exec.spawn(argv);
+    return OPENS.has(argv[1]) ? opening(once) : once();
+  };
+
   // Every playwright-cli call of a cycle is recorded for the debug page.
   async function run(argv, rec) {
     const started = Date.now();
     const once = () => exec.spawn(argv);
     const waits = argv[1] === 'snapshot' ? RETRY_LOOK_AFTER_MS : RETRY_AFTER_MS;
-    const result = await (READS.has(argv[1]) ? reading(once, waits) : acting(once));
+    const doing = () => (OPENS.has(argv[1]) ? opening(() => acting(once)) : acting(once));
+    const result = await (READS.has(argv[1]) ? reading(once, waits) : doing());
     if (rec) {
       rec.push({
         argv: argv.map((arg) => clip(arg, 300)),
@@ -293,7 +316,7 @@ function tabTools({ exec, say = async () => {}, evalJs = null, pause = sleep }) 
     await sh(['playwright-cli', 'type', `--tab=${tab}`, '--', action.text], commands);
   }
 
-  return { run, sh, js, readJs, observe, openTab, act };
+  return { run, spawnRaw, sh, js, readJs, observe, openTab, act };
 }
 
 module.exports = { tabTools };
