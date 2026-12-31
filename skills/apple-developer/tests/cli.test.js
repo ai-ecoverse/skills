@@ -13,13 +13,7 @@ const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const TEAM = 'S8LB56P782';
 const CMS = Buffer.concat([Buffer.from([0x30, 0x82, 0x32, 0x00]), Buffer.alloc(80, 1)]);
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 function parseFlags(args) {
   const flags = {};
@@ -70,17 +64,27 @@ async function run(args, { pages = {}, fsImpl, findTab, env = {} } = {}) {
   const site = portalSite(pages);
   const out = [];
   const err = [];
+  let code = null;
+  const write = (sink) => (text) => {
+    if (code === null) sink.push(text);
+  };
+  const toOut = write(out);
+  const toErr = write(err);
+  const exit = (n = 0) => {
+    code ??= n;
+    throw new Exited();
+  };
   const cli = {
     die(msg, o = {}) {
-      err.push(String(msg));
-      throw new NodeExitError(o.exitCode ?? 1);
+      toErr(String(msg));
+      exit(o.exitCode ?? 1);
     },
     help(t) {
-      out.push(t);
-      throw new NodeExitError(0);
+      toOut(t);
+      exit(0);
     },
-    out: (v) => out.push(typeof v === 'string' ? v : JSON.stringify(v)),
-    warn: (m) => err.push(String(m)),
+    out: (v) => toOut(typeof v === 'string' ? v : JSON.stringify(v)),
+    warn: (m) => toErr(String(m)),
   };
   const modules = {
     'sliccy:cli': cli,
@@ -105,12 +109,9 @@ async function run(args, { pages = {}, fsImpl, findTab, env = {} } = {}) {
     env,
     versions: { jsh: '0.64.0' },
     pid: 4242,
-    stdout: { write: (s) => out.push(String(s)) },
-    exit: (code) => {
-      throw new NodeExitError(code);
-    },
+    stdout: { write: (s) => toOut(String(s)) },
+    exit,
   };
-  let code = 0;
   try {
     await new AsyncFunction('require', 'process', 'console', 'Buffer', SOURCE)(
       (n) => {
@@ -118,14 +119,13 @@ async function run(args, { pages = {}, fsImpl, findTab, env = {} } = {}) {
         return modules[n];
       },
       proc,
-      { log: (...a) => out.push(a.join(' ')), error: (...a) => err.push(a.join(' ')) },
+      { log: (...a) => toOut(a.join(' ')), error: (...a) => toErr(a.join(' ')) },
       Buffer
     );
   } catch (e) {
-    if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
+    if (code === null) throw e;
   }
-  return { code, stdout: out.join('\n'), stderr: err.join('\n'), ...site };
+  return { code: code ?? 0, stdout: out.join('\n'), stderr: err.join('\n'), ...site };
 }
 
 const bundlePages = {

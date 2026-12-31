@@ -267,7 +267,6 @@ async function main() {
     cli.die(`unknown command: ${subcommand} ${positional[0] || ''}\nRun 'gcloud-ext --help' for usage.`,
       { prefix: 'gcloud-ext' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err.message, { prefix: 'gcloud-ext' });
   }
 }

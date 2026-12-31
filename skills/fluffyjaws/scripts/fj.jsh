@@ -691,9 +691,5 @@ if (!commands[cmd]) {
 try {
   await commands[cmd](...args);
 } catch (e) {
-  // cli.die()/process.exit() surface as a thrown NodeExitError in this
-  // runtime rather than truly halting — re-throw those so we don't double-
-  // print an error for a die() that already happened inside the command.
-  if (e && e.name === 'NodeExitError') throw e;
   cli.die(e && e.message ? e.message : String(e), { prefix: 'fj' });
 }
