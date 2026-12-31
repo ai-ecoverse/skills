@@ -667,10 +667,9 @@ async function slackApi(method, params, workspaceId, opts) {
     const { error } = data;
     if (error === 'invalid_auth' || error === 'token_not_found') {
       if (!fatal && error === 'invalid_auth') return data;
-      cli.die(
+      throw new Error(
         'Auth failed. Log into Slack at app.slack.com in your browser and try again.' +
-          (data.detail ? '\n  Detail: ' + data.detail : ''),
-        { prefix: PREFIX }
+          (data.detail ? '\n  Detail: ' + data.detail : '')
       );
     }
     if (error === 'not_allowed_token_type') {
@@ -1462,7 +1461,6 @@ function configTokenClient(token) {
           raw: true,
         });
       } catch (e) {
-        if (e && e.name === 'NodeExitError') throw e;
         // A transport/non-2xx failure is rare here (Slack uses 200 + ok:false), so
         // surface it as an ok:false body and let the caller report it uniformly.
         return { ok: false, error: 'http_error', detail: (e && e.message) || String(e) };
@@ -1494,7 +1492,6 @@ function sessionClient(tab, token, workspaceId) {
           body: body.toString(),
         });
       } catch (e) {
-        if (e && e.name === 'NodeExitError') throw e;
         return tabFailed(e?.message);
       }
       return resp && typeof resp.body === 'object' && resp.body
@@ -2534,7 +2531,6 @@ async function cmdAppTokenRotate() {
     });
     persisted = true;
   } catch (e) {
-    if (e && e.name === 'NodeExitError') throw e;
     persistError = (e && e.message) || String(e);
   }
 
@@ -3604,10 +3600,7 @@ async function cmdChannelArchiveOrUnarchive(action) {
         action,
         channel_id: channelId,
         status: 'error',
-        error:
-          err && err.name === 'NodeExitError'
-            ? 'exited before a result was produced; see stderr'
-            : String((err && err.message) || err),
+        error: String((err && err.message) || err),
         exitCode: (err && (err.exitCode || err.code)) || 1,
       });
     }
@@ -4106,10 +4099,7 @@ function connectCatch(json, out, base, err) {
     out.emit(
       Object.assign({}, base, {
         status: 'error',
-        error:
-          err && err.name === 'NodeExitError'
-            ? 'exited before a result was produced; see stderr'
-            : String((err && err.message) || err),
+        error: String((err && err.message) || err),
         exitCode: (err && (err.exitCode || err.code)) || 1,
       })
     );
@@ -4671,6 +4661,5 @@ async function cmdAdminApp() {
 try {
   await main();
 } catch (err) {
-  if (err && err.name === 'NodeExitError') throw err;
   cli.die(cdpFailureHint(err) || (err && err.message) || String(err), { prefix: PREFIX });
 }

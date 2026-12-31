@@ -13,13 +13,7 @@ const SCRIPT = fileURLToPath(new URL('../scripts/x.jsh', import.meta.url));
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8').replace(/^#!.*\n/, '\n');
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 const identity = new Proxy((s) => String(s ?? ''), {
   get: (_t, key) => (key === 'then' ? undefined : identity),
@@ -39,6 +33,16 @@ export async function run(
   const out = [];
   const err = [];
   const evals = [];
+  let code = null;
+  const exit = (n = 0) => {
+    code ??= n;
+    throw new Exited();
+  };
+  const print = (sink) => (text) => {
+    if (code === null) sink.push(text);
+  };
+  const toOut = print(out);
+  const toErr = print(err);
   const browser = {
     findTab: async (query) => {
       evals.push({ findTab: String(query && query.urlMatch) });
@@ -52,15 +56,15 @@ export async function run(
   };
   const cli = {
     die(msg, o = {}) {
-      err.push(`${o.prefix ? `${o.prefix}: ` : ''}${msg}`);
-      throw new NodeExitError(o.exitCode ?? 1);
+      toErr(`${o.prefix ? `${o.prefix}: ` : ''}${msg}`);
+      exit(o.exitCode ?? 1);
     },
     help(t) {
-      out.push(t);
-      throw new NodeExitError(0);
+      toOut(t);
+      exit(0);
     },
-    out: (v) => out.push(typeof v === 'string' ? v : JSON.stringify(v, null, 2)),
-    warn: (m) => err.push(String(m)),
+    out: (v) => toOut(typeof v === 'string' ? v : JSON.stringify(v, null, 2)),
+    warn: (m) => toErr(String(m)),
   };
   const modules = {
     'sliccy:browser': browser,
@@ -72,11 +76,8 @@ export async function run(
   const proc = {
     argv: ['node', SCRIPT, ...args],
     env,
-    exit: (code = 0) => {
-      throw new NodeExitError(code);
-    },
+    exit,
   };
-  let code = 0;
   try {
     await new AsyncFunction('require', 'process', 'console', '__dirname', '__filename', SOURCE)(
       (name) => {
@@ -85,19 +86,18 @@ export async function run(
       },
       proc,
       {
-        log: (...a) => out.push(a.join(' ')),
-        error: (...a) => err.push(a.join(' ')),
-        warn: (...a) => err.push(a.join(' ')),
+        log: (...a) => toOut(a.join(' ')),
+        error: (...a) => toErr(a.join(' ')),
+        warn: (...a) => toErr(a.join(' ')),
       },
       path.dirname(SCRIPT),
       SCRIPT
     );
   } catch (e) {
-    if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
+    if (code === null) throw e;
   }
   return {
-    code,
+    code: code ?? 0,
     stdout: out.join('\n'),
     stderr: err.join('\n'),
     calls: page.calls,

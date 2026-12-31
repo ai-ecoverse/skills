@@ -236,7 +236,6 @@ async function main() {
     else if (sub === 'create') await cmdCreate();
     else die(`unknown command: ${sub}\nRun 'slack-support --help' for usage.`, 2);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     if (/is not a boolean/.test(err?.message || '')) die(err.message, 2);
     if (err?.name === 'AuraError' || err?.name === 'MessengerError') {
       const hint = aura.hintFor(err);

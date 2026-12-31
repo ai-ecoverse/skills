@@ -1094,7 +1094,6 @@ const commands = {
             targetChannel, threadTs: threadTsFlag || sentTs, wsId, command: watchCommand,
           });
         } catch (e) {
-          if (e && e.name === 'NodeExitError') throw e;
           console.error(`Warning: could not start the reply watch (${e && e.message ? e.message : e})`);
         }
       } else {
@@ -2938,7 +2937,6 @@ if (!commands[cmd]) {
 try {
   await commands[cmd](args, globalFlags);
 } catch (err) {
-  if (err && err.name === 'NodeExitError') throw err;
   const hint = cdpFailureHint(err);
   if (!hint) throw err;
   console.error(`Error: ${hint}`);

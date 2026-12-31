@@ -24,11 +24,11 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 // ── Test harness ──────────────────────────────────────────────────────────────
 
-class NodeExitError extends Error {
+class Exited extends Error {
   constructor(message, code) {
     super(message);
-    this.name = 'NodeExitError';
-    this.exitCode = code !== undefined ? code : 1;
+    this.name = 'Exited';
+    this.exitCode = code;
   }
 }
 
@@ -77,6 +77,17 @@ async function load(opts) {
 
   const fakeTab = { id: 'tab1', url: tabUrl };
   const configReads = [];
+
+  let exited = null;
+  const exit = (message, code) => {
+    exited ??= new Exited(message, code);
+    throw exited;
+  };
+  const print = (sink) => (text) => {
+    if (!exited) sink.push(String(text === undefined ? '' : text));
+  };
+  const toOut = print(stdout);
+  const toErr = print(stderr);
 
   const browserStub = {
     async findTab(query) {
@@ -160,17 +171,17 @@ async function load(opts) {
         options && typeof options === 'object' && options.exitCode !== undefined
           ? options.exitCode
           : 1;
-      throw new NodeExitError(String(message), code);
+      exit(String(message), code);
     },
     help(message) {
-      stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      toOut(message);
+      exit('help', 0);
     },
     out(value) {
-      stdout.push(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+      toOut(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
     },
     warn(message) {
-      stderr.push(String(message));
+      toErr(message);
     },
   };
 
@@ -264,15 +275,13 @@ return {
   const mockProcess = {
     argv: ['node', SCRIPT, ...opts.argv],
     env: {},
-    exit: (code) => {
-      throw new NodeExitError('exit', code);
-    },
+    exit: (code = 0) => exit('exit', code),
   };
 
   const mockConsole = {
-    log: (msg) => stdout.push(String(msg === undefined ? '' : msg)),
-    error: (msg) => stderr.push(String(msg === undefined ? '' : msg)),
-    warn: (msg) => stderr.push(String(msg === undefined ? '' : msg)),
+    log: toOut,
+    error: toErr,
+    warn: toErr,
   };
 
   const scriptSetTimeout = opts.fakeTimers
@@ -430,7 +439,7 @@ test('set-single without --confirm makes no admin API call', async () => {
     });
     await h.mod.cmdSetSingle();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* ok */
     } else throw e;
   }
@@ -445,7 +454,7 @@ test('set-multi without --confirm makes no admin API call', async () => {
     h = await load({ argv: ['--ws=T06DUTYDQ', 'set-multi', 'U12345'] });
     await h.mod.cmdSetMulti();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* ok */
     } else throw e;
   }
@@ -461,7 +470,7 @@ test('set-member without --confirm makes no admin API call', async () => {
     });
     await h.mod.cmdSetMember();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* ok */
     } else throw e;
   }
@@ -474,7 +483,7 @@ test('add-channel without --confirm makes no mutating API call', async () => {
     h = await load({ argv: ['--ws=T06DUTYDQ', 'add-channel', 'U12345', '--channel=C456'] });
     await h.mod.cmdAddChannel();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* ok */
     } else throw e;
   }
@@ -487,7 +496,7 @@ test('remove-channel without --confirm makes no mutating API call', async () => 
     h = await load({ argv: ['--ws=T06DUTYDQ', 'remove-channel', 'U12345', '--channel=C456'] });
     await h.mod.cmdRemoveChannel();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* ok */
     } else throw e;
   }
@@ -508,7 +517,7 @@ test('set-single refuses bot user', async () => {
     err = e;
   }
   ok(err, 'should have thrown');
-  is(err.name, 'NodeExitError');
+  is(err.name, 'Exited');
   ok(/bot/i.test(err.message), 'error message should mention bot');
 });
 
@@ -524,7 +533,7 @@ test('set-multi refuses bot user', async () => {
     err = e;
   }
   ok(err, 'should have thrown');
-  is(err.name, 'NodeExitError');
+  is(err.name, 'Exited');
   ok(/bot/i.test(err.message), 'must match /bot/i');
 });
 
@@ -540,7 +549,7 @@ test('set-member refuses bot user', async () => {
     err = e;
   }
   ok(err, 'should have thrown');
-  is(err.name, 'NodeExitError');
+  is(err.name, 'Exited');
   ok(/bot/i.test(err.message), 'must match /bot/i');
 });
 
@@ -715,7 +724,7 @@ test('--confirm=false does NOT authorize a mutation (admin call must not happen)
     });
     await h.mod.cmdSetSingle();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* expected: dry-run exit */
     } else {
       throw e;
@@ -732,7 +741,7 @@ test('--confirm=false dry-run still mentions what would happen', async () => {
     });
     await h.mod.cmdSetSingle();
   } catch (e) {
-    if (e.name !== 'NodeExitError' || e.exitCode !== 0) throw e;
+    if (e.name !== 'Exited' || e.exitCode !== 0) throw e;
   }
   ok(
     /would change|no --confirm|nothing changed/i.test(h.text()),
@@ -760,7 +769,7 @@ test('--confirm=fasle (typo) is a fatal error, not an authorization', async () =
     err = e;
   }
   ok(err, 'should have thrown an error');
-  is(err.name, 'NodeExitError', 'must exit non-zero');
+  is(err.name, 'Exited', 'must exit non-zero');
   ok(err.exitCode !== 0, 'exit code must be non-zero');
 });
 
@@ -843,7 +852,7 @@ test('set-single: failed users.conversations lookup is fatal, not "no change nee
     err = e;
   }
   ok(err, 'should have thrown');
-  is(err.name, 'NodeExitError');
+  is(err.name, 'Exited');
   // Must NOT print "no change needed" — that would be a false claim
   // (We can't check h.text() here since we don't have h in scope; the throw
   //  itself is the proof that the command did not silently succeed or no-op.)
@@ -860,7 +869,7 @@ test('set-single: channel-change path respects --confirm gate', async () => {
     });
     await h.mod.cmdSetSingle();
   } catch (e) {
-    if (e.name === 'NodeExitError' && e.exitCode === 0) {
+    if (e.name === 'Exited' && e.exitCode === 0) {
       /* expected dry-run exit */
     } else {
       throw e;
@@ -2249,7 +2258,10 @@ const GRID = 'E23RE8G4F';
 const homeTab = { id: 'home', url: 'https://app.slack.com/client/T06DUTYDQ/C000' };
 const gridTab = { id: 'grid', url: 'https://app.slack.com/client/' + GRID + '/D1' };
 const teamsOf = (ids, extra) =>
-  Object.assign({ teams: Object.fromEntries(ids.map((id) => [id, { token: 'xoxc-' + id }])) }, extra);
+  Object.assign(
+    { teams: Object.fromEntries(ids.map((id) => [id, { token: 'xoxc-' + id }])) },
+    extra
+  );
 
 async function statusOn(localConfig, tabs) {
   const h = await load({
@@ -2278,7 +2290,6 @@ test('token: a workspace localConfig_v2 lists only on a later read is found', as
 
 test('token: a workspace in pendingAuthTeams dies with Auth failed and says to sign in again', async () => {
   const { h, err } = await statusOn(() => teamsOf(['T06DUTYDQ'], { pendingAuthTeams: [GRID] }));
-  ok(err && err.name === 'NodeExitError', String(err));
   ok(/Auth failed/.test(err.message), err.message);
   ok(/Detail: No token for workspace E23RE8G4F/.test(err.message), err.message);
   ok(/pendingAuthTeams/.test(err.message), err.message);
@@ -2287,15 +2298,20 @@ test('token: a workspace in pendingAuthTeams dies with Auth failed and says to s
 
 test('token: a storage read that throws is reported with its cause, without rechecking', async () => {
   const { h, err } = await statusOn(() => new Error('surface is protected'));
-  ok(err && err.name === 'NodeExitError', String(err));
-  ok(/Detail: No token for workspace E23RE8G4F: could not read localConfig_v2/.test(err.message), err.message);
+  ok(
+    /Detail: No token for workspace E23RE8G4F: could not read localConfig_v2/.test(err.message),
+    err.message
+  );
   ok(/surface is protected/.test(err.message), err.message);
   ok(!h.sleeps.includes(1000), 'no token recheck: ' + h.sleeps.join(','));
 });
 
 test('token: an absent workspace lists the signed-in ones and whether a tab on it is open', async () => {
   const { h, err } = await statusOn(() => teamsOf(['T06DUTYDQ']), [homeTab]);
-  ok(/Detail: .*localConfig_v2 lists 1 signed-in workspaces \(T06DUTYDQ\)/.test(err.message), err.message);
+  ok(
+    /Detail: .*localConfig_v2 lists 1 signed-in workspaces \(T06DUTYDQ\)/.test(err.message),
+    err.message
+  );
   ok(/no tab on it is open/.test(err.message), err.message);
   is(h.sleeps.filter((ms) => ms === 1000).length, 2);
 });

@@ -27,11 +27,11 @@ const CHAN = 'C0EXAMPLE01';
 const INVITE = 'I0EXAMPLE01';
 const EMAIL = 'guest@example.com';
 
-class NodeExitError extends Error {
+class Exited extends Error {
   constructor(message, code) {
     super(message);
-    this.name = 'NodeExitError';
-    this.exitCode = code !== undefined ? code : 1;
+    this.name = 'Exited';
+    this.exitCode = code;
   }
 }
 
@@ -80,6 +80,7 @@ function approvalRow(over) {
  * @param {object} [opts.channels] conversations.info channel objects by id
  * @param {object} [opts.teams] team.info team objects by id
  * @param {string} [opts.tabUrl] override the Slack tab URL
+ * @param {object} [opts.signedIn] localConfig_v2 teams, by id
  *
  * setTimeout inside the script is always fake: it fires at once and records
  * the delay in h.sleeps, so retry and read-back waits cost nothing.
@@ -99,6 +100,17 @@ async function load(opts) {
     url: opts.tabUrl || 'https://app.slack.com/client/' + WS + '/' + CHAN,
   };
 
+  let exited = null;
+  const exit = (message, code) => {
+    exited ??= new Exited(message, code);
+    throw exited;
+  };
+  const print = (sink) => (text) => {
+    if (!exited) sink.push(String(text === undefined ? '' : text));
+  };
+  const toOut = print(stdout);
+  const toErr = print(stderr);
+
   const browserStub = {
     async findTab() {
       return fakeTab;
@@ -106,7 +118,10 @@ async function load(opts) {
     async localStorage(_tab, key) {
       if (key !== 'localConfig_v2') return null;
       return JSON.stringify({
-        teams: { [WS]: { token: 'xoxc-test-ws' }, [ORG]: { token: 'xoxc-test-org' } },
+        teams: opts.signedIn || {
+          [WS]: { token: 'xoxc-test-ws' },
+          [ORG]: { token: 'xoxc-test-org' },
+        },
       });
     },
     async fetch(_tab, url, fetchOpts) {
@@ -182,18 +197,18 @@ async function load(opts) {
   const cliStub = {
     die(message, options) {
       const code = options && options.exitCode !== undefined ? options.exitCode : 1;
-      stderr.push(String(message));
-      throw new NodeExitError(String(message), code);
+      toErr(message);
+      exit(String(message), code);
     },
     help(message) {
-      stdout.push(String(message));
-      throw new NodeExitError('help', 0);
+      toOut(message);
+      exit('help', 0);
     },
     out(value) {
-      stdout.push(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+      toOut(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
     },
     warn(message) {
-      stderr.push(String(message));
+      toErr(message);
     },
   };
 
@@ -233,14 +248,12 @@ async function load(opts) {
   const mockProcess = {
     argv: ['node', SCRIPT, ...opts.argv],
     env: {},
-    exit: (code) => {
-      throw new NodeExitError('exit', code);
-    },
+    exit: (code = 0) => exit('exit', code),
   };
   const mockConsole = {
-    log: (m) => stdout.push(String(m === undefined ? '' : m)),
-    error: (m) => stderr.push(String(m === undefined ? '' : m)),
-    warn: (m) => stderr.push(String(m === undefined ? '' : m)),
+    log: toOut,
+    error: toErr,
+    warn: toErr,
   };
 
   const source = readScript(SCRIPT);
@@ -264,11 +277,7 @@ async function load(opts) {
     text: () => stdout.join('\n'),
     errText: () => stderr.join('\n'),
     exit: () =>
-      runError
-        ? runError.name === 'NodeExitError'
-          ? runError.exitCode
-          : 'THROW:' + runError.message
-        : 0,
+      runError ? (runError.name === 'Exited' ? runError.exitCode : 'THROW:' + runError.message) : 0,
     methods: () => calls.map((c) => c.method).join(','),
     count: (m) => calls.filter((c) => c.method === m).length,
   };
@@ -1349,4 +1358,23 @@ test('connect-permissions: team.info enterprise_id that is NOT connected is stil
   is(h.exit(), 1);
   is(mutations(h), 0);
   ok(/refused: team-not-connected/.test(h.errText()), h.errText());
+});
+
+test('--json: a workspace that is not signed in still gives one JSON document with the reason', async () => {
+  const channel = ['--org=' + ORG, 'channel-archive', CHAN, '--json'];
+  for (const argv of [
+    ['--ws=' + WS, '--org=' + ORG, 'connect-status', CHAN, '--json'],
+    INV.concat(['--emails=a@example.com', '--confirm', '--json']),
+    PERM.concat(['--team=' + PARTNER, '--upgrade', '--confirm', '--json']),
+    channel,
+    channel.concat('--confirm'),
+  ]) {
+    const h = await load({ argv, signedIn: { T0OTHER0001: { token: 'xoxc-test-other' } } });
+    is(h.exit(), 1);
+    is(h.calls, []);
+    const { status, error, exitCode, channel_id } = JSON.parse(h.text());
+    is({ status, exitCode, channel_id }, { status: 'error', exitCode: 1, channel_id: CHAN });
+    ok(/^Auth failed\. .*\n {2}Detail: No token for workspace/.test(error), error);
+    ok(h.errText().endsWith(error), h.errText());
+  }
 });

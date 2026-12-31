@@ -692,7 +692,6 @@ async function main() {
         die(`unknown command: ${subcommand}\nRun 'x --help' for usage.`);
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     die(cdpFailureHint(err) || (err && err.message ? err.message : String(err)));
   }
 }
