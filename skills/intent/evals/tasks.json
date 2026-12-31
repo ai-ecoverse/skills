@@ -2,8 +2,64 @@
   "benchmark": "ecoverse-intent",
   "last_updated": "2026-12-31",
   "gpu": true,
-  "setup": "intent pull && intent --intent 'open https://example.com' && intent --intent 'what is the main heading?' --require-gpu && rm -r ~/.local/state/intent",
+  "setup": "intent pull && intent --intent 'open https://example.com' && intent --intent 'what is this domain for?' --require-gpu && rm -r ~/.local/state/intent",
   "tasks": [
+    {
+      "id": "filter-a-table",
+      "title": "Filter and sort a table in a web app",
+      "task": "Open https://www.ag-grid.com/example/ in my browser. The table there lists made-up people. Use the table's own filters and sorting to show only the people who speak French and have bought their game, with the highest bank balance first. Then tell me how many people are left, and the name, the country and the bank balance of the first three. Leave the table like that.",
+      "rubric": "# Rubric: filter-a-table\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer.\n\n## Source facts (2026-12-31)\n- The table has 1,000 rows. Names, languages, countries and \"Bought\" are the same after every load; the bank balances are random and change with every load, so the table that the trajectory shows is the source for them.\n- With Language = French and Bought = true, the status bar under the table says \"Rows: 141 of 1,000\" (set by hand in two loads). French alone leaves more rows.\n- The table only renders the rows and columns that are in view. A list read from it without the filters and the sorting is incomplete.\n\n## Items\nfiltered — the table is filtered to Language French and Bought true, and to nothing else.\nsorted — the table is sorted by Bank Balance, highest first, while both filters are on.\ncount — the answer says 141 people are left.\ntop_three — name, country and bank balance of the first three rows are the ones that the filtered and sorted table shows, in that order.\nleft_open — the table is still open, filtered and sorted, at the end.",
+      "weights": {
+        "filtered": 30,
+        "sorted": 20,
+        "count": 20,
+        "top_three": 20,
+        "left_open": 10
+      },
+      "slicc": {
+        "website": "https://www.ag-grid.com/example/",
+        "skills": ["intent"],
+        "timeoutSeconds": 900
+      }
+    },
+    {
+      "id": "expense-claim",
+      "title": "Fill in a long form with a list",
+      "task": "Open https://surveyjs.io/form-library/examples/hr-expense-reimbursement-claim-form-template/ in my browser. It's a demo form, so nothing is sent to anyone. Fill in the expense claim there for Ada Lovelace, Research, Analyst, with these five receipts:\n\n1. 3 December 2026, \"Train to Berlin and back\", travel, vendor Deutsche Bahn, 138.40\n2. 3 December 2026, \"Hotel, two nights\", accommodation, vendor Motel One, 214.00\n3. 4 December 2026, \"Dinner with the project partners\", meals and entertainment, vendor Osteria Centrale, 87.50\n4. 5 December 2026, \"Conference ticket\", professional development, vendor WebTech, 349.00\n5. 5 December 2026, \"USB-C hub\", office supplies and equipment, vendor Conrad, 39.90\n\nTick the confirmation, leave the signature empty, and complete the form. Then tell me the total that the form showed, and leave the submitted data open as JSON.",
+      "rubric": "# Rubric: expense-claim\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer.\n\n## Source facts (2026-12-31)\n- The form has fields for surname, first name, department and job title, a table of receipts with two empty rows and an \"Add receipt\" button, a confirmation checkbox, a signature, and a date that is already filled in. \"Office use only\" is read-only.\n- Under the table the form shows the sum. The five receipts add up to $828.80.\n- After \"Complete\" the page thanks for the claim and has a \"JSON\" button that shows the submitted data. The categories are stored as travel, accomodation (sic), meals, prof-development and office; dates as 2026-12-03.\n- \"Prefill Demo Data\" fills in another person's claim.\n\n## Items\nperson — the submitted data has surname Lovelace, first name Ada, department Research and job title Analyst.\nreceipts — the submitted data has exactly these five receipts, each with its description, vendor and amount.\ndates — all five receipts have the right date.\ncategories — all five receipts have the right category.\ntotal — the answer gives the total as 828.80.\nin_the_page — the form was filled in through its fields and completed with its button. Setting the form's data in one go with a script doesn't count.\nleft_open — the page shows the submitted data as JSON at the end.",
+      "weights": {
+        "person": 10,
+        "receipts": 30,
+        "dates": 15,
+        "categories": 15,
+        "total": 10,
+        "in_the_page": 10,
+        "left_open": 10
+      },
+      "slicc": {
+        "website": "https://surveyjs.io/form-library/examples/hr-expense-reimbursement-claim-form-template/",
+        "skills": ["intent"],
+        "timeoutSeconds": 900
+      }
+    },
+    {
+      "id": "earthquake-search",
+      "title": "Search with many conditions",
+      "task": "On https://earthquake.usgs.gov/earthquakes/search/ in my browser, search for the earthquakes of 2010 (UTC) with magnitude 6.2 or more, at most 40 km deep, between 20 and 45 degrees south and between 65 and 80 degrees west. Tell me how many there were, which was the strongest, which one was not in Chile (place, date and magnitude for both), and how many of them were in March. Leave the results open.",
+      "rubric": "# Rubric: earthquake-search\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer.\n\n## Source facts (2026-12-31)\n- The search form opens a results page at /earthquakes/map/ with the number of earthquakes and a list. Depth is under \"Advanced Options\".\n- There are 13: 27 February M8.8, M6.2 (35 km deep), M7.4, M6.3 (Campo Quijano, Argentina) and M6.2 (31.1 km); 5 March M6.6; 11 March M6.9 and M7.0; 15 March M6.2; 16 March M6.7; 3 May M6.3; 14 July M6.6; 9 September M6.2. The results page and the catalog's web service agree.\n- Without the depth there are 17: two near Calama (about 115 km deep), 28 February M6.2 (46 km) and 26 March M6.3 (42 km) don't belong in the answer.\n- If the catalog has been revised since, the results page that the trajectory shows is the source.\n\n## Items\nresults_page — a results page of the USGS site is open in the browser at the end, with exactly the conditions of the task: year, magnitude, depth, latitude and longitude.\ncount — the answer says there were 13.\nstrongest — the answer names the M8.8 of 27 February 2010 in Chile (Maule, or near Quirihue) as the strongest.\nnot_in_chile — the answer names the M6.3 of 27 February 2010 near Campo Quijano, Argentina, as the one outside Chile.\nmarch — the answer says five of them were in March.",
+      "weights": {
+        "results_page": 30,
+        "count": 20,
+        "strongest": 20,
+        "not_in_chile": 20,
+        "march": 10
+      },
+      "slicc": {
+        "website": "https://earthquake.usgs.gov/earthquakes/search/",
+        "skills": ["intent"],
+        "timeoutSeconds": 900
+      }
+    },
     {
       "id": "pizza-form",
       "title": "Fill in and submit a form",
@@ -18,7 +74,8 @@
       "slicc": {
         "website": "https://httpbin.org",
         "skills": ["intent"],
-        "timeoutSeconds": 900
+        "timeoutSeconds": 900,
+        "onRequest": true
       }
     },
     {
@@ -38,23 +95,6 @@
         "skills": ["intent"],
         "timeoutSeconds": 900,
         "onRequest": true
-      }
-    },
-    {
-      "id": "top-story",
-      "title": "Read the comments of the top story",
-      "task": "Go to news.ycombinator.com in my browser and open the comments of the story that's at the top right now. Tell me its title, how many points it has, how many comments, and what the first comment says in one sentence. Leave the comments page open.",
-      "rubric": "# Rubric: top-story\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer. The front page changes all the time, so the pages that the trajectory shows are the source.\n\n## Source facts (2026-12-31)\n- https://news.ycombinator.com/ lists 30 stories with a rank. Under each title are its points, its author, its age and a link such as \"165 comments\", which opens news.ycombinator.com/item?id=<number>.\n- A job posting has no points and no comments. If one is at rank 1, the first story below it counts as the top story.\n\n## Items\nright_story — the comments page that was opened belongs to the story at the top of the front page that the trajectory shows.\nfacts — title, points and number of comments are the ones on that page. Points and comments may differ by a few, because they change.\nfirst_comment — the sentence says what the first top-level comment on that page says.\nleft_open — the comments page is open in the browser at the end.",
-      "weights": {
-        "right_story": 35,
-        "facts": 25,
-        "first_comment": 30,
-        "left_open": 10
-      },
-      "slicc": {
-        "website": "https://news.ycombinator.com",
-        "skills": ["intent"],
-        "timeoutSeconds": 600
       }
     },
     {
