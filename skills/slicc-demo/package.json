@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/slicc-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The slicc-demo CLI for jsh: installs the SLICC tour panel (a sprinkle) with `slicc-demo install` and shows text in it with `slicc-demo detail`. `pnpm add` it in /opt/user on SLICC 7 to put `slicc-demo` on PATH.",
+  "bin": {
+    "slicc-demo": "scripts/slicc-demo.jsh"
+  },
+  "files": [
+    "scripts",
+    "templates",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}
