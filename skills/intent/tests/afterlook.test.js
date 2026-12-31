@@ -8,9 +8,10 @@ const page = snapshotMod.default || snapshotMod;
 const { tabTools } = tabMod.default || tabMod;
 
 const WITH_BOXES = [
-  'Page URL: https://game.example/',
-  '- rootwebarea',
-  '  - link "Stories of the village" [ref=e1] [box=10,10,200,20]',
+  '- Page URL: https://game.example/',
+  '- generic [ref=e9] [box=0,0,740,900]:',
+  '  - link "Stories of the village" [ref=e1] [cursor=pointer] [box=10,10,200,20]:',
+  '    - /url: /stories',
   '  - button "Save" [ref=e2] [box=300,10,40,20]',
   // A container whose name holds every button in it (Kittens' bonfire list).
   '  - listitem "Gather catnip Catnip Field Refine catnip" [ref=e3]',

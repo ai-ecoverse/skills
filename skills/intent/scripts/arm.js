@@ -3,8 +3,7 @@
 
 // The commands a scoop gets beside its browser tool, the same for every
 // arm. Shell loops and helper scripts that batch tool calls are fair play
-// (Lars, 2026-10-03), so bash and sh are in too; whatever they run is still
-// held to the scoop's grant. date: eight BU Bench V2.1 runs were refused the
+// (Lars, 2026-10-03), so bash and sh are in too. date: eight BU Bench V2.1 runs were refused the
 // clock and could not give the observation time a task asked for (2026-10-04).
 const UTILITIES = [
   'grep',
@@ -26,62 +25,11 @@ const UTILITIES = [
   'date',
 ];
 
-// --toolset full: every command the shell has, as the cone has them,
-// except the browser's own commands: in the intent arm playwright-cli is
-// reached through intent, each call with its intent stated (Lars,
-// 2026-10-04). node with sliccy:browser, open and the like are not blocked
-// but counted (audit). The list comes from the shell's `commands`; this
-// one stands in when it cannot be read.
-const BROWSER_COMMANDS = ['playwright-cli', 'playwright', 'puppeteer'];
-const FULL_TOOLS = [
-  'curl',
-  'python3',
-  'python',
-  'node',
-  'open',
-  'convert',
-  'magick',
-  'ls',
-  'mkdir',
-  'rm',
-  'cp',
-  'mv',
-  'find',
-  'xargs',
-  'base64',
-  'git',
-  'tar',
-  'unzip',
-  'zip',
-];
 const TOOLSETS = ['browser', 'full'];
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
-/** The command names in the output of the shell's `commands` (indented, comma-separated lists). */
-function commandNames(text) {
-  const names = new Set();
-  for (const line of String(text).split('\n')) {
-    if (!/^\s{3,}\S/.test(line)) continue;
-    for (const n of line.split(',')) {
-      const name = n.trim();
-      if (/^[A-Za-z0-9_][\w.+-]*$/.test(name)) names.add(name);
-    }
-  }
-  return [...names];
-}
-
-/**
- * The commands a scoop may run beside its tool. browser: the text
- * utilities. full: every command `commands` lists (or FULL_TOOLS), less the
- * browser commands and this driver, with the tool itself in.
- */
-function utilitiesFor(toolset = 'browser', listed = []) {
-  if (toolset !== 'full') return UTILITIES;
-  const all = listed.length >= 20 ? listed : [...UTILITIES, ...FULL_TOOLS];
-  return [...new Set([...all, ...UTILITIES])].filter(
-    (c) => !BROWSER_COMMANDS.includes(c) && c !== 'intent-arm'
-  );
-}
+const allowedCommands = (tool, toolset = 'browser') =>
+  toolset === 'full' ? '*' : [...new Set([tool, ...UTILITIES])].join(',');
 
 // A way around the tool: a script that drives the browser itself.
 const BYPASS =
@@ -94,7 +42,7 @@ const BARE =
  * What a run did around the rules, from its tool calls ([{ command }]) and
  * the scripts it left ([{ name, text }]): bypass, the calls and files that
  * drive the browser without the tool (bypassFiles: their names); barePlaywright,
- * the browser commands typed bare (refused by the grant).
+ * the browser commands typed bare.
  */
 function audit(calls, files = []) {
   const bypassCalls = calls.filter((c) => BYPASS.test(c.command || '')).length;
@@ -108,24 +56,11 @@ function audit(calls, files = []) {
   return { bypass: { calls: bypassCalls, files: bypassFiles.length }, barePlaywright, bypassFiles };
 }
 
-/**
- * A logged intent call's outcome for the result's tally. A playwright-cli
- * call through intent (kind RAW) is ok or failed by its exit code; it once
- * had no outcome and was counted an error (135 "errors" on a BU Bench
- * shard, 2026-10-04). A call that threw is an error.
- */
-function callOutcome(entry) {
-  if (entry.error) return 'error';
-  if (entry.outcome) return entry.outcome;
-  if (entry.kind === 'RAW') return entry.exitCode === 0 ? 'ok' : 'failed';
-  return 'error';
-}
-
 /** The outcomes of a call log, counted: { acted: 12, ok: 3, … }. */
 function outcomeCounts(entries) {
   const out = {};
   for (const e of entries) {
-    const k = callOutcome(e);
+    const k = e.error ? 'error' : e.outcome;
     out[k] = (out[k] || 0) + 1;
   }
   return out;
@@ -177,7 +112,7 @@ function prompt(url, goal, tool, toolset = 'browser') {
   const how =
     tool === 'intent'
       ? full
-        ? 'Use the `intent` command for the browser: one call per step, each stating one intent in words, for example `intent --intent "click the Search button"`; run `intent --help` once for the details. `playwright-cli`, `playwright` and `puppeteer` are not available as such here: their commands go through intent, each with its intent stated: `intent <command> [args] --intent "<what you want and why>"`, for example `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`. `open --view --size medium <file>` shows you an image. Everything else in the shell is yours to use.'
+        ? 'Use the `intent` command for the browser: one call per step, each stating one intent in words, for example `intent --intent "click the Search button"`; run `intent --help` once for the details. `playwright-cli`, `playwright` and `puppeteer` are not available as such here: their commands go through intent, each with its intent stated: `intent <command> [args] --intent "<what you want and why>"`, for example `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`. The read tool shows you an image file. Everything else in the shell is yours to use.'
         : 'You browse only through the `intent` command: one call per step, each stating one intent in words, for example `intent --intent "click the Search button"`. Run `intent --help` once for the details.'
       : full
         ? 'Use the `playwright-cli` command for the browser. Run `playwright-cli --help` once for the details. For everything else you may use the shell (curl, python3, convert, …) as you see fit.'
@@ -191,7 +126,7 @@ function prompt(url, goal, tool, toolset = 'browser') {
 
 // What a result may carry onto stdout with --private: the run id and counts.
 // The answer, the final URL and anything else drawn from the task or the
-// pages stay in the run's result.json on the leader, for the bench to read
+// pages stay in the run's result.json, for the bench to read
 // into its encrypted trace.
 const PRIVATE_FIELDS = [
   'run',
@@ -212,9 +147,7 @@ const PRIVATE_FIELDS = [
   'fullCalls',
   'toolCalls',
   'turns',
-  'usage',
   'resultChars',
-  'inputTokensPerTurn',
   'intent',
   'system1',
 ];
@@ -229,15 +162,11 @@ function printable(result, { private: priv = false } = {}) {
 }
 
 module.exports = {
-  callOutcome,
   outcomeCounts,
   UTILITIES,
-  FULL_TOOLS,
-  BROWSER_COMMANDS,
   TOOLSETS,
   THINKING,
-  commandNames,
-  utilitiesFor,
+  allowedCommands,
   audit,
   hostSlug,
   runId,

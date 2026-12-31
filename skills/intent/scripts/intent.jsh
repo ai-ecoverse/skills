@@ -1,3 +1,4 @@
+#!/usr/bin/env jsh
 // intent — one browser step, stated as an intent: a playwright-cli overlay
 // that returns a small result instead of a snapshot.
 //   classify:  ACT, RETRIEVE, VERIFY, WAIT_FOR or NAVIGATE (intent.js)
@@ -5,18 +6,15 @@
 //              the top few go to System 1 (kev-4b-vision, local) as one
 //              choice question
 //   act/reply: act when System 1 is sure, else return the candidates
-// The engine is intent-core.js. `intent serve` runs it as a server for
-// callers that may not run playwright-cli themselves (an intent-only agent
-// scoop): requests and answers are files under /tmp/intent.
+// The engine is intent-core.js. `intent serve` runs it as a server that keeps
+// System 1 loaded, for its user and, on SLICC, for a cone's scoops (spool.js).
 
 const browser = require('sliccy:browser');
 const cli = require('sliccy:cli');
 const fs = require('fs');
 const exec = require('sliccy:exec');
-const skill = require('sliccy:skill');
 const lib = require('./intent.js');
 const { createIntent, WAIT_DEFAULT_S } = require('./intent-core.js');
-const kevHost = require('./kev/host.js');
 const kevRuntime = require('./kev/kev-runtime.js');
 
 const HELP = `
@@ -24,13 +22,12 @@ intent — one browser step, stated as an intent
 
 USAGE
   intent --intent "<what you want>" [--tab ID] [flags]
-  intent pull                   once: kev.js and onnxruntime-web (package.json)
-                                and kev-4b-vision's weights (5.4 GB; resumes)
+  intent pull                   once: kev-4b-vision's weights (5.4 GB; resumes)
   intent pull --from URL        fetch another kev bundle by URL into the cache
-  intent serve [--from DIR|URL] keep System 1 loaded and do the browser work for
-                                callers that may not run playwright-cli themselves
+  intent serve [--from DIR|URL] keep System 1 loaded: every intent call of this
+                                user, and of a cone's scoops, then goes to it
   intent <playwright-cli command> [args] --intent "<what and why>"
-                                run that command as it is, its intent logged
+                                run that command as it is, with its intent stated
 
 INTENTS (one per call; the kind is read from the words, --kind overrides)
   NAVIGATE  "open https://news.ycombinator.com", "go back", "reload"
@@ -68,10 +65,10 @@ FLAGS
   --dry-run          ACT: say which control it would use, without acting
   --full             print the whole page snapshot (the escape hatch)
   --timeout S        WAIT_FOR: give up after S seconds (default ${WAIT_DEFAULT_S})
-  --from DIR|URL     another kev bundle instead of kev-4b-vision: a VFS
-                     directory, or a bundle directory's URL (fetched once)
-  --require-gpu      stop when WebGPU is a software adapter (SwiftShader), where
-                     kev runs ~10x slower, instead of carrying on
+  --from DIR|URL     another kev bundle instead of kev-4b-vision: a folder, or
+                     a bundle directory's URL (fetched once)
+  --require-gpu      stop when there is no WebGPU or it is a software adapter
+                     (SwiftShader), where kev runs ~10x slower
   --retrieve-budget N  RETRIEVE: return System 1's most likely texts, in page
                      order, until N characters (default 1200)
   --json             print the result as JSON
@@ -84,11 +81,14 @@ OUTPUT
   ?  System 1 was not sure: nothing was done; the candidates follow, each
      with its ref. Say more in --intent, or pass --ref.
   A result names refs (e12) that the next call can pass as --ref.
+
+FILES
+  $XDG_CACHE_HOME/intent (default ~/.cache/intent)        kev bundles
+  $XDG_STATE_HOME/intent (default ~/.local/state/intent)  the last tab and refs
 `.trim();
 
-// The skill's directory: its package.json and node_modules (kev.js).
-const ROOT = skill.dir.replace(/\/scripts\/?$/, '');
-const { handle, serve, viaDaemon, fetchBundle } = createIntent({ exec, fs, browser, root: ROOT });
+const { call, raw, serve } = createIntent({ exec, fs, browser });
+const P = { prefix: 'intent' };
 
 // ── main ──────────────────────────────────────────────────────────────
 
@@ -112,88 +112,77 @@ function requestFromFlags(flags) {
   return raw;
 }
 
+async function pull(flags) {
+  const say = (line) => console.error(`intent: ${line}`);
+  if (flags.from !== undefined) {
+    const url = typeof flags.from === 'string' ? flags.from : '';
+    const name = lib.bundleFolder(url);
+    if (!name) cli.die('intent pull --from takes the URL of a kev bundle directory', P);
+    console.log(`kev bundle ${url}: ready in ${await kevRuntime.pullUrl(url, name, say)}`);
+    return;
+  }
+  const model = typeof flags.model === 'string' ? flags.model : '4b-vision';
+  if (!kevRuntime.MODELS[model])
+    cli.die(
+      `--model is ${Object.keys(kevRuntime.MODELS).join(', ')}; load another kev bundle with --from`,
+      P
+    );
+  console.log(`kev-${model}: ready in ${await kevRuntime.pullModel(model, say)}`);
+}
+
+// process.exit: a pending timer (a hung CDP call raced by settle) must not
+// hold the result back.
+function finish(answer) {
+  if (answer.stdout) console.log(answer.stdout);
+  if (answer.stderr) console.error(answer.stderr);
+  process.exit(answer.exitCode || 0);
+}
+
 async function main() {
   const parsed = process.argv.parseFlags();
   const flags = parsed.flags;
   const sub = parsed.positional[0] || '';
   if (flags.help || flags.h || sub === 'help') cli.help(HELP);
   const badRetrieve = lib.retrieveFlagError(flags.retrieve);
-  if (badRetrieve) cli.die(badRetrieve, { prefix: 'intent' });
+  if (badRetrieve) cli.die(badRetrieve, P);
   if (sub === 'serve') {
-    await serve(flags);
-    return;
-  }
-  if (sub === 'prepare') {
-    // Kept so setups that still run `intent prepare` before `intent pull`
-    // (the bench arms) pass: `intent pull` installs everything.
-    console.log('intent prepare: nothing to do; `intent pull` installs the dependencies and the model');
+    let stopping = false;
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+      process.on(signal, () => {
+        if (stopping) process.exit(130);
+        stopping = true;
+      });
+    await serve(flags, { stop: () => stopping });
     return;
   }
   if (sub === 'pull') {
-    try {
-      // kev.js and onnxruntime-web, as package.json pins them, into the
-      // skill's node_modules; a transpiler for kev.js's ES modules.
-      await kevHost.installDeps(exec, ROOT);
-      const deps = await kevRuntime.depsStatus(fs, ROOT);
-      if (!deps.ok) cli.die(`ipk install left ${deps.missing.join(', ')} missing in ${ROOT}/node_modules`, { prefix: 'intent' });
-      const declared = await kevRuntime.declaredDeps(fs, ROOT);
-      console.error(`${Object.entries(declared).map(([n, v]) => `${n}@${v}`).join(', ')}: installed in ${ROOT}/node_modules`);
-      console.error(`esbuild-wasm: ${await kevHost.ensureEsbuild(exec)}`);
-      if (flags.from !== undefined) {
-        // A bundle by URL: its manifest and files into the cache --from loads
-        // from, so the first call (or an eval's first goal) skips the download.
-        const url = typeof flags.from === 'string' ? flags.from : '';
-        if (!/^https?:\/\//i.test(url)) cli.die('intent pull --from takes the URL of a kev bundle directory', { prefix: 'intent' });
-        const dir = await fetchBundle(url);
-        console.log(`kev bundle ${url}: ready in ${dir}`);
-        return;
-      }
-      // --model: kept for setups that name the default (intent pull --model 4b-vision).
-      const model = typeof flags.model === 'string' ? flags.model : '4b-vision';
-      if (!kevRuntime.MODELS[model]) cli.die(`--model is ${Object.keys(kevRuntime.MODELS).join(', ')}; load another kev bundle with --from`, { prefix: 'intent' });
-      const status = await kevRuntime.pullWeights(fs, exec, model, (line) => console.error(line));
-      if (status.missing.length) cli.die(`${status.missing.length} files are still missing; run intent pull again (it resumes)`, { prefix: 'intent' });
-      console.log(`kev-${model}: ready in ${status.base}`);
-    } catch (err) {
-      if (err?.name === 'NodeExitError') throw err;
-      cli.die(String(err?.message || err), { prefix: 'intent' });
-    }
+    await pull(flags);
     return;
   }
   // A playwright-cli command, run as it is: only with its intent stated.
   // Read from the raw arguments: parseFlags would take a word after a bare
   // flag (`--local screenshot`) as that flag's value.
-  const pass = lib.passthrough(process.argv.slice(2), process.cwd());
+  const pass = lib.passthrough(process.argv.slice(2));
   if (pass) {
     if (typeof pass.intent !== 'string' || !pass.intent.trim()) {
-      cli.die(`playwright-cli ${pass.sub} needs --intent "<what you want and why>": every browser command states its intent`, { prefix: 'intent', exitCode: 2 });
+      cli.die(
+        `playwright-cli ${pass.argv[0]} needs --intent "<what you want and why>": every browser command states its intent`,
+        { ...P, exitCode: 2 }
+      );
     }
-    const { req, error } = lib.cleanRequest({ intent: pass.intent, argv: [pass.sub, ...pass.args] });
-    if (error) cli.die(error, { prefix: 'intent' });
-    let answer = flags.local ? null : await viaDaemon(req);
-    if (!answer) answer = await handle(req, flags);
-    if (answer.stdout) console.log(answer.stdout);
-    if (answer.stderr) console.error(answer.stderr);
-    process.exit(answer.exitCode || 0);
+    finish(await raw(pass.argv));
   }
-  if (sub) cli.die(`unknown command: ${sub}\nRun 'intent --help' for usage.`, { prefix: 'intent' });
+  if (sub) cli.die(`unknown command: ${sub}\nRun 'intent --help' for usage.`, P);
   if (flags.intent === true) {
-    cli.die('--intent needs text; an intent that starts with "-" goes as --intent="-…"', { prefix: 'intent' });
+    cli.die('--intent needs text; an intent that starts with "-" goes as --intent="-…"', P);
   }
   const { req, error } = lib.cleanRequest(requestFromFlags(flags));
-  if (error) cli.die(error, { prefix: 'intent' });
-  let answer = flags.local ? null : await viaDaemon(req);
-  if (!answer) answer = await handle(req, flags);
-  if (answer.stdout) console.log(answer.stdout);
-  if (answer.stderr) console.error(answer.stderr);
-  // process.exit: a pending timer (a hung CDP call raced by settle) must
-  // not hold the result back.
-  process.exit(answer.exitCode || 0);
+  if (error) cli.die(error, P);
+  finish(await call(req, flags));
 }
 
 try {
   await main();
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err;
-  cli.die(String(err?.message || err), { prefix: 'intent' });
+  cli.die(String(err?.message || err), P);
 }

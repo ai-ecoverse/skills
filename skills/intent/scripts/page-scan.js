@@ -12,25 +12,11 @@
 //   DOM itself: what the author attached (aria-describedby, title), the
 //   text of the control's row, list item, card, fieldset or form, the
 //   distinctive part of a link's URL, or a readable id or name.
-//   Each comes with its box: the snapshot gives every control of a repeated
-//   name the box of the first (all six Drug Wars BUYs at 924,212,
-//   2026-10-02). page.applyDisambiguation pairs them with the snapshot's by
-//   order and fixes their boxes.
-//
-// With `pick` ({ name, nth, op, value }), it acts instead on the nth control
-// (from 0) named `name`, counted as above, scrolled into view and focused
-// first. A ref cannot reach it: playwright-cli resolves a ref of a repeated
-// name to the first control, so every Drug Wars BUY clicked Cocaine's
-// (disabled) one, while a click on the right element bought (2026-10-02).
-// op: click (default); check / uncheck, which click only when the state
-// differs ('already' when it does not); select, which sets a native
-// <select> to the option whose text is `value` ('not-select', 'no-option');
-// locate, which returns its centre as JSON { x, y }. Otherwise 'ok' or
-// 'missing'.
+//   page.applyDisambiguation pairs them with the snapshot's by order.
 //
 // Self-contained: no closures, no imports, JSON out.
 
-function scan(pick) {
+function scan() {
   const norm = (s) =>
     String(s || '')
       .replace(/\s+/g, ' ')
@@ -89,40 +75,6 @@ function scan(pick) {
     if (!b) continue;
     const name = nameOf(el);
     if (name) controls.push({ el, name, b });
-  }
-  if (pick) {
-    const target = controls.filter((c) => c.name === pick.name)[pick.nth];
-    if (!target) return 'missing';
-    const el = target.el;
-    el.scrollIntoView({ block: 'center' });
-    if (pick.op === 'locate') {
-      const r = el.getBoundingClientRect();
-      return JSON.stringify({
-        x: Math.round(r.x + r.width / 2),
-        y: Math.round(r.y + r.height / 2),
-      });
-    }
-    el.focus();
-    if (pick.op === 'select') {
-      if (el.tagName !== 'SELECT') return 'not-select';
-      const want = norm(pick.value).toLowerCase();
-      const options = [...el.options];
-      const option =
-        options.find((o) => norm(o.text).toLowerCase() === want) ||
-        options.find((o) => norm(o.text).toLowerCase().includes(want));
-      if (!option) return 'no-option';
-      el.value = option.value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return 'ok';
-    }
-    if (pick.op === 'check' || pick.op === 'uncheck') {
-      const aria = el.getAttribute('aria-checked');
-      const checked = 'checked' in el && el.tagName === 'INPUT' ? el.checked : aria === 'true';
-      if (checked === (pick.op === 'check')) return 'already';
-    }
-    el.click();
-    return 'ok';
   }
   const counts = new Map();
   for (const c of controls) counts.set(c.name, (counts.get(c.name) || 0) + 1);
@@ -201,9 +153,8 @@ function scan(pick) {
   return JSON.stringify({ clickable, disambiguation });
 }
 
-// The state of checkable and expandable controls, which slicc's snapshot
-// does not print (a checked radio reads like an unchecked one; seen on
-// httpbin's pizza size, 2026-10-02): [{ role, name, state }] in page order.
+// The state of checkable and expandable controls, and what a field says about
+// itself: [{ role, name, state }] in page order.
 // The name follows the accessible name's usual sources: aria-label, the
 // <label>, aria-labelledby, then the text or title.
 function states() {
@@ -312,9 +263,8 @@ function states() {
   return JSON.stringify(out);
 }
 
-// The page's links in page order, for their addresses: slicc's snapshot
-// prints no URLs (BU Bench V2.1: listings returned without their links,
-// 2026-10-04). [{ name, href }]: the name as the accessible name's usual
+// The page's links in page order, for their full addresses: the snapshot
+// prints them as the page has them ("/x"). [{ name, href }]: the name as the accessible name's usual
 // sources give it (aria-label, the text, the title, an image's alt).
 function links() {
   const norm = (s) =>
@@ -344,8 +294,7 @@ function links() {
 // A link named by all of its content reads differently in the page: its name
 // may take a hidden button's label ("Report item …"), its text may hold
 // hidden captions, and textContent runs adjacent texts together (product
-// cards, BU Bench V2.1, 2026-10-04). Self-contained: it also runs in the
-// page, as text.
+// cards, BU Bench V2.1, 2026-10-04).
 function nameScore(want, names) {
   const norm = (s) =>
     String(s || '')

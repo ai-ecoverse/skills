@@ -3,88 +3,30 @@
 import test, { is, ok } from 'tst';
 import * as adapterMod from '../evals/harness/adapter.js';
 import * as intentMod from '../scripts/intent.js';
-import * as coreMod from '../scripts/intent-core.js';
 import * as kevMod from '../scripts/kev/kev-runtime.js';
+import { engine, TAB } from './engine.js';
 
 const adapter = adapterMod.default || adapterMod;
-const core = coreMod.default || coreMod;
 const lib = intentMod.default || intentMod;
 const kev = kevMod.default || kevMod;
 
-const PAGE = [
-  'Page URL: https://shop.example/cart',
-  'Page Title: Cart',
-  '- rootwebarea',
-  '  - heading "Your cart" [ref=e1]',
-  '  - paragraph',
-  '    - text "Subtotal: $24.99" [ref=e2]',
-  '  - paragraph',
-  '    - text "Shipping: free" [ref=e3]',
+const CART = [
+  '- Page URL: https://shop.example/cart',
+  '- Page Title: Cart',
+  '- generic [ref=e9]:',
+  '  - heading "Your cart" [level=1] [ref=e1]',
+  '  - paragraph [ref=e2]: "Subtotal: $24.99"',
+  '  - paragraph [ref=e3]: "Shipping: free"',
   '  - button "Check out" [ref=e4]',
 ].join('\n');
 
-function fakes() {
-  const files = new Map();
-  // Node's fs (slicc-jsh, SLICC 7; SLICC 6 serves it too): existsSync and
-  // fs.promises; the SLICC 6 promise dialect is absent (ai-ecoverse/skills#487).
-  const fs = {
-    existsSync: (p) => files.has(p),
-    promises: {
-      async readFile(p, encoding) {
-        if (!files.has(p)) throw new Error(`ENOENT ${p}`);
-        return encoding ? files.get(p) : Buffer.from(files.get(p));
-      },
-      async writeFile(p, v) {
-        files.set(p, String(v));
-      },
-      async mkdir() {},
-      async rm(p) {
-        files.delete(p);
-      },
-      async readdir() {
-        return [];
-      },
-    },
-  };
-  const exec = {
-    spawn: async (argv) =>
-      argv[1] === 'snapshot'
-        ? { exitCode: 0, stdout: PAGE, stderr: '' }
-        : { exitCode: 0, stdout: '', stderr: '' },
-  };
-  const browser = { eval: async () => '[]' };
-  const asked = [];
-  const system1 = {
-    name: 'kev test',
-    key: '4b-vision',
-    kev: true,
-    vision: false,
-    intent: {},
-    ask: async (body) => {
-      asked.push(body);
-      // t2 is the subtotal text; unsure (0.5) on purpose.
-      return { answers: { action: { probabilities: { t2: 0.5, t3: 0.3, NONE: 0.2 } } } };
-    },
-  };
-  return { fs, exec, browser, system1, asked };
-}
-
 test('RETRIEVE answers in budget mode by default: the likely texts, in page order', async () => {
-  const f = fakes();
-  const { handle } = core.createIntent({
-    exec: f.exec,
-    fs: f.fs,
-    browser: f.browser,
-    system1: f.system1,
-  });
-  const out = await handle({ intent: 'what is the subtotal?', tab: 'AB12', json: true }, {});
+  const e = engine({ snapshot: CART, probabilities: { t3: 0.5, t2: 0.3, NONE: 0.2 } });
+  const out = await e.handle({ intent: 'what is the subtotal?', tab: TAB, json: true });
   const r = JSON.parse(out.stdout);
   is(r.outcome, 'budget');
-  ok(
-    r.texts.some((t) => t.includes('Subtotal: $24.99')),
-    JSON.stringify(r.texts)
-  );
-  is(f.asked.length, 1);
+  is(r.texts, ['e2 "Subtotal: $24.99"', 'e3 "Shipping: free"']);
+  is(e.asked.length, 1);
 });
 
 test('only budget retrieval and the measured System 1 are left', () => {

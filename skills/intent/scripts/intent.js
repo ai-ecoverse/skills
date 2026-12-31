@@ -79,10 +79,7 @@ function stem(word) {
 
 const contentWords = (text) => tokens(text).filter((w) => !STOP.has(w) && !VERBS.has(w));
 
-const squash = (text) =>
-  String(text || '')
-    .replace(/\s+/g, ' ')
-    .trim();
+const { squash } = page;
 
 // ── 1. classify ───────────────────────────────────────────────────────
 
@@ -422,8 +419,9 @@ function applyStates(elements, states) {
   });
 }
 
-/** The target ids in `playwright-cli tab-list` output ("[ID] url "title"" per line). */
-const tabIds = (text) => [...String(text).matchAll(/^\[([0-9A-Za-z]+)\]\s/gm)].map((m) => m[1]);
+/** The target ids in `playwright-cli tab-list` output (`1: [ID] url "title"` per line). */
+const tabIds = (text) =>
+  [...String(text).matchAll(/^(?:\d+: )?\[([0-9A-Za-z]+)\]\s/gm)].map((m) => m[1]);
 
 /** The tab a click opened: the last id in `after` that was not in `before`, or null. */
 function openedTab(before, after) {
@@ -545,6 +543,16 @@ function refMemory(elements) {
     });
 }
 
+function pickOption(options, value) {
+  const norm = (text) => squash(text).toLowerCase();
+  const want = norm(value);
+  return (
+    options.find((option) => norm(option) === want) ??
+    options.find((option) => norm(option).includes(want)) ??
+    null
+  );
+}
+
 /** Which controls an ACT operation can apply to. */
 function fitsOp(c, op) {
   const role = c.element.role;
@@ -568,8 +576,6 @@ function fitsOp(c, op) {
 
 // ── 2. candidates: text segments ─────────────────────────────────────
 
-const LINE_RE =
-  /^(\s*)- ([A-Za-z][\w-]*)(?: "((?:\\.|[^"\\])*)")?((?: \[[^\]]*\])*)(?:: "?((?:\\.|[^"\\])*)"?)?\s*$/;
 const BLOCKS = new Set([
   'paragraph',
   'row',
@@ -599,8 +605,6 @@ const BLOCKS = new Set([
 ]);
 // Roles whose name is page text a reader sees (a link's or button's label counts).
 const TEXTY = new Set([
-  'text',
-  'statictext',
   'heading',
   'link',
   'button',
@@ -634,37 +638,6 @@ const TEXTY = new Set([
   'spinbutton',
 ]);
 const MAX_SEGMENT = 400;
-const unescapeName = (v) => v.replace(/\\([\\n"])/g, (_, ch) => (ch === 'n' ? '\n' : ch));
-
-/** The snapshot as a tree: { role, name, value, ref, box, children, line }. */
-function snapshotTree(raw) {
-  const root = { role: 'root', name: '', children: [], indent: -1, line: 0 };
-  const stack = [root];
-  let lineNo = 0;
-  for (const line of String(raw).split('\n')) {
-    lineNo++;
-    const m = LINE_RE.exec(line);
-    if (!m) continue;
-    const indent = m[1].length;
-    const attrs = m[4] || '';
-    const ref = /\[ref=([^\]]+)\]/.exec(attrs);
-    const box = /\[box=(-?\d+),(-?\d+),(\d+),(\d+)\]/.exec(attrs);
-    const node = {
-      role: m[2].toLowerCase(),
-      name: m[3] ? unescapeName(m[3]) : '',
-      value: m[5] ? unescapeName(m[5]) : '',
-      ref: ref ? ref[1] : null,
-      box: box ? box.slice(1, 5).map(Number) : null,
-      children: [],
-      indent,
-      line: lineNo,
-    };
-    while (stack.length > 1 && stack[stack.length - 1].indent >= indent) stack.pop();
-    stack[stack.length - 1].children.push(node);
-    stack.push(node);
-  }
-  return root;
-}
 
 /** A node's reading text: its name when it carries one, else its children's. */
 const FIELD_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/;
@@ -672,8 +645,8 @@ const FIELD_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/;
 function nodeText(node) {
   if (node.role === 'row' && node.name) return squash(node.name);
   // A field's name repeats its label's text; what it holds is its value.
-  if (FIELD_ROLES.test(node.role)) return squash(node.value);
-  const own = TEXTY.has(node.role) ? squash(node.name || node.value) : '';
+  if (FIELD_ROLES.test(node.role)) return squash(page.fieldValue(node));
+  const own = squash((TEXTY.has(node.role) && node.name) || node.value);
   const kids = node.children.map(nodeText).filter(Boolean);
   if (!kids.length) return own;
   const joined = squash(kids.join(' '));
@@ -708,6 +681,9 @@ function splitLong(text, max = MAX_SEGMENT) {
   return out;
 }
 
+const isPlainText = (node) =>
+  Boolean(node.value) && !page.CLICK_ROLES.has(node.role) && !page.FILL_ROLES.has(node.role);
+
 const LANDMARK = new Set([
   'banner',
   'navigation',
@@ -728,15 +704,15 @@ const LANDMARK = new Set([
  * Field values count too ("textbox "Search" = "Kurt"").
  */
 function textSegments(raw) {
-  const tree = snapshotTree(raw);
+  const tree = page.snapshotTree(raw);
   const out = [];
   const seen = new Set();
   let heading = '';
-  const add = (text, node, region) => {
+  const add = (text, node, region, holder) => {
     const t = squash(text);
     if (t.length < 2 || seen.has(t)) return;
     seen.add(t);
-    const at = firstRef(node) || {};
+    const at = firstRef(node) || holder;
     out.push({
       type: 'text',
       id: `t${out.length + 1}`,
@@ -749,36 +725,42 @@ function textSegments(raw) {
       line: node.line,
     });
   };
-  const walk = (node, region) => {
+  const walk = (node, region, above) => {
+    const holder = node.ref ? node : above;
     const here = LANDMARK.has(node.role) ? node.role : region;
     if (node.role === 'heading') {
       heading = squash(nodeText(node));
-      add(heading, node, here);
+      add(heading, node, here, holder);
       return;
     }
     if (FIELD_ROLES.test(node.role)) {
-      add(`${node.role} "${squash(node.name)}" = "${squash(node.value)}"`, node, here);
+      add(
+        `${node.role} "${squash(node.name)}" = "${squash(page.fieldValue(node))}"`,
+        node,
+        here,
+        holder
+      );
       return;
     }
-    if (BLOCKS.has(node.role) || node.role === 'text' || node.role === 'statictext') {
+    if (BLOCKS.has(node.role) || isPlainText(node)) {
       const text = nodeText(node);
       if (text.length <= MAX_SEGMENT) {
-        add(text, node, here);
+        add(text, node, here, holder);
         // The block's fields still get a segment each, with their values.
         const fields = (n) => (FIELD_ROLES.test(n.role) ? [n] : n.children.flatMap(fields));
-        for (const f of node.children.flatMap(fields)) walk(f, here);
+        for (const f of node.children.flatMap(fields)) walk(f, here, holder);
         return;
       }
       // Too long to be one answer: its blocks are, else its sentences.
       const blockKids = node.children.filter((c) => BLOCKS.has(c.role) || c.children.length);
-      if (!blockKids.length || node.role === 'paragraph' || node.role === 'text') {
-        for (const part of splitLong(text)) add(part, node, here);
+      if (!blockKids.length || node.role === 'paragraph') {
+        for (const part of splitLong(text)) add(part, node, here, holder);
         return;
       }
     }
-    for (const c of node.children) walk(c, here);
+    for (const c of node.children) walk(c, here, holder);
   };
-  walk(tree, '');
+  walk(tree, '', {});
   return out;
 }
 
@@ -1303,14 +1285,12 @@ function correctionOf(last, req, kind, tab, now = Date.now()) {
 
 // ── kev bundles by URL ───────────────────────────────────────────────
 
-const BUNDLE_CACHE = '/shared/cache/kev/bundles';
-
 /**
- * Where a kev bundle given by URL (--from https://…/kev-4b-vision-intent)
- * is cached in the VFS: one directory per URL, named by its last path segment
- * and a short hash of the whole URL. null for anything but http(s).
+ * The cache folder's name for a kev bundle given by URL (--from
+ * https://…/kev-4b-vision-intent): its last path segment and a short hash of
+ * the whole URL. null for anything but http(s).
  */
-function bundleCacheDir(url) {
+function bundleFolder(url) {
   let u;
   try {
     u = new URL(String(url));
@@ -1326,10 +1306,10 @@ function bundleCacheDir(url) {
     h ^= ch.charCodeAt(0);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
-  return `${BUNDLE_CACHE}/${name}-${h.toString(16).padStart(8, '0').slice(0, 8)}`;
+  return `${name}-${h.toString(16).padStart(8, '0').slice(0, 8)}`;
 }
 
-// ── requests (CLI flags and the daemon's request files) ──────────────
+// ── requests (CLI flags and the server's request files) ──────────────
 
 // playwright-cli refs (e12, a frame's f1e3) and synthetic controls (c4).
 const REF_RE = /^[a-z]{1,2}\d{1,6}(?:[a-z]\d{1,6})?$/;
@@ -1342,110 +1322,39 @@ const MAX_INTENT = 2000;
 // 2026-10-04). The names are playwright-cli's own (its --help).
 const PW_COMMANDS = new Set(
   (
-    'open goto navigate teleport click type fill snapshot find frames screenshot eval eval-file hover select check uncheck ' +
-    'drag press keydown keyup resize dialog-accept dialog-dismiss go-back go-forward reload tab-list tab-select tab-new ' +
-    'tab-close close upload pdf state-save state-load network-state-set record stop-recording cookie-list cookie-get ' +
-    'cookie-set cookie-delete cookie-clear localstorage-list localstorage-get localstorage-set localstorage-delete ' +
-    'localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set sessionstorage-delete ' +
-    'sessionstorage-clear console requests request request-headers request-body response-headers response-body ' +
-    'mousemove mousedown mouseup mousewheel drop route route-list unroute generate-locator highlight'
+    'open goto navigate teleport click dblclick type fill snapshot frames screenshot eval eval-file fetch hover select ' +
+    'check uncheck drag drop upload press keydown keyup resize dialog-accept dialog-dismiss go-back go-forward reload ' +
+    'tab-list tab-select tab-new tab-close close list pdf state-save state-load network-state-set cookie-list ' +
+    'cookie-get cookie-set cookie-delete cookie-clear localstorage-list localstorage-get localstorage-set ' +
+    'localstorage-delete localstorage-clear sessionstorage-list sessionstorage-get sessionstorage-set ' +
+    'sessionstorage-delete sessionstorage-clear console requests request request-headers request-body ' +
+    'response-headers response-body mousemove mousedown mouseup mousewheel route route-list unroute ' +
+    'generate-locator highlight'
   ).split(' ')
 );
-// Arguments that are files: these flags anywhere (a cookie's --path is a URL
-// path), and these commands' positionals.
-const PW_PATH_FLAGS = new Set(['filename', 'output', 'path']);
-const PW_PATH_ARGS = new Set(['upload', 'eval-file', 'state-load', 'state-save']);
-// playwright-cli's flag parser reads `--filename x` as `--filename=x`: a
-// value flag takes the next word. These take an id, never a file.
-const PW_ID_FLAGS = new Set(['tab', 'frame']);
-// The server runs with more rights than the scoop that asks: a file it
-// reads or writes for a request stays where a scoop may read and write.
-const PW_PATH_ROOTS = ['/tmp/', '/shared/', '/scoops/'];
-const MAX_PW_ARGS = 64;
-const MAX_PW_ARG = 4000;
 
 /**
- * Where an argument names a file: [index, value, prefix] for each. Erring
- * on the side of a file: the word after any other flag counts as a
- * positional, and every positional of a file-taking command as a file.
+ * The playwright-cli call in an intent command line: { argv, intent } with
+ * --intent (and intent's own --local) taken out, or null when the first
+ * word is no playwright-cli command.
  */
-function pwPathArgs(sub, args) {
-  const out = [];
-  const positional = [];
-  const pathFlag = (name) =>
-    PW_PATH_FLAGS.has(name) && !(name === 'path' && sub.startsWith('cookie-'));
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === '--') {
-      for (let j = i + 1; j < args.length; j++) positional.push([args[j], j]);
-      break;
-    }
-    const m = /^--([^=]+)(?:=(.*))?$/s.exec(a);
-    if (!m) {
-      if (!a.startsWith('-') || a === '-') positional.push([a, i]);
-      continue;
-    }
-    if (m[2] !== undefined) {
-      if (pathFlag(m[1])) out.push([i, m[2], `--${m[1]}=`]);
-    } else if (i + 1 < args.length && pathFlag(m[1])) {
-      out.push([i + 1, args[i + 1], '']);
-      i++;
-    } else if (i + 1 < args.length && PW_ID_FLAGS.has(m[1])) {
-      i++;
-    }
-  }
-  // upload [ref] <file>…: a ref first is not a file.
-  if (PW_PATH_ARGS.has(sub))
-    for (const [a, i] of positional)
-      if (!(sub === 'upload' && REF_RE.test(a))) out.push([i, a, '']);
-  return out;
-}
-
-/**
- * The playwright-cli call in an intent command line: { sub, args, intent }
- * with --intent (and intent's own --local) taken out, or null when the
- * first word is no playwright-cli command. Files resolve against cwd, where
- * the caller is, not where the server runs.
- */
-function passthrough(argv, cwd = '/') {
+function passthrough(words) {
   const rest = [];
   let intent;
-  for (let i = 0; i < argv.length; i++) {
-    const a = String(argv[i]);
-    if (a === '--intent') {
-      intent = argv[i + 1];
+  for (let i = 0; i < words.length; i++) {
+    const word = String(words[i]);
+    if (word === '--intent') {
+      intent = words[i + 1];
       i++;
-    } else if (a.startsWith('--intent=')) intent = a.slice('--intent='.length);
-    else if (a !== '--local') rest.push(a);
+    } else if (word.startsWith('--intent=')) intent = word.slice('--intent='.length);
+    else if (word !== '--local') rest.push(word);
   }
-  const at = rest.findIndex((a) => !a.startsWith('-'));
+  const at = rest.findIndex((word) => !word.startsWith('-'));
   if (at < 0 || !PW_COMMANDS.has(rest[at])) return null;
-  const sub = rest[at];
-  const args = rest.filter((_, i) => i !== at);
-  const base = String(cwd || '/').replace(/\/+$/, '');
-  for (const [i, value, prefix] of pwPathArgs(sub, args)) {
-    if (value && !value.startsWith('/'))
-      args[i] = `${prefix}${base}/${value}`.replace(/\/\.\//g, '/');
-  }
-  return { sub, args, intent: typeof intent === 'string' ? intent : undefined };
-}
-
-/** A passthrough argv as the server checks it. → an error message, or null. */
-function checkArgv(argv) {
-  if (!Array.isArray(argv) || !argv.length) return 'argv is a non-empty list';
-  if (argv.length > MAX_PW_ARGS + 1) return `at most ${MAX_PW_ARGS} arguments`;
-  if (!argv.every((a) => typeof a === 'string' && a.length <= MAX_PW_ARG && !a.includes('\0')))
-    return 'arguments are strings';
-  const [sub, ...args] = argv;
-  if (!PW_COMMANDS.has(sub))
-    return `${JSON.stringify(String(sub).slice(0, 40))} is not a playwright-cli command`;
-  for (const [, value] of pwPathArgs(sub, args)) {
-    const path = String(value).replace(/\/+/g, '/');
-    if (path.split('/').includes('..') || !PW_PATH_ROOTS.some((r) => path.startsWith(r))) {
-      return `files go under ${PW_PATH_ROOTS.join(', ')} (got ${JSON.stringify(path.slice(0, 80))})`;
-    }
-  }
-  return null;
+  return {
+    argv: [rest[at], ...rest.slice(0, at), ...rest.slice(at + 1)],
+    intent: typeof intent === 'string' ? intent : undefined,
+  };
 }
 
 /** The tab a playwright-cli call names or opened: --tab=ID, else "targetId: ID" in its output. */
@@ -1472,7 +1381,6 @@ const REQUEST_FIELDS = new Set([
   'timeout',
   'json',
   'model',
-  'argv',
 ]);
 // The named System 1: kev-4b-vision, the one measured. Any other kev bundle
 // loads with --from.
@@ -1484,11 +1392,31 @@ const retrieveFlagError = (value) =>
     ? null
     : `--retrieve ${JSON.stringify(String(value))} is gone: RETRIEVE always returns the most likely texts up to --retrieve-budget characters`;
 
+function cleanState(raw) {
+  const given = raw && typeof raw === 'object' ? raw : {};
+  const isId = (id) => typeof id === 'string' && TAB_RE.test(id);
+  const known = Array.isArray(given.knownTabs) ? given.knownTabs.filter(isId) : null;
+  const last = given.lastDecision;
+  return {
+    tab: isId(given.tab) ? given.tab : null,
+    knownTabs: known,
+    at: Number(given.at) || 0,
+    candidates: (Array.isArray(given.candidates) ? given.candidates : [])
+      .filter((c) => c && typeof c.label === 'string' && typeof c.role === 'string')
+      .filter((c) => typeof c.ref === 'string' && REF_RE.test(c.ref))
+      .map(({ ref, role, label, k }) => ({ ref, role, label, k: Number(k) || 1 })),
+    lastDecision:
+      last && typeof last.id === 'string'
+        ? { id: last.id, tab: last.tab, kind: last.kind, outcome: last.outcome, at: last.at }
+        : null,
+  };
+}
+
 /**
- * One call's request, checked field by field. The daemon (intent serve)
- * runs browser commands for a scoop that may not, so a request is intent
- * fields only: never an argv, a URL to fetch, or a shell string. Unknown
- * fields are refused. → { req } or { error }
+ * One call's request, checked field by field. The server (intent serve)
+ * works for other users too, a cone's scoops, so a request is intent fields
+ * only: never an argv, a file, or a shell string. Unknown fields are
+ * refused. → { req } or { error }
  */
 function cleanRequest(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
@@ -1545,11 +1473,6 @@ function cleanRequest(raw) {
     if (typeof raw[key] !== 'boolean') return { error: `${key} is true or false` };
     req[key] = raw[key];
   }
-  if (raw.argv != null) {
-    const bad = checkArgv(raw.argv);
-    if (bad) return { error: bad };
-    req.argv = [...raw.argv];
-  }
   return { req };
 }
 
@@ -1557,7 +1480,6 @@ module.exports = {
   REF_RE,
   PW_COMMANDS,
   passthrough,
-  checkArgv,
   rawTab,
   refConflict,
   applyLinks,
@@ -1566,10 +1488,12 @@ module.exports = {
   URL_ASK,
   MODELS,
   cleanRequest,
+  cleanState,
+  pickOption,
   redactSecrets,
   logShortlist,
   correctionOf,
-  bundleCacheDir,
+  bundleFolder,
   KINDS,
   NONE,
   SURE,
@@ -1591,7 +1515,6 @@ module.exports = {
   applyStates,
   stateSegments,
   fitsOp,
-  snapshotTree,
   textSegments,
   describeText,
   lexicalRank,

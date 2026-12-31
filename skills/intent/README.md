@@ -37,6 +37,8 @@ Score is the mean rubric score × 100; cost is the mean recorded model spend per
 
 **It is the first change to move this frontier.** Five earlier experiments on SLICC's browser skill and harness each left the score flat at equal or higher cost: a slimmer CLAUDE.md, a 1,000-character skill, guidance without the command reference, front-loaded web-task discipline, and a page-state helper (ai-ecoverse/slicc#3634, #3650, #3665, #3666, #3669).
 
+All of these runs were on SLICC 6. On SLICC 7 the skill has the same System 1, thresholds and wording, but reads another `playwright-cli`'s snapshots, and the benchmark has not been run again.
+
 ### Read with care
 
 - **The comparisons are not same-day.** The runs without intent are from 28 to 30 September (SLICC 6.205 to 6.226); the intent runs are from 4 to 6 October (SLICC 6.238). No new control runs were made for the full set.
@@ -89,7 +91,8 @@ On the default suite of forms and searches at the current head (round 3724015519
 ## How to use it
 
 ```bash
-intent pull                          # once: kev.js and onnxruntime-web from npm, 5.4 GB of kev-4b-vision weights (resumes)
+cd /opt/user && pnpm add file:<this folder>   # SLICC 7; elsewhere: npm install -g <this folder>
+intent pull                                   # once: 5.4 GB of kev-4b-vision weights (resumes)
 intent --intent "open https://example.com"
 intent --intent "what is the main heading?"
 ```
@@ -98,13 +101,13 @@ intent --intent "what is the main heading?"
 - **Not sure means no action.** The answer starts with `?` and lists candidates with refs; pass the right one with `--ref e41`.
 - **Raw commands still work.** Any playwright-cli command runs through intent with its intent stated: `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`.
 - **Keep the model loaded.** For many calls, `intent serve` keeps System 1 loaded.
-- **Nothing to build.** kev.js and onnxruntime-web are npm dependencies in `package.json`; `intent pull` installs them into the skill's `node_modules` with `ipk install` and downloads the model weights.
+- **Nothing to build.** The skill is an npm package. kev.js, onnxruntime-web and `sliccy:browser` are its dependencies; `intent pull` downloads the model weights.
 
 [SKILL.md](SKILL.md) is what an agent reads: the intent kinds, how to phrase intents, and the escape hatches (`--candidates`, `--dry-run`, `--full`). How System 1 decides, and how accurate each model is: [references/system1.md](references/system1.md).
 
 ## Development
 
-- **Tests:** `tests/*.test.js`, run with SLICC's `tst` (CI copies the skill onto a live leader and runs them).
-- **Dependencies:** `package.json` pins `@ai-ecoverse/kev.js` and `onnxruntime-web` exactly; Renovate proposes the updates. The runtime reads both versions from it, so a bump needs no other change. Run `intent pull` again after one.
-- **Evals:** `evals/harness` holds the goals and arms for `tools/harness-evals`; a push to the PR starts a hosted round.
-- **Benchmark driver:** `intent-arm` drives both. See [references/evals.md](references/evals.md).
+- **Tests:** `tests/*.test.js`, written with `tst`. CI runs them on slicc-kernel in Chrome.
+- **Dependencies:** `package.json` pins them exactly; Renovate proposes the updates.
+- **Evals:** `evals/harness` holds the goals of the SLICC 6 rounds above. No CI job runs them: `tools/harness-evals` needs a SLICC 6 leader, which no longer exists. The runner for SLICC 7 is `tools/skill-evals`.
+- **Benchmark driver:** `intent-arm` runs one goal with a scoop. See [references/evals.md](references/evals.md).

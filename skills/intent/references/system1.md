@@ -8,11 +8,14 @@
    - ordinals: "the first" and "the top story" pick the 1st of a series like "165 comments", "21 comments", …;
    - a penalty for header and footer chrome.
 
-   Typing ranks only fields. Text is cut into segments: the largest row, paragraph or list item under 400 characters, so "Born | April 28, 1906" stays together. Checked, selected and expanded states come from an in-page scan (`scripts/page-scan.js`), because slicc's snapshot does not print them (ai-ecoverse/slicc#3766).
+   Typing ranks only fields. Text is cut into segments: the largest row, paragraph or list item under 400 characters, so "Born | April 28, 1906" stays together. Placeholders, field types, and checked, selected and expanded states come from an in-page scan (`scripts/page-scan.js`).
 3. **Choose.** The top 24 controls (16 texts) go to System 1 as one choice question with a NONE option. A -vision bundle also sees the screenshot, each candidate boxed and labelled with its ref (`scripts/vision.js`). VERIFY and WAIT_FOR ask a yes/no question over the top 6 segments.
 4. **Act** when the top control reaches the threshold (0.6 for kev-4b-vision; `--sure` overrides it), otherwise return the candidates. **Answer** a RETRIEVE with System 1's most likely texts, in page order, up to 1,200 characters (`--retrieve-budget`), whatever its confidence in any single one: on BU Bench V2.1 this budget mode is what the agent used, and in a games round it was the only arm to win every Wikirace.
 
-Enter is pressed in the page: slicc's `press Enter` sends no key code, so forms do not submit (ai-ecoverse/slicc#3765).
+An action is real input through `playwright-cli`. Two cases differ:
+
+- A `<select>`'s options have no ref in the snapshot, so they get one of their own (`o1`, `o2`, …) and are set through their dropdown. `playwright-cli select` reports success for an option that doesn't exist (seen on SLICC 3.42.41, 2026-12-31), so intent checks the option first.
+- A div that acts as a button (`c1`, `c2`, …) is clicked by a script in the page.
 
 ## Accuracy: why kev-4b-vision
 
@@ -35,4 +38,4 @@ Measured 2026-10-02/03 on 400 Mind2Web test_website steps (median 129 controls a
 
 ## Other kev bundles
 
-`--from <dir or URL>` loads any kev bundle: a VFS directory, or the URL of a bundle's directory, whose manifest and listed files are fetched once into `/shared/cache/kev/bundles/`. A bundle may declare its question wording and its act, retrieve and verify thresholds in the `intent` block of its `manifest.json`; otherwise it acts at 0.5 and gets the menu wording (`scripts/intent.js` `s1Policy`, `questionStyle`). Fine-tunes for this tool are published on Hugging Face (`ai-ecoverse/kev-0.8b-vision-intent`, `ai-ecoverse/kev-4b-vision-intent`); in a games round they scored below the stock kev-4b-vision, so they are not recommended over it.
+`--from <dir or URL>` loads any kev bundle: a folder, or the URL of a bundle's directory, whose manifest and listed files are fetched once into `~/.cache/intent/bundles/`. Delete that folder to fetch them again. A bundle may declare its question wording and its act, retrieve and verify thresholds in the `intent` block of its `manifest.json`; otherwise it acts at 0.5 and gets the menu wording (`scripts/intent.js` `s1Policy`, `questionStyle`). Fine-tunes for this tool are published on Hugging Face (`ai-ecoverse/kev-0.8b-vision-intent`, `ai-ecoverse/kev-4b-vision-intent`); in a games round they scored below the stock kev-4b-vision, so they are not recommended over it.

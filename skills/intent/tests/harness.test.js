@@ -1,10 +1,8 @@
 import { existsSync } from 'fs';
 import test, { is, ok } from 'tst';
 import * as adapterMod from '../evals/harness/adapter.js';
-import * as transcriptMod from '../scripts/transcript.js';
 
 const adapter = adapterMod.default || adapterMod;
-const transcript = transcriptMod.default || transcriptMod;
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 test('arms: the shipped intent configuration and the cone as reference', () => {
@@ -50,41 +48,6 @@ test('judge: URL and texts, and a number must not run on', () => {
   ok(adapter.judge(snap, { expect: ['Ada Lovelace'], expect_url: ['httpbin.org/post'] }));
   ok(!adapter.judge(snap, { expect: ['Oct 1'], expect_url: [] }));
   ok(!adapter.judge(snap, { expect: [], expect_url: [] }));
-});
-
-test('toolCalls: commands and result sizes from a scoop transcript', () => {
-  const md = [
-    '# Agent session: x',
-    '- turns: 2',
-    '## assistant',
-    '### tool: bash',
-    'Input:',
-    '```json',
-    '{\n  "command": "intent --intent \\"open https://x\\""\n}',
-    '```',
-    'Result:',
-    '```',
-    '✓ opened https://x',
-    '```',
-    '## assistant',
-    '### tool: bash',
-    'Input:',
-    '```json',
-    '{\n  "command": "intent --help"\n}',
-    '```',
-    'Result:',
-    '```',
-    'intent — one browser step',
-    '```',
-  ].join('\n');
-  const calls = transcript.toolCalls(md);
-  is(
-    calls.map((c) => c.command),
-    ['intent --intent "open https://x"', 'intent --help']
-  );
-  is(calls[0].chars, '✓ opened https://x'.length);
-  is(transcript.stats([3, 1, 2]), { n: 3, mean: 2, p50: 2, max: 3, total: 6 });
-  is(transcript.stats([]), null);
 });
 
 test('the arm driver installs with the skill: scripts/, not evals/', () => {
@@ -151,30 +114,4 @@ test('judge: the bike tour also counts as done on its summary page', () => {
   is(adapter.metrics("You've accumulated -3,190 points.", { id: 'armchair-bike' }), {
     points: -3190,
   });
-});
-
-test('lastMessage: the last assistant text in full, not the joined stdout', () => {
-  const long = `${'x'.repeat(600)}\n\n## Result\n\nFINAL ANSWER: 330 metres`;
-  const md = [
-    '# agent',
-    '## user',
-    'Do the task.',
-    '## assistant',
-    'Opened about:blank; retry.',
-    '### tool: bash',
-    'Input:',
-    '```json\n{"command": "intent --intent \\"open https://example.com\\""}\n```',
-    'Result:',
-    '```\n✓ opened https://example.com/\n```',
-    '## assistant',
-    '### tool: bash',
-    'Input:',
-    '```json\n{"command": "intent --intent \\"what is the height?\\""}\n```',
-    'Result:',
-    '```\n"330 metres"\n```',
-    '## assistant',
-    long,
-  ].join('\n\n');
-  is(transcript.lastMessage(md), long);
-  is(transcript.lastMessage('## user\n\nhi'), '');
 });
