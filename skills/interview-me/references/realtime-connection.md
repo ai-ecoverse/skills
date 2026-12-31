@@ -4,9 +4,8 @@
 
 Never put a long-lived API key in browser-reachable code. The pattern:
 
-1. A trusted, non-browser context (a server, or in SLICC's case the
-   worker shell reached via `slicc.exec`, which never returns the raw
-   credential to page JS) mints a short-lived token:
+1. A trusted, non-browser context (the `interview-me start` command, which keeps
+   the account token and never sends it to the page) mints a short-lived token:
    `POST https://api.x.ai/v1/realtime/client_secrets` with
    `{"expires_after":{"seconds":N}}`, authenticated with the real API key.
    That endpoint does **not** support a `"session"` or
