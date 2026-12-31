@@ -23,7 +23,12 @@ const DECK = {
 
 function libraries({ entries = DECK, badImage = false } = {}) {
   const seen = { loaded: null, pages: [], backgrounds: [] };
-  const font = (name) => ({ name, widthOfTextAtSize: (t, s) => t.length * s * 0.5 });
+  const encode = (text) => {
+    const bad = /[^ -~\u00a0-\u00ff\u2013\u20ac]/.exec(text);
+    if (bad) throw new Error(`WinAnsi cannot encode ${JSON.stringify(bad[0])}`);
+    return text;
+  };
+  const font = (name) => ({ name, widthOfTextAtSize: (t, s) => encode(t).length * s * 0.5 });
   const zip = {
     files: entries,
     file: (name) => (name in entries ? { async: async () => entries[name] } : null),
@@ -60,7 +65,7 @@ function libraries({ entries = DECK, badImage = false } = {}) {
                 seen.backgrounds[at] ??= color.map((v) => Math.round(v * 255));
               },
               drawImage: (image) => page.push(image),
-              drawText: (text, o) => page.push(`${text}/${o.font.name}/${o.size}`),
+              drawText: (text, o) => page.push(`${encode(text)}/${o.font.name}/${o.size}`),
             };
           },
           save: async () => PDF,
@@ -188,6 +193,27 @@ test('an image that cannot be embedded is named, and the slide is still drawn', 
   is(r.exitCode, 0);
   ok(r.stdout.includes('Skipped image ppt/media/image1.png: not a PNG\n'), r.stdout);
   is(r.pages[0], ['R&D > go/Helvetica-Bold/40']);
+});
+
+test('a tab becomes spaces, and no character Helvetica lacks stops the conversion', async () => {
+  const lacking = Array.from({ length: 0xa0 }, (_, code) => code).filter(
+    (code) => code < 0x09 || (code > 0x0d && code < 0x20) || code >= 0x7f
+  );
+  const r = await convert(['deck.pptx'], {
+    entries: {
+      'ppt/slides/slide1.xml': slide('Name\tValue'),
+      'ppt/slides/slide2.xml': slide('a&#9;b&#x9;c'),
+      'ppt/slides/slide3.xml': slide('one\ntwo\vsix'),
+      'ppt/slides/slide4.xml': slide(`x${String.fromCharCode(...lacking)}y \u{1f600}é – €`),
+    },
+  });
+  is(r.exitCode, 0, r.stderr);
+  is(r.pages, [
+    ['Name    Value/Helvetica-Bold/40'],
+    ['a    b    c/Helvetica-Bold/40'],
+    ['one two six/Helvetica-Bold/40'],
+    ['xy é – €/Helvetica-Bold/40'],
+  ]);
 });
 
 test('not a deck, no slides, a missing file and usage errors fail and write nothing', async () => {

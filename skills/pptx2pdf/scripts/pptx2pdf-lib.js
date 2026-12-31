@@ -63,6 +63,9 @@ var sanitizeWinAnsi = function (text) {
     .split('')
     .map(function (c) {
       var code = c.charCodeAt(0);
+      if (code === 0x09) return '    ';
+      if (code >= 0x0a && code <= 0x0d) return ' ';
+      if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return '';
       if (code <= 0x00ff || winAnsiExtra.has(code)) return c;
       if (code === 0x25b6) return '>';
       if (code === 0x2022 || code === 0x25cf || code === 0x25a0) return '-';

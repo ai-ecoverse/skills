@@ -71,8 +71,8 @@ works, and the command says which:
 1. font files embedded in the deck
 2. cdn.jsdelivr.net, for Source Sans Pro, Open Sans, Roboto, Lato, Montserrat, Poppins
    and Inter
-3. Helvetica. Symbols it doesn't have (▶ ● ✓) become ASCII (`>` `-` `+`), and other
-   characters outside Western European text are left out.
+3. Helvetica. Symbols it doesn't have (▶ ● ✓) become ASCII (`>` `-` `+`), a tab becomes
+   four spaces, and other characters outside Western European text are left out.
 
 ## When it fails
 
