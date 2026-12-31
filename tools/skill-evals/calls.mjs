@@ -1,10 +1,10 @@
+import { bashCommands } from './codemode.mjs';
+
 const SEPARATOR = /[\n;|&()]/;
 const LEADING = new Set(
   '! { do else elif env exec if nice nohup then time timeout until while'.split(' ')
 );
 const NOT_A_CALL = new Set(['--help', '-h', 'help', '--version']);
-const LITERAL = /(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g;
-const ESCAPES = { n: '\n', t: '\t' };
 
 function closing(text, from) {
   let depth = 1;
@@ -104,9 +104,11 @@ function codeOf(input) {
 function scripts({ name, input }) {
   if (name === 'bash') return [String(input ?? '')];
   if (name !== 'codemode' || !/\bbash\b/.test(input)) return [];
-  return [...codeOf(input).matchAll(LITERAL)].map(([, , literal]) =>
-    literal.replace(/\\([\s\S])/g, (_, char) => ESCAPES[char] ?? char)
-  );
+  try {
+    return bashCommands(codeOf(input));
+  } catch {
+    return [];
+  }
 }
 
 export const skillCalls = (tools, names) =>

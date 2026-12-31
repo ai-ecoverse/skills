@@ -51,8 +51,10 @@ test('naming, looking up or asking for the help of a command does not count', ()
     is([script, count(script)], [script, 0]);
 });
 
+const codemode = (code) => ({ name: 'codemode', input: JSON.stringify({ code }) });
+const inScript = (code) => skillCalls([codemode(code)], NAMES);
+
 test('calls are found in bash and in the bash of a script, not in other tools', () => {
-  const codemode = (code) => ({ name: 'codemode', input: JSON.stringify({ code }) });
   is(skillCalls([{ name: 'bash', input: 'demo a' }, { name: 'bash' }], NAMES), 1);
   is(
     skillCalls(
@@ -68,4 +70,63 @@ test('calls are found in bash and in the bash of a script, not in other tools', 
   is(skillCalls([codemode('return "demo a"')], NAMES), 0);
   is(skillCalls([{ name: 'codemode', input: 'bash("demo a")' }], NAMES), 1);
   is(skillCalls([{ name: 'read', input: 'demo a' }, { name: 'codemode' }], NAMES), 0);
+});
+
+test('a string that a script never runs does not count', () => {
+  for (const code of [
+    'await tools.bash({ command: "echo ok" }); return "demo --do open;";',
+    'await tools.bash({ command: "ls" }); text("demo go");',
+    'const next = "demo go"; await tools.bash({ command: "ls" });',
+    'await tools.bash({ command: "ls", description: "demo go" });',
+    'await tools.bash({ command: "ls" }); await tools.write({ path: "a.sh", content: "demo go" });',
+    'const { output } = await tools.bash({ command: "ls" }); if (output.includes("demo go")) return 1;',
+    '// bash({ command: "demo go" })\nawait tools.bash({ command: "ls" });',
+    'const sh = (command) => tools.bash({ command }); await sh("ls"); log("demo go");',
+    'const never = () => tools.bash({ command: "demo go" });',
+    `for (const name of ["demo", "ls"]) await tools.bash({ command: \`command -v \${name}\` });`,
+    'await tools.bash({ command: "demo go" ',
+  ])
+    is([code, inScript(code)], [code, 0]);
+});
+
+test('a script runs what reaches its bash, through names, helpers and lists', () => {
+  for (const [code, calls] of [
+    ['await tools.bash({ command: "demo a" }); return "demo b";', 1],
+    ['await tools["bash"]({ "command": "demo a" })', 1],
+    ['const { bash } = tools; await bash({ command: "demo a" });', 1],
+    ['const sh = tools.bash; await sh({ command: "demo a" });', 1],
+    ['const command = "demo a"; await tools.bash({ command });', 1],
+    ['const args = { command: "demo a", timeout: 60 }; await tools.bash(args);', 1],
+    ['const page = 3; await tools.bash({ command: "demo a " + page + " | head" });', 1],
+    [`await tools.bash({ command: \`x=\${JSON.stringify(1)}; demo a "$x"\` });`, 1],
+    ['await tools.bash({ command: ["cd /tmp", "demo a", "demo b"].join("\\n") });', 2],
+    ['const sh = (command) => tools.bash({ command }); await sh("demo a"); await sh("demo b");', 2],
+    [
+      `async function step(what) { return tools.bash({ command: \`demo --do "\${what}"\` }); } await step("a"); await step("b");`,
+      2,
+    ],
+    ['for (const c of ["demo a", "ls", "demo b"]) await tools.bash({ command: c });', 2],
+    [
+      'const all = ["demo a", "demo b"]; await Promise.all(all.map((c) => tools.bash({ command: c })));',
+      2,
+    ],
+    [
+      'const sh = (c) => tools.bash({ command: c }); await Promise.all(["demo a", "demo b"].map(sh));',
+      2,
+    ],
+    ['const bash = (command) => tools.bash({ command }); await bash("demo a");', 1],
+    [
+      '{ const command = "demo a"; await tools.bash({ command }); } { const command = "ls"; await tools.bash({ command }); }',
+      1,
+    ],
+    ['var x = x; await tools.bash({ command: x }); await tools.bash({ command: "demo a" });', 1],
+    ['await (async () => { await tools.bash({ command: "demo a" }); })();', 1],
+    ['await new Promise((done) => tools.bash({ command: "demo a" }).then(done));', 1],
+    ['for (let i = 0; i < 9; i += 1) await tools.bash({ command: "demo a" });', 1],
+    [
+      'const again = async (n) => { await tools.bash({ command: "demo a" }); if (n) await again(n - 1); }; await again(2);',
+      1,
+    ],
+  ])
+    is([code, inScript(code)], [code, calls]);
 });
