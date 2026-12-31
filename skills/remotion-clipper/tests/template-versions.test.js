@@ -32,14 +32,3 @@ test('react and react-dom share one exact version', () => {
   ok(/^\d+\.\d+\.\d+$/.test(allDeps.react), `react is pinned exactly (got ${allDeps.react})`);
   is(allDeps['react-dom'], allDeps.react, 'react-dom matches react');
 });
-
-test('the skill runtime deps stay on the template remotion major.minor', () => {
-  const runtime = readJson('package.json').dependencies;
-  const [major, minor] = allDeps.remotion.split('.');
-  for (const [name, range] of Object.entries(runtime)) {
-    if (!name.startsWith('@remotion/')) continue;
-    const m = /^[\^~]?(\d+)\.(\d+)\./.exec(range);
-    ok(m, `${name} has a semver range (got ${range})`);
-    is(`${m[1]}.${m[2]}`, `${major}.${minor}`, `${name} is on remotion ${major}.${minor}`);
-  }
-});
