@@ -1,13 +1,25 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { is, ok, rejects, throws } from 'tst';
 import { judgeCost, openLedger } from './budget.mjs';
+import { fillText, formatDate } from './dates.mjs';
+import { validateTasks } from './format.mjs';
 import { keepShots, limitHit, promptArgs, readEvents } from './prompt.mjs';
 import { claim, pairedLift, pairsNeeded } from './report.mjs';
-import { main, recordPath, runAll, runOne } from './run.mjs';
+import { transientJudgeError, withRetry } from './retry.mjs';
+import { main, readySkills, recordPath, runAll, runOne } from './run.mjs';
 import { attachArgs, hostEnv } from './seven.mjs';
 import { loadTasks, schedule, shippedFiles, skillsToRun, skillsWithTasks } from './tasks.mjs';
 import { metricsFrom, modelsUsed, traceFrom } from './trace.mjs';
@@ -22,9 +34,10 @@ function scratch() {
 
 for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
 
-function skillRepo(dir, { packaged }) {
+function skillRepo(dir, { packaged, setup }) {
   const envelope = {
     benchmark: 'ecoverse-demo',
+    ...(setup ? { setup, gpu: true } : {}),
     tasks: [
       {
         id: 'one',
@@ -32,6 +45,13 @@ function skillRepo(dir, { packaged }) {
         rubric: 'a — r',
         weights: { a: 100 },
         slicc: { skills: ['demo'], timeoutSeconds: 5 },
+      },
+      {
+        id: 'asked',
+        task: 't',
+        rubric: 'a — r',
+        weights: { a: 100 },
+        slicc: { skills: ['demo'], timeoutSeconds: 5, onRequest: true },
       },
     ],
   };
@@ -240,6 +260,56 @@ test('loading fills dates, keeps the source text and refuses a foreign benchmark
   } finally {
     remove();
   }
+});
+
+test('a task file names its setup, its GPU and its tasks on request in the right types', () => {
+  const [task] = [{ ...TASK, rubric: 'a — r' }];
+  const problems = (more, slicc) =>
+    validateTasks(
+      {
+        benchmark: 'ecoverse-demo',
+        tasks: [{ ...task, slicc: { ...task.slicc, ...slicc } }],
+        ...more,
+      },
+      'demo'
+    );
+  is(problems({ setup: 'demo pull', gpu: true }, { onRequest: true }), []);
+  is(problems({ setup: ' ', gpu: 'yes' }, { onRequest: 1 }), [
+    'one: slicc.onRequest must be true or false',
+    'setup must be a shell command',
+    'gpu must be true or false',
+  ]);
+});
+
+test('dates fill relative to now, across month ends, in every format', () => {
+  const now = new Date(Date.UTC(2026, 9, 1));
+  is(formatDate(now, 'YYYY-MM-DD'), '2026-10-01');
+  is(formatDate(now, 'MMMM D, YYYY'), 'October 1, 2026');
+  is(formatDate(now, 'M/D'), '10/1');
+  is(fillText('{{date:+7:MMM D}} to {{date:+31:MMM D}}', { now }), 'Oct 8 to Nov 1');
+  is(fillText('{{date:-1:YYYY-MM-DD}}', { now }), '2026-09-30');
+  throws(() => fillText('{{hn:top}}', { now }), /placeholder \{\{hn:top\}\} has no value/);
+});
+
+test('the judge is retried on transient Bedrock errors, not on invalid judgements', async () => {
+  const http500 = new Error('judge HTTP 500: {"message":"unexpected error"}');
+  const invalid = new Error('judge output is invalid: x');
+  is([http500, invalid].map(transientJudgeError), [true, false]);
+  const waits = [];
+  const sleep = async (ms) => waits.push(ms);
+  let calls = 0;
+  const failing = (error, times) => async () => {
+    calls += 1;
+    if (calls <= times) throw error;
+    return 'judged';
+  };
+  is(await withRetry(failing(http500, 2), { sleep }), 'judged');
+  is([calls, waits], [3, [15_000, 45_000]]);
+  calls = 0;
+  await rejects(() => withRetry(failing(invalid, 9), { sleep }), /invalid/);
+  is(calls, 1);
+  await rejects(() => withRetry(failing(http500, 9), { sleep }), /HTTP 500/);
+  is(calls, 4);
 });
 
 test('slicc links without jerk, the host kernel or private addresses', () => {
@@ -497,18 +567,30 @@ test('a lane waits for money that another run only holds', async () => {
   }
 });
 
-async function wholeCommand({ packaged, shipped }) {
+async function wholeCommand({ packaged, shipped, setup }) {
   const { dir, remove } = scratch();
   const out = join(dir, 'out');
   const root = join(dir, 'repo');
-  skillRepo(root, { packaged });
+  skillRepo(root, { packaged, setup });
   const removed = [];
+  const booted = [];
   let installed = null;
+  let readied = null;
   const api = {
     ...fakeSeven({ present: [] }),
-    prepare: async () => ({ dir: 'template', remove: async () => removed.push('template') }),
-    boot: async () => {
-      installed = null;
+    prepare: async ({ ready, template, gpu }) => {
+      if (!ready) return { dir: 'template', remove: async () => removed.push('template') };
+      await ready({ from: template, gpu });
+      readied = installed;
+      return { dir: 'demo template', remove: async () => removed.push('demo template') };
+    },
+    setUpSkill: async (seven, { skill, setup, gpu }) => {
+      booted.push([seven, skill, setup, gpu]);
+      return 'pulled\n';
+    },
+    boot: async ({ template, gpu }) => {
+      booted.push([template, gpu]);
+      installed = template === 'demo template' ? readied : null;
       return { close: async () => {} };
     },
     installSkill: async (_seven, pack) => {
@@ -528,7 +610,20 @@ async function wholeCommand({ packaged, shipped }) {
   try {
     await inRepo(root, async () => {
       is(await main(once, env, fakes), 0);
-      is(removed, ['template']);
+      is(removed, setup ? ['demo template', 'template'] : ['template']);
+      is(
+        booted,
+        setup
+          ? [
+              [{ from: 'template', gpu: true }, 'demo', setup, true],
+              ['template', true],
+              ['demo template', true],
+            ]
+          : [
+              ['template', false],
+              ['template', false],
+            ]
+      );
       const listed = execFileSync('tar', ['-tzf', '-'], {
         input: installed.archive,
         encoding: 'utf8',
@@ -559,6 +654,29 @@ test('the whole command runs a packaged skill both ways and writes every report'
     shipped: ['demo/SKILL.md', 'demo/package.json', 'demo/scripts/demo.jsh'],
   }));
 
+test('a skill with a setup is set up once, and every run with the skill starts from there', () =>
+  wholeCommand({
+    packaged: false,
+    setup: 'demo pull',
+    shipped: ['demo/SKILL.md', 'demo/scripts/demo.jsh'],
+  }));
+
+test('the log shows what a setup said', async () => {
+  const said = [];
+  const api = {
+    installSkill: async () => {},
+    setUpSkill: async () => 'pulled\nthe model answered\n',
+    prepare: async ({ ready }) => {
+      await ready({});
+      return { dir: 'ready', remove: async () => {} };
+    },
+  };
+  const task = { skill: 'demo', setup: 'demo pull', gpu: true };
+  const ready = await readySkills([task], { api, packs: {}, log: (line) => said.push(line) });
+  is(ready.dirs, { demo: 'ready' });
+  is(said, ['demo is set up after 0 s:\npulled\nthe model answered']);
+});
+
 test('the command line checks task files without a key and says what is missing', () => {
   const run = (...args) =>
     spawnSync(process.execPath, ['tools/skill-evals/run.mjs', ...args], {
@@ -579,13 +697,82 @@ test('the command line checks task files without a key and says what is missing'
         encoding: 'utf8',
         env: { ...process.env, AWS_BEARER_TOKEN_BEDROCK: '' },
       });
-    ok(inFixture('--check').stdout.endsWith(': demo\n'));
+    is(inFixture('--check').stdout, '1 task(s), 6 run(s): demo\n');
+    is(inFixture('--check', '--tasks', 'asked').stdout, '1 task(s), 6 run(s): demo\n');
+    is(inFixture('--check', '--tasks', 'one,asked').stdout, '2 task(s), 12 run(s): demo\n');
     const missing = inFixture('--skills', 'demo');
     is(missing.status, 1);
     ok(missing.stderr.startsWith('skill-evals: --out'));
   } finally {
     remove();
   }
+});
+
+const CHROME = `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require('node:fs');
+const profile = process.argv.find((arg) => arg.startsWith('--user-data-dir=')).slice(16);
+mkdirSync(profile, { recursive: true });
+const server = require('node:http').createServer(() => {});
+server.listen(0, '127.0.0.1', () => {
+  writeFileSync(process.env.PID_FILE, String(process.pid));
+  writeFileSync(profile + '/DevToolsActivePort', server.address().port + '\\n/devtools/browser/x');
+});
+`;
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function interrupted(signal) {
+  const { dir, remove } = scratch();
+  const temp = join(dir, 'tmp');
+  const pidFile = join(dir, 'pid');
+  const chrome = join(dir, 'chrome');
+  mkdirSync(temp);
+  writeFileSync(chrome, CHROME, { mode: 0o755 });
+  skillRepo(join(dir, 'repo'), { packaged: false });
+  const env = {
+    ...process.env,
+    TMPDIR: temp,
+    PID_FILE: pidFile,
+    CHROME_PATH: chrome,
+    AWS_BEARER_TOKEN_BEDROCK: 'k',
+  };
+  const args = [
+    resolve('tools/skill-evals/run.mjs'),
+    '--skills',
+    'demo',
+    '--out',
+    join(dir, 'out'),
+  ];
+  const child = spawn(process.execPath, args, { cwd: join(dir, 'repo'), env, stdio: 'ignore' });
+  const ended = once(child, 'exit');
+  let pid = 0;
+  try {
+    for (let i = 0; i < 200 && !pid; i += 1) {
+      await new Promise((done) => setTimeout(done, 50));
+      pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+    }
+    const profiles = () => readdirSync(temp).filter((name) => name.startsWith('skill-evals-'));
+    const before = profiles().length;
+    child.kill(signal);
+    const [code] = await ended;
+    return { before, code, after: profiles().length, chrome: alive(pid) };
+  } finally {
+    child.kill('SIGKILL');
+    if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    remove();
+  }
+}
+
+test('Ctrl-C and a kill stop the browser, remove its profile and exit 130 and 143', async () => {
+  is(await interrupted('SIGINT'), { before: 1, code: 130, after: 0, chrome: false });
+  is(await interrupted('SIGTERM'), { before: 1, code: 143, after: 0, chrome: false });
 });
 
 test('a run stopped at its cap is still judged and says so', async () => {

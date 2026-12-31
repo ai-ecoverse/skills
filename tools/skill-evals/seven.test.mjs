@@ -7,6 +7,7 @@ import test, { is, ok, rejects } from 'tst';
 import { runPrompt } from './prompt.mjs';
 import {
   boot,
+  browserOptions,
   connectModel,
   conversations,
   installedSkills,
@@ -15,6 +16,7 @@ import {
   openPage,
   prepare,
   screenshotTabs,
+  setUpSkill,
   sliccVersion,
   spentSoFar,
   stopAgents,
@@ -240,12 +242,29 @@ test('a boot that cannot link leaves nothing behind', async () => {
   }
 });
 
+test('a browser that does not start leaves no profile behind', async () => {
+  const stub = stubSlicc();
+  let home;
+  const failing = deps(stub);
+  failing.launch = async ({ userDataDir }) => {
+    home = join(userDataDir, '..');
+    throw new Error('no Chrome');
+  };
+  try {
+    await rejects(() => boot({ log: () => {} }, failing), /no Chrome/);
+    ok(home && !existsSync(home));
+  } finally {
+    stub.restore();
+  }
+});
+
 test('the template has the packages and stays until removed, or goes when they fail', async () => {
   const { slicc, remove } = scratch();
   const stub = stubSlicc();
   try {
-    const template = await prepare({ slicc, log: () => {} }, deps(stub));
-    is(stub.calls, ['install node', 'install bind']);
+    const ready = async ({ home }) => stub.calls.push(`ready ${existsSync(home)}`);
+    const template = await prepare({ slicc, ready, log: () => {} }, deps(stub));
+    is(stub.calls, ['install node', 'install bind', 'ready true']);
     ok(existsSync(template.dir));
     await template.remove();
     ok(!existsSync(template.dir));
@@ -268,6 +287,39 @@ test('the template has the packages and stays until removed, or goes when they f
   }
 });
 
+test('a package that fails to install is tried once more, then named with its log', async () => {
+  const stub = stubSlicc();
+  const seven = { page: { evaluate: async (fn, ...args) => fn(...args) } };
+  const [row] = stub.model.updates.packages();
+  const install = stub.model.updates.actPackage;
+  const failing = (times) => {
+    let left = times;
+    row.state = 'available';
+    stub.calls.length = 0;
+    stub.model.updates.actPackage = async (id) => {
+      if (left === 0) return install(id);
+      left -= 1;
+      stub.calls.push(`failed ${id}`);
+      row.log = 'ERR_PNPM_FETCH_503';
+      throw new Error('pnpm stopped');
+    };
+  };
+  try {
+    failing(1);
+    await installPackages(seven, [row.id]);
+    is(stub.calls, [`failed ${row.id}`, `install ${row.id}`]);
+    failing(9);
+    await rejects(() => installPackages(seven, [row.id]), /pnpm stopped ERR_PNPM_FETCH_503/);
+    is(stub.calls, [`failed ${row.id}`, `failed ${row.id}`]);
+    failing(9);
+    row.state = 'outdated';
+    await installPackages(seven, [row.id]);
+    is(stub.calls, []);
+  } finally {
+    stub.restore();
+  }
+});
+
 test('a skill goes in as root, and a packaged one is added as a package', async () => {
   const seen = [];
   const seven = {
@@ -280,11 +332,61 @@ test('a skill goes in as root, and a packaged one is added as a package', async 
   await installSkill(seven, { skill: 'demo', archive, packaged: false });
   ok(!seen[0].script.includes('pnpm') && seen[0].options.stdin === 'dGFy');
   await installSkill(seven, { skill: 'demo', archive, packaged: true });
-  ok(seen[1].script.includes('pnpm add /usr/share/skills/demo'));
+  ok(seen[1].script.includes('pnpm add file:/usr/share/skills/demo'));
   is(await installedSkills(seven), ['demo']);
   is(await sliccVersion(seven), 'demo');
   const broken = { shell: async () => ({ status: 2, stdout: 'disk full', stderr: '' }) };
   await rejects(() => installedSkills(broken), /listing skills exited 2: disk full/);
+});
+
+test('a skill is set up as the cone, and only where its GPU is', async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const withGpu = (info) =>
+    Object.defineProperty(globalThis, 'navigator', {
+      value: info === undefined ? {} : { gpu: { requestAdapter: async () => info && { info } } },
+      configurable: true,
+    });
+  const ran = [];
+  const seven = {
+    page: { evaluate: async (fn) => fn() },
+    shell: async (script, options) => {
+      ran.push([script, options.user]);
+      return script === 'bad'
+        ? { status: 3, stdout: '', stderr: 'no model' }
+        : { status: 0, stdout: 'pulled' };
+    },
+  };
+  const setUp = (gpu, setup = 'demo pull') => setUpSkill(seven, { skill: 'demo', setup, gpu });
+  try {
+    for (const info of [
+      undefined,
+      null,
+      { vendor: 'google', architecture: 'swiftshader' },
+      { vendor: 'x', architecture: 'y', isFallbackAdapter: true },
+    ]) {
+      withGpu(info);
+      await rejects(() => setUp(true), /demo needs a GPU, and this browser has none/);
+    }
+    is(ran, []);
+    await setUp(false);
+    withGpu({ vendor: 'nvidia', architecture: 'ampere' });
+    is(await setUp(true), 'pulled');
+    is(await setUp(true, ''), '');
+    is(ran, [
+      ['demo pull', 'cone'],
+      ['demo pull', 'cone'],
+    ]);
+    await rejects(() => setUp(false, 'bad'), /setting up demo exited 3: no model/);
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', saved);
+  }
+});
+
+test('Chrome needs flags for a GPU on Linux only', () => {
+  is(browserOptions(false, 'linux'), {});
+  is(browserOptions(true, 'darwin'), {});
+  const { args, sandbox } = browserOptions(true, 'linux');
+  is([args.includes('--use-vulkan=native'), sandbox], [true, false]);
 });
 
 test('the model account is sealed without a prompt and must be the asked model', async () => {

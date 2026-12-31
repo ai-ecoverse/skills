@@ -316,6 +316,7 @@ CI runs the skills the way SLICC 7 (seven) does: on [slicc-kernel](https://githu
 
 - **Task:** say what a user would say and don't name the skill. Pick a task the agent can't already do well alone, or the eval can only show cost. Write moving dates as `{{date:+1:YYYY-MM-DD}}`.
 - **Rubric items:** each weight key is defined in the rubric as `key — what must be true`, and the weights add up to 100. Give the most weight to the result the user needs, not to the tool used.
+- **Setup and GPU:** `"setup": "<command>"` next to `benchmark` runs once as the cone, with the skill installed; every run with the skill starts from the result. With `"gpu": true` CI uses `cloud-run-gpu`. A task with `"onRequest": true` in its `slicc` object only runs when `--tasks` (or the workflow's `tasks` input) names it. `skills/intent/evals/tasks.json` uses all three.
 - **Dated facts:** put the expected values in the rubric with the date and at least two sources, name the time zone, and accept any other valid answer. Avoid borderline cases.
 - **What the judge sees:** the task, the rubric, the commands with their output, the final answer, and screenshots if a tab was open. Long texts are cut in the middle. It can't look anything up, so a fact missing from the rubric can't be checked.
 - **Before you count scores:** read the first round's `traces/` and settle the rubric. Three repeats catch a broken skill; claim a lift only when the report's 95% interval excludes 0.

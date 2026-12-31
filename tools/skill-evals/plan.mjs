@@ -3,10 +3,20 @@ import { parseArgs } from 'node:util';
 import { isMain } from '../is-main.mjs';
 import { changedSkills, loadTasks, skillsWithTasks, versionKey } from './tasks.mjs';
 
-export function planJobs(skills, { total, perSkill, key }) {
+const RUNNERS = {
+  cpu: { runner: 'ubuntu-latest', lanes: 2 },
+  gpu: { runner: 'cloud-run-gpu', lanes: 1 },
+};
+
+export function planJobs(skills, { total, perSkill, key, gpu = () => false }) {
   const share = Math.floor((100 * total) / skills.length) / 100;
   const budget = Math.min(perSkill, share);
-  return skills.map((skill) => ({ skill, budget, key: key(skill) }));
+  return skills.map((skill) => ({
+    skill,
+    budget,
+    key: key(skill),
+    ...RUNNERS[gpu(skill) ? 'gpu' : 'cpu'],
+  }));
 }
 
 export function main(argv = process.argv.slice(2), root = process.cwd()) {
@@ -24,11 +34,12 @@ export function main(argv = process.argv.slice(2), root = process.cwd()) {
   const unknown = asked.filter((skill) => !known.includes(skill));
   if (unknown.length) throw new Error(`no evals/tasks.json in: ${unknown.join(', ')}`);
   const skills = values.changed ? changedSkills(values.changed, root) : asked;
-  for (const skill of skills) loadTasks(skill, { root });
+  const tasks = new Map(skills.map((skill) => [skill, loadTasks(skill, { root })]));
   const include = planJobs(skills, {
     total: Number(values.total),
     perSkill: Number(values['per-skill']),
     key: (skill) => versionKey(skill, root),
+    gpu: (skill) => tasks.get(skill)[0].gpu,
   });
   console.log(JSON.stringify({ include }));
 }

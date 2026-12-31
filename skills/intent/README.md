@@ -109,5 +109,5 @@ intent --intent "what is the main heading?"
 
 - **Tests:** `tests/*.test.js`, written with `tst`. CI runs them on slicc-kernel in Chrome.
 - **Dependencies:** `package.json` pins them exactly; Renovate proposes the updates.
-- **Evals:** `evals/harness` holds the goals of the SLICC 6 rounds above. No CI job runs them: `tools/harness-evals` needs a SLICC 6 leader, which no longer exists. The runner for SLICC 7 is `tools/skill-evals`.
+- **Evals:** `evals/tasks.json`, run by `tools/skill-evals` on every PR that changes the skill. The games above are in it too, but only run on request. See [references/evals.md](references/evals.md).
 - **Benchmark driver:** `intent-arm` runs one goal with a scoop. See [references/evals.md](references/evals.md).

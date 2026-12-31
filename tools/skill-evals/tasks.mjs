@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fillText } from '../harness-evals/placeholders.mjs';
+import { fillText } from './dates.mjs';
 import { validateTasks } from './format.mjs';
 
 export const TASKS = 'evals/tasks.json';
@@ -20,6 +20,8 @@ export function loadTasks(skill, { root = process.cwd(), now = new Date() } = {}
     ...task,
     benchmark: envelope.benchmark,
     skill,
+    setup: envelope.setup,
+    gpu: envelope.gpu === true,
     task: fill(task.task),
     rubric: fill(task.rubric),
     source: { task: task.task, rubric: task.rubric },
