@@ -109,5 +109,5 @@ intent --intent "what is this domain for?"
 
 - **Tests:** `tests/*.test.js`, written with `tst`. CI runs them on slicc-kernel in Chrome.
 - **Dependencies:** `package.json` pins them exactly; Renovate proposes the updates.
-- **Evals:** `evals/tasks.json`, run by `tools/skill-evals` on every PR that changes the skill. The games above are in it too, but only run on request. See [references/evals.md](references/evals.md).
+- **Evals:** `evals/tasks.json`, run by `tools/skill-evals` on request: a PR starts none of them. The games above are in it too. See [references/evals.md](references/evals.md).
 - **Benchmark driver:** `intent-arm` runs one goal with a scoop. See [references/evals.md](references/evals.md).

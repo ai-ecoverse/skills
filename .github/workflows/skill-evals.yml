@@ -64,7 +64,7 @@ jobs:
           jq -r '.include[] | "\(.skill): up to $\(.budget)"' <<< "$matrix" | tee -a "$GITHUB_STEP_SUMMARY"
           run=false
           if [ "$matrix" = '{"include":[]}' ]; then
-            echo "no skill with evals changed in a way that affects the agent" >> "$GITHUB_STEP_SUMMARY"
+            echo "no skill changed that has evals to run here" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$HAS_KEY" = true ]; then
             run=true
           else

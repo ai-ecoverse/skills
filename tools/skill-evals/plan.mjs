@@ -33,7 +33,8 @@ export function main(argv = process.argv.slice(2), root = process.cwd()) {
   const asked = values.skills === 'all' ? known : values.skills.split(',');
   const unknown = asked.filter((skill) => !known.includes(skill));
   if (unknown.length) throw new Error(`no evals/tasks.json in: ${unknown.join(', ')}`);
-  const skills = values.changed ? changedSkills(values.changed, root) : asked;
+  const runsAlone = (skill) => loadTasks(skill, { root }).some(({ slicc }) => !slicc.onRequest);
+  const skills = values.changed ? changedSkills(values.changed, root).filter(runsAlone) : asked;
   const tasks = new Map(skills.map((skill) => [skill, loadTasks(skill, { root })]));
   const include = planJobs(skills, {
     total: Number(values.total),
