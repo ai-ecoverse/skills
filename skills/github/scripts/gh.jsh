@@ -80,6 +80,21 @@ function isMutating(cmd, sub) {
   return WRITE_OPS[cmd]?.includes(sub);
 }
 
+function unanswered(err, url, secret) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the ${secret}. `
+    + 'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 async function getAttributedToken() {
   // 1. Check cache
   try {
@@ -113,11 +128,18 @@ async function getAttributedToken() {
   const expires  = Date.now() + (flow.expires_in || 900) * 1000;
   while (Date.now() < expires) {
     await new Promise(r => setTimeout(r, interval));
+    let p;
     try {
-      const p = await fetch(`${BROKER_URL}/user-token/poll`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      p = await fetch(`${BROKER_URL}/user-token/poll`, {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ device_code: flow.device_code })
       });
+    } catch (err) {
+      const why = unanswered(err, BROKER_URL, 'device code');
+      if (why === err) break;
+      cli.die('AI attribution failed: ' + why.message, { prefix: 'gh' });
+    }
+    try {
       const result = await p.json();
       if (result.access_token) {
         await fs.promises.writeFile(BOT_CACHE, result.access_token);
@@ -1971,6 +1993,23 @@ function watchMessage(repo, num) {
     + '`gh pr unwatch ' + num + ' ' + repo + '` stops the watch.';
 }
 
+async function sendWebhookSecret(method, path, body) {
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await apiResponseWithHeaders(method, path, { body, redirect: 'error' });
+    } catch (e) {
+      throw unanswered(e, 'https://api.github.com', 'webhook secret');
+    }
+    if (res.status >= 200 && res.status < 300) return res.body;
+    if ((res.status !== 429 && res.status !== 503) || attempt === 3) {
+      throw Object.assign(new Error('HTTP ' + res.status), { status: res.status, body: res.body });
+    }
+    const seconds = Number(res.headers['retry-after']);
+    await new Promise((resolve) => setTimeout(resolve, seconds > 0 ? seconds * 1000 : 500 * 2 ** (attempt - 1)));
+  }
+}
+
 async function prWatch(args) {
   const usage = 'usage: gh pr watch <num> [--filter <js>] [-R owner/repo] [repo]';
   const { flags, positional } = parseArgs('pr watch', args, FLAG_SPECS['pr watch']);
@@ -2028,10 +2067,11 @@ async function prWatch(args) {
       url = await ntfyHookAdd(name, secret);
     } catch (e) { cli.die('pr watch: ' + e.message, { prefix: 'gh' }); }
     const config = { url, content_type: 'json', secret, insecure_ssl: '0' };
+    const hooks = `/repos/${pr.base?.repo?.full_name || repo}/hooks`;
     try {
       ghHook = ghHook
-        ? await api.patch(`/repos/${repo}/hooks/${ghHook.id}`, { body: { active: true, events: WATCH_EVENTS, config } })
-        : await api.post(`/repos/${repo}/hooks`, { body: { name: 'web', active: true, events: WATCH_EVENTS, config } });
+        ? await sendWebhookSecret('PATCH', `${hooks}/${ghHook.id}`, { active: true, events: WATCH_EVENTS, config })
+        : await sendWebhookSecret('POST', hooks, { name: 'web', active: true, events: WATCH_EVENTS, config });
     } catch (e) {
       try { await ntfyRun(['hook', 'rm', name]); } catch {}
       fail('pr watch', e);
@@ -4033,6 +4073,7 @@ async function apiResponseWithHeaders(method, path, opts) {
     'X-GitHub-Api-Version': '2022-11-28',
   };
   const init = { method, headers };
+  if (opts.redirect) init.redirect = opts.redirect;
   if (opts.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);

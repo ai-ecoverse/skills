@@ -9,6 +9,7 @@ import * as _prEditMod from '../scripts/pr-edit.js';
 import * as _prWatchFilterMod from '../scripts/pr-watch-filter.js';
 import * as _prWatchNtfyMod from '../scripts/pr-watch-ntfy.js';
 import { nodeFs } from './node-fs.js';
+import { away, network } from './redirects.js';
 import { exitGate, readScript } from './seven.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -199,7 +200,26 @@ export function world(seed = {}) {
     put: async (p) => fail(`unexpected PUT ${p}`),
   };
 
-  w.fetch = async (url) => {
+  const github = network(async (url, { method, body }) => {
+    if (seed.redirect) return away();
+    if (seed.githubBusy > 0) {
+      seed.githubBusy--;
+      return new Response('{}', { status: 503, headers: { 'retry-after': '0.01' } });
+    }
+    try {
+      const made = await w.api[method.toLowerCase()](new URL(url).pathname, {
+        body: JSON.parse(body),
+      });
+      return Response.json(made);
+    } catch (e) {
+      if (!e.status) throw e;
+      return Response.json(e.body, { status: e.status });
+    }
+  }, seed.redirect);
+  w.githubCalls = github.calls;
+
+  w.fetch = async (url, init) => {
+    if (String(url).startsWith('https://api.github.com/')) return github.fetch(url, init);
     w.fetched.push(String(url));
     const body = w.attachments[url];
     if (body === undefined) return new Response('no such file', { status: 404 });

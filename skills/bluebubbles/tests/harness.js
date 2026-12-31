@@ -110,7 +110,6 @@ return {
       trunc: (s, n) => (String(s).length > n ? `${String(s).slice(0, n)}…` : String(s)),
       date: () => '',
     },
-    'sliccy:http': { client: () => ({}) },
     'sliccy:exec': { exec: execStub },
   };
 

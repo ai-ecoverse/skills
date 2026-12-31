@@ -121,8 +121,8 @@ scope. Prints no secret values. `gmail whoami` is an alias.
 ### gmail logout [--no-revoke]
 
 Clear the legacy persisted credentials. A jerk grant is separate: remove it with `jerk gmail drop`. By default it also attempts to revoke the
-refresh token with Google first; that revocation is best-effort, so the local
-credentials are cleared even if the network call fails.
+refresh token with Google first. If that call fails, the local credentials are
+still cleared, but the command exits 1 and says that the token still works.
 
 Pass `--no-revoke` to clear locally without contacting Google — use this when
 the same refresh token is still needed elsewhere.

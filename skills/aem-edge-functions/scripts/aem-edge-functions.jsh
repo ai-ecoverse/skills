@@ -171,9 +171,25 @@ async function readCredentialFromTab() {
   return parsed;
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the client secret. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
 async function mintToken(clientId, clientSecret, scopes) {
   const resp = await fetch(IMS_TOKEN_URL, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'client_credentials',
@@ -181,6 +197,8 @@ async function mintToken(clientId, clientSecret, scopes) {
       client_secret: clientSecret,
       scope: scopes || DEFAULT_SCOPES,
     }).toString(),
+  }).catch((err) => {
+    throw unanswered(err, IMS_TOKEN_URL);
   });
   let data = {};
   try { data = await resp.json(); } catch { data = {}; }

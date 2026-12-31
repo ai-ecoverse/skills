@@ -176,11 +176,14 @@ const AUTH_PREAMBLE = `
     const scope = __AUD_SCOPE[a] || ('https://' + a + '/.default');
     for (const au of cands) {
       const bd = new URLSearchParams({ client_id: au.clientId, grant_type: 'refresh_token', refresh_token: au.rt, scope: scope, client_info: '1' });
-      let tj;
+      let tr;
       try {
-        const tr = await (window.__sliccTeamsFetch || fetch)(au.authority + '/oauth2/v2.0/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: bd.toString() });
-        tj = await tr.json();
-      } catch (e) { continue; }
+        tr = await (window.__sliccTeamsFetch || fetch)(au.authority + '/oauth2/v2.0/token', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: bd.toString() });
+      } catch (e) {
+        throw Object.assign(new Error(new URL(au.authority).origin + " can't be reached, or it answered with a redirect. Check the connection and retry. Redirects are not followed, so no other host got the refresh token."), { unreached: true });
+      }
+      let tj;
+      try { tj = await tr.json(); } catch (e) { continue; }
       if (!tj || !tj.access_token) continue;
       if (tj.refresh_token) au.rt = tj.refresh_token; // rotated
       let exp = Math.floor(Date.now() / 1000) + (tj.expires_in || 3600);
@@ -358,7 +361,7 @@ async function _runFetchEval(tab, method, url, body, aud) {
         try { data = JSON.parse(text); } catch (e) { data = text; }
         return { status: resp.status, ok: resp.ok, data: data };
       } catch (e) {
-        return { error: 'FETCH_ERROR', message: e.message };
+        return { error: e.unreached ? 'TOKEN_UNREACHED' : 'FETCH_ERROR', message: e.message };
       }
     })()
   `.trim();
@@ -409,6 +412,7 @@ async function teamsFetch(method, url, body, audience) {
   if (parsed.status === 401) {
     parsed = await _runFetchEval(tab, method, url, body, aud);
   }
+  if (parsed.error === 'TOKEN_UNREACHED') die(parsed.message);
   return parsed;
 }
 
@@ -2016,7 +2020,7 @@ async function skypeEval(bodyJs) {
         ${SKYPE_PREAMBLE}
         return await (async () => { ${bodyJs} })();
       } catch (e) {
-        return { error: 'FETCH_ERROR', message: String((e && e.message) || e) };
+        return { error: e && e.unreached ? 'TOKEN_UNREACHED' : 'FETCH_ERROR', message: String((e && e.message) || e) };
       }
     })()
   `.trim();
@@ -2029,6 +2033,7 @@ async function skypeEval(bodyJs) {
   if (typeof parsed === 'string') {
     try { parsed = JSON.parse(parsed); } catch { return { error: 'PARSE_FAILED' }; }
   }
+  if (parsed?.error === 'TOKEN_UNREACHED') die(parsed.message);
   return parsed || { error: 'EMPTY' };
 }
 

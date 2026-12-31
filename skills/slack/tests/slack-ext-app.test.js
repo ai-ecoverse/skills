@@ -381,8 +381,15 @@ return {
     warn: (msg) => stderr.push(String(msg === undefined ? '' : msg)),
   };
 
-  const factory = new AsyncFunction('require', 'process', 'console', source);
-  const mod = await factory(mockRequire, mockProcess, mockConsole);
+  const fetchStub = async (url, init) => {
+    const { origin, pathname } = new URL(url);
+    const client = httpStub.client({ baseUrl: `${origin}/api` });
+    const { status, body } = await client.post(pathname.replace(/^\/api/, ''), init);
+    return Response.json(body, { status });
+  };
+
+  const factory = new AsyncFunction('require', 'process', 'console', 'fetch', source);
+  const mod = await factory(mockRequire, mockProcess, mockConsole, fetchStub);
 
   return {
     mod,
@@ -1592,12 +1599,13 @@ test('token-rotate sends refresh_token form-encoded with no Authorization header
   is(h.methods(), ['tooling.tokens.rotate']);
   const call = h.httpCalls[0];
   is(call.params.refresh_token, 'xoxe-1-old-refresh-token');
+  is(call.baseUrl, 'https://slack.com/api');
   ok(
     /application\/x-www-form-urlencoded/.test(String(call.headers['content-type'])),
     'must match /application/x-www-form-urlencoded/'
   );
   // Measured: a bearer header alongside refresh_token produced invalid_auth.
-  is(call.hasTokenConfig, false, 'the rotate call must carry no bearer token');
+  is(call.headers.Authorization, undefined, 'the rotate call must carry no bearer token');
 });
 
 test('token-rotate persists the new pair BEFORE anything else happens with it', async () => {
