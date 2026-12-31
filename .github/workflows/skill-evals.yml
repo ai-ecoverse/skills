@@ -92,9 +92,11 @@ jobs:
 
       - name: Chrome
         run: |
-          npx slicc-cdp install-browser --with-deps
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            npx slicc-cdp install-browser --with-deps
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            npx slicc-cdp install-browser
           fi
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
