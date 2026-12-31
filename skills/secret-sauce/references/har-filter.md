@@ -21,7 +21,7 @@ URL only, not the content-type, so pick the API's path or host:
 When the traffic shares no pattern, record without `--filter` and filter the
 HAR offline with the same rules as the predicate below. Add `--content embed` for bodies. Headers in seven's HAR have
 the same `[{name, value}]` shape. Seven writes one cumulative
-`/recordings/<recordingId>/recording.har`; check the `entries` count in the
+`recording.har` at the `path` its `ready` event prints; check the `entries` count in the
 `checkpoint` and `stopped` events instead of listing chunk files.
 
 ## SLICC 6: JavaScript predicate
