@@ -17,14 +17,15 @@ const TITLE =
   'Brass Desk Lamp with Adjustable Arm, Warm White LED, Touch Dimmer, USB Charging Port, Eye-Caring Reading Light for Study, Office, Bedroom and Dorm, 3 Colour Modes and 10 Brightness Levels';
 const CARD = `Report item ${TITLE} $24.99 4.8 3,000+ sold Free shipping`;
 const SHOP = [
-  'Page URL: https://shop.example/search?q=desk+lamp',
-  'Page Title: desk lamp - Shop',
-  '- rootwebarea',
-  '  - link "Help" [ref=e1] [box=10,10,40,20]',
+  '- Page URL: https://shop.example/search?q=desk+lamp',
+  '- Page Title: desk lamp - Shop',
+  '- generic [ref=e9] [box=0,0,740,900]:',
+  '  - link "Help" [ref=e1] [cursor=pointer] [box=10,10,40,20]:',
+  '    - /url: /help',
   '  - button "Sort by price" [ref=e2] [box=60,10,80,20]',
-  `  - link "${CARD}" [ref=e3] [box=10,60,300,400]`,
-  `    - heading "${TITLE}" [ref=e4]`,
-  '  - link "Report item Plain Lamp $9.99 4.1 20 sold" [ref=e5] [box=320,60,300,400]',
+  `  - link "${CARD}" [ref=e3] [cursor=pointer] [box=10,60,300,400]:`,
+  `    - heading "${TITLE}" [level=3] [ref=e4]`,
+  '  - link "Report item Plain Lamp $9.99 4.1 20 sold" [ref=e5] [cursor=pointer] [box=320,60,300,400]:',
   '  - textbox [ref=e6] [box=10,500,200,20]',
 ].join('\n');
 
@@ -94,11 +95,10 @@ test('4: a tab a click opened is the new one in the tab list', () => {
   is(lib.openedTab(before, ['AAA111', 'BBB222', 'CCC333']), 'CCC333');
   is(lib.openedTab(before, ['AAA111', 'BBB222']), null);
   is(lib.openedTab(before, ['AAA111']), null);
-  // playwright-cli tab-list: one tab per line, its target id in brackets.
   const ids = lib.tabIds(
-    '[AAA111] https://shop.example/ "Shop"\n[CCC333] https://shop.example/item/1 "Item [new]"'
+    '1: [CCC333] https://shop.example/item/1 "Item [new]" (active)\n2: [AAA111] https://shop.example/ "Shop"'
   );
-  is(ids, ['AAA111', 'CCC333']);
+  is(ids, ['CCC333', 'AAA111']);
 });
 
 test('5: a field shows its placeholder, type and required flag', () => {

@@ -15,11 +15,36 @@ const clip = (text, max) => {
   return s.length > max ? `${s.slice(0, max)}… (${s.length} chars)` : s;
 };
 
-function tabTools({ exec, say = async () => {}, evalJs = null }) {
+const PAGE_CHANGED = /refused: the page changed while slicc was checking it/;
+const NOT_NOW = /refused: (?:target is on|the page changed while|slicc could not finish checking)/;
+const READS = new Set(['snapshot', 'screenshot', 'tab-list', 'eval']);
+const RETRY_AFTER_MS = [300, 600];
+const RETRY_LOOK_AFTER_MS = [300, 600, 1200, 2400, 4800];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function acting(work) {
+  const result = await work();
+  return PAGE_CHANGED.test(result.stderr || '') ? { ...result, exitCode: 0 } : result;
+}
+
+function tabTools({ exec, say = async () => {}, evalJs = null, pause = sleep }) {
+  async function reading(work, waits = RETRY_AFTER_MS) {
+    let result = await work();
+    for (const ms of waits) {
+      if (result.exitCode === 0 || !NOT_NOW.test(result.stderr || '')) break;
+      await pause(ms);
+      result = await work();
+    }
+    return result;
+  }
+
   // Every playwright-cli call of a cycle is recorded for the debug page.
   async function run(argv, rec) {
     const started = Date.now();
-    const result = await exec.spawn(argv);
+    const once = () => exec.spawn(argv);
+    const waits = argv[1] === 'snapshot' ? RETRY_LOOK_AFTER_MS : RETRY_AFTER_MS;
+    const result = await (READS.has(argv[1]) ? reading(once, waits) : acting(once));
     if (rec) {
       rec.push({
         argv: argv.map((arg) => clip(arg, 300)),
@@ -67,6 +92,8 @@ function tabTools({ exec, say = async () => {}, evalJs = null }) {
       });
     return result;
   }
+
+  const readJs = (tab, expression, rec) => reading(() => js(tab, expression, rec));
 
   async function jsOk(tab, expression, rec) {
     const result = await js(tab, expression, rec);
@@ -184,14 +211,14 @@ function tabTools({ exec, say = async () => {}, evalJs = null }) {
     const shot = page.parseSnapshot(raw);
     let viewport = null;
     if (opts.viewport) {
-      const evaluated = await js(tab, VIEWPORT_JS, commands);
+      const evaluated = await readJs(tab, VIEWPORT_JS, commands);
       viewport = evaluated.exitCode === 0 ? parseViewport(evaluated.stdout) : null;
     }
     shot.viewport = viewport;
     let shotWithClicks = shot;
     let disambiguation = [];
     if (opts.viewport) {
-      const found = await js(tab, PAGE_SCAN_JS, commands);
+      const found = await readJs(tab, PAGE_SCAN_JS, commands);
       if (found.exitCode === 0) {
         const scanned = parseScan(found.stdout);
         shotWithClicks = page.promoteClickable(shot, scanned.clickable, viewport);
@@ -216,61 +243,6 @@ function tabTools({ exec, say = async () => {}, evalJs = null }) {
     const match = /targetId:\s*([^\]\s]+)/.exec(stdout);
     if (match) return match[1];
     throw new Error(`playwright-cli open did not report a tab: ${stdout.slice(0, 240)}`);
-  }
-
-  // playwright-cli maps a ref to its DOM node by role + accessible name. When
-  // the page's name has stray whitespace (Google Flights labels its inputs
-  // "Where from? ") that join misses, and the [aria-label="…"] fallback
-  // misses too (seen 2026-09-22; fixed in ai-ecoverse/slicc#3417, kept for
-  // older builds). Then find the node by its trimmed name, focus it in the
-  // page, and let playwright-cli send real keystrokes.
-  // A control playwright-cli cannot reach by its ref: found in the page by
-  // its name, else at its place. playwright-cli turns a ref into
-  // a[aria-label=…]/a[title=…], so a link named by its content is "Element
-  // not found"; its innerText may also leave out part of the name (a hidden
-  // button), so the name is matched by what it contains (nameScore) too.
-  // mode: 'locate' scrolls to it and returns its centre {x, y}, for a real
-  // mouse click (a script's click() opens no tab: no user activation);
-  // 'focus' focuses it, for typing.
-  function focusByName(element, mode) {
-    const box = Array.isArray(element.box) ? element.box : null;
-    return `(() => {
-      const nameScore = ${pageScan.nameScore.toString()};
-      const want = ${JSON.stringify(element.label)};
-      const role = ${JSON.stringify(element.role)};
-      const box = ${JSON.stringify(box)};
-      const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-      const roleOf = (el) => (el.getAttribute('role') || ({ A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox' })[el.tagName] || (el.tagName === 'INPUT' ? 'textbox' : el.tagName)).toLowerCase();
-      const namesOf = (el) => [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.innerText, el.textContent, el.getAttribute('title')].map(norm);
-      const dist = (el) => {
-        if (!box) return 0;
-        const r = el.getBoundingClientRect();
-        return Math.abs(r.x + r.width / 2 - (box[0] + box[2] / 2)) + Math.abs(r.y + r.height / 2 - (box[1] + box[3] / 2));
-      };
-      let best = null;
-      for (const el of document.querySelectorAll('[aria-label], [placeholder], [role], a, button, input, select, textarea, [onclick], [tabindex]')) {
-        if (!visible(el)) continue;
-        const score = nameScore(want, namesOf(el)) + (roleOf(el) === role ? 0.5 : 0);
-        if (score < 2) continue;
-        const d = dist(el);
-        if (!best || score > best.score || (score === best.score && d < best.d)) best = { el, score, d };
-      }
-      let el = best && best.el;
-      // No name matches: what stands at the control's place, as the snapshot boxed it.
-      if (!el && box) el = document.elementFromPoint(box[0] + box[2] / 2, box[1] + box[3] / 2);
-      if (!el) return 'missing';
-      el.scrollIntoView({ block: 'center' });
-      if (${JSON.stringify(mode)} === 'locate') {
-        const r = el.getBoundingClientRect();
-        if (r.width && r.height) return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
-        el.click();
-        return 'ok';
-      }
-      el.focus();
-      if ('value' in el) el.select && el.select();
-      return 'ok';
-    })()`;
   }
 
   // A rich-text editor (contenteditable, The Password Game) has no select():
@@ -300,7 +272,7 @@ function tabTools({ exec, say = async () => {}, evalJs = null }) {
         ],
         commands
       );
-      await sh(['playwright-cli', 'mousewheel', `--tab=${tab}`, '0', String(dy)], commands);
+      await sh(['playwright-cli', 'mousewheel', `--tab=${tab}`, '--', '0', String(dy)], commands);
       return;
     }
     if (action.element.synthetic) {
@@ -310,56 +282,18 @@ function tabTools({ exec, say = async () => {}, evalJs = null }) {
     }
     const ref = action.element.token;
     const keystrokes = action.operation === 'TYPE_TEXT';
-    // A ref of a repeated name reaches only the first control of that name
-    // (page-scan.js), so those are clicked by their place in the page.
-    if (Number.isInteger(action.element.nth)) {
-      const pick = JSON.stringify({ name: action.element.label, nth: action.element.nth });
-      const picked = await jsOk(tab, `(${pageScan.scan.toString()})(${pick})`, commands);
-      if (picked.includes('ok')) {
-        if (!keystrokes) return;
-        await sh(['sleep', '0.3'], commands);
-        await jsOk(tab, SELECT_FOCUSED, commands);
-        await sh(['playwright-cli', 'type', `--tab=${tab}`, '--', action.text], commands);
-        return;
-      }
-    }
     // Text goes in as keystrokes. `fill` sets the value, but Google Flights'
     // "Where to?" then opens an empty overlay with no suggestions, and its
     // Return date field drops the value (both seen 2026-09-23). Click the
     // field, select what is there, and type.
-    const result = await run(['playwright-cli', 'click', `--tab=${tab}`, ref], commands);
-    if (result.exitCode === 0) {
-      if (!keystrokes) return;
-      await sh(['sleep', '0.3'], commands);
-      await jsOk(tab, SELECT_FOCUSED, commands);
-      await sh(['playwright-cli', 'type', `--tab=${tab}`, '--', action.text], commands);
-      return;
-    }
-    const detail = `${result.stderr || ''}${result.stdout || ''}`;
-    if (!/Element not found|Unknown ref/.test(detail)) {
-      throw new Error(`playwright-cli click ${ref} failed: ${detail.trim().slice(0, 300)}`);
-    }
-    await say(`         ${ref} has no node id; focusing "${action.element.label.trim()}" by name`);
-    const clicking = action.operation === 'CLICK';
-    const found = await jsOk(
-      tab,
-      focusByName(action.element, clicking ? 'locate' : 'focus'),
-      commands
-    );
-    if (found.includes('missing'))
-      throw new Error(`no visible control named "${action.element.label.trim()}"`);
-    const at = /"x":(-?\d+),"y":(-?\d+)/.exec(found);
-    if (clicking && at) {
-      await sh(['playwright-cli', 'mousemove', `--tab=${tab}`, at[1], at[2]], commands);
-      await sh(['playwright-cli', 'mousedown', `--tab=${tab}`], commands);
-      await sh(['playwright-cli', 'mouseup', `--tab=${tab}`], commands);
-    }
-    if (action.operation === 'TYPE_TEXT') {
-      await sh(['playwright-cli', 'type', `--tab=${tab}`, '--', action.text], commands);
-    }
+    await sh(['playwright-cli', 'click', `--tab=${tab}`, ref], commands);
+    if (!keystrokes) return;
+    await sh(['sleep', '0.3'], commands);
+    await jsOk(tab, SELECT_FOCUSED, commands);
+    await sh(['playwright-cli', 'type', `--tab=${tab}`, '--', action.text], commands);
   }
 
-  return { run, sh, js, observe, openTab, act };
+  return { run, sh, js, readJs, observe, openTab, act };
 }
 
 module.exports = { tabTools };

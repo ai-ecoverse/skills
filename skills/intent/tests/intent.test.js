@@ -1,42 +1,22 @@
 import test, { is, ok } from 'tst';
 import * as intentMod from '../scripts/intent.js';
+import { PIZZA } from './snapshots.js';
 
 const lib = intentMod.default || intentMod;
 
-// Trimmed from httpbin's pizza form and a Wikipedia infobox, captured 2026-10-02.
-const FORM = [
-  'Page URL: https://httpbin.org/forms/post',
-  'Page Title: ',
-  '- rootwebarea',
-  '  - paragraph',
-  '    - text "Customer name:" [ref=e1]',
-  '    - textbox "Customer name:" [ref=e2] [box=10,10,200,20]',
-  '  - paragraph',
-  '    - text "Telephone:" [ref=e3]',
-  '    - textbox "Telephone:" [ref=e4] [box=10,40,200,20]',
-  '  - group "Pizza Size" [ref=e7]',
-  '    - paragraph',
-  '      - radio "Small" [ref=e9] [box=10,80,12,12]',
-  '    - paragraph',
-  '      - radio "Medium" [ref=e11] [box=10,100,12,12]',
-  '  - button "Submit order" [ref=e29] [box=10,300,100,24]',
-].join('\n');
-
 const INFOBOX = [
-  'Page URL: https://en.wikipedia.org/wiki/Kurt_G%C3%B6del',
-  'Page Title: Kurt Gödel - Wikipedia',
-  '- rootwebarea',
-  '  - heading "Kurt Gödel" [ref=e1]',
-  '  - table',
-  '    - rowgroup',
-  '      - row "Born Kurt Friedrich Gödel April 28, 1906 Brünn, Austria-Hungary" [ref=e87]',
-  '        - rowheader "Born" [ref=e88]',
-  '        - cell "Kurt Friedrich Gödel April 28, 1906 Brünn, Austria-Hungary" [ref=e89]',
-  '      - row "Doctoral advisor Hans Hahn" [ref=e155]',
-  '        - rowheader "Doctoral advisor" [ref=e156]',
-  '        - cell "Hans Hahn" [ref=e158]',
-  '  - paragraph',
-  '    - text "Gödel was a logician and mathematician." [ref=e185]',
+  '- heading "Kurt Gödel" [level=1] [ref=e1]',
+  '- table [ref=e80]:',
+  '  - rowgroup [ref=e81]:',
+  '    - row "Born Kurt Friedrich Gödel April 28, 1906 Brünn, Austria-Hungary" [ref=e87]:',
+  '      - rowheader "Born" [ref=e88]',
+  '      - cell "Kurt Friedrich Gödel April 28, 1906 Brünn, Austria-Hungary" [ref=e89]',
+  '    - row "Doctoral advisor Hans Hahn" [ref=e155]:',
+  '      - rowheader "Doctoral advisor" [ref=e156]',
+  '      - cell "Hans Hahn" [ref=e158]:',
+  '        - link "Hans Hahn" [ref=e159] [cursor=pointer]:',
+  '          - /url: /wiki/Hans_Hahn_(mathematician)',
+  '- paragraph [ref=e185]: Gödel was a logician and mathematician.',
 ].join('\n');
 
 const el = (token, role, label, extra = {}) => ({
@@ -124,18 +104,35 @@ test('cleanRequest: intent fields only, strictly checked', () => {
     sure: 0.8,
   });
   ok(lib.cleanRequest({ intent: 'x', shell: 'rm -rf /' }).error.includes('unknown field'));
-  // An argv is a playwright-cli command, nothing else (passthrough.test.js).
-  ok(
-    lib
-      .cleanRequest({ intent: 'x', argv: ['rm', '-rf'] })
-      .error.includes('not a playwright-cli command')
-  );
+  ok(lib.cleanRequest({ intent: 'x', argv: ['snapshot'] }).error.includes('unknown field'));
   ok(lib.cleanRequest({ intent: 'x', ref: 'e1; rm -rf /' }).error.includes('--ref'));
   ok(lib.cleanRequest({ intent: 'x', tab: '../../etc' }).error.includes('--tab'));
   ok(lib.cleanRequest({ intent: 'x', sure: 2 }).error.includes('--sure'));
   ok(lib.cleanRequest({ intent: 'x', model: 'rm' }).error.includes('--model'));
   ok(lib.cleanRequest({}).error.includes('--intent is required'));
   is(lib.cleanRequest({ intent: 'x', kind: 'wait-for' }).req.kind, 'WAIT_FOR');
+});
+
+test('cleanState: what a caller remembers, without anything malformed', () => {
+  const empty = { tab: null, knownTabs: null, at: 0, candidates: [], lastDecision: null };
+  is(lib.cleanState(null), empty);
+  is(lib.cleanState({ tab: '../x', knownTabs: 'AB', candidates: [{ ref: 'e1' }, 7] }), empty);
+  const kept = {
+    tab: 'AB12',
+    knownTabs: ['AB12'],
+    at: 5,
+    candidates: [{ ref: 'e1', role: 'button', label: 'Buy', k: 2 }],
+    lastDecision: { id: 'd1', tab: 'AB12', kind: 'ACT', outcome: 'unsure', at: 4 },
+  };
+  is(lib.cleanState({ ...kept, more: 1 }), kept);
+  is(lib.cleanState({ knownTabs: ['AB12', '../x'] }).knownTabs, ['AB12']);
+});
+
+test('pickOption: the same text, else the first option that contains it', () => {
+  const sizes = ['Extra Large', 'Large', 'Small (in stock)'];
+  is(lib.pickOption(sizes, 'large'), 'Large');
+  is(lib.pickOption(sizes, 'small'), 'Small (in stock)');
+  is(lib.pickOption(sizes, 'Huge'), null);
 });
 
 test('textSegments: a row keeps its label and value together', () => {
@@ -232,7 +229,7 @@ test('choiceQuestion: one option per candidate and a NONE', () => {
   const q = lib.choiceQuestion('ACT', 'press submit', cands, { title: 'Pizza', url: 'https://x' });
   is(Object.keys(q.question.criteria), ['e29', 'NONE']);
   ok(q.state.startsWith('Intent: press submit'));
-  ok(lib.textSegments(FORM).some((s) => s.text === 'textbox "Customer name:" = ""'));
+  ok(lib.textSegments(PIZZA).some((s) => s.text === 'textbox "Customer name:" = ""'));
 });
 
 test('menuQuestion: webrunner wording for kev, ids that map back to refs', () => {
@@ -305,24 +302,6 @@ test('budgetLines: top texts by rank until the budget, shown in page order', () 
   const lines = lib.budgetLines(texts, 120, 'calories');
   is(lines, ['  e2 "Mile 65 of 100"', '  e9 "Calories eaten 3000, burned 3795"']);
   ok(lib.budgetLines(texts, 600, '').length === 3);
-});
-
-test('bundleCacheDir: one cache directory per bundle URL', () => {
-  const a = lib.bundleCacheDir(
-    'https://huggingface.co/ai-ecoverse/kev.js/resolve/main/kev-0.8b-vision-wr2-intent'
-  );
-  ok(/^\/shared\/cache\/kev\/bundles\/kev-0\.8b-vision-wr2-intent-[0-9a-f]{8}$/.test(a), a);
-  is(
-    lib.bundleCacheDir(
-      'https://huggingface.co/ai-ecoverse/kev.js/resolve/main/kev-0.8b-vision-wr2-intent/'
-    ),
-    a
-  );
-  ok(lib.bundleCacheDir('https://example.com/other/kev-0.8b-vision-wr2-intent') !== a);
-  is(
-    [lib.bundleCacheDir('/mnt/kev-models/x'), lib.bundleCacheDir('file:///etc/passwd')],
-    [null, null]
-  );
 });
 
 test('training log: redaction, the shortlist as kev saw it, corrections', () => {

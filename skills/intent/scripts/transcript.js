@@ -1,49 +1,48 @@
-// Reading an `agent` scoop's transcript (/tmp/agent-<name>-<ts>.md): one
-// "### tool: bash" block per call, its Input as JSON and its Result in a
-// fence. intent-arm counts the calls and what each put into the context.
+const HEADING = /^(?:## (?:Request|Answer)|### Result)$/m;
+const CALL = /^`([\w-]+)` (\{\}|\{\n[\s\S]*?\n\})$/gm;
+const RESULT_END = /\n```\n(?=\n(?:## (?:Request|Answer)|### Result)\n|$)/;
 
-/** The scoop's tool calls from its transcript: [{ command, chars }]. */
+function blocks(transcript) {
+  const out = [];
+  let rest = String(transcript);
+  for (let at = HEADING.exec(rest); at; at = HEADING.exec(rest)) {
+    const kind = at[0].replace(/^#+ /, '');
+    rest = rest.slice(at.index + at[0].length);
+    const fence = kind === 'Result' && rest.startsWith('\n\n```\n');
+    const end = fence ? RESULT_END.exec(rest) : HEADING.exec(rest);
+    const text = rest.slice(fence ? '\n\n```\n'.length : 0, end ? end.index : rest.length);
+    out.push({ kind, text: fence ? text : text.trim() });
+    rest = rest.slice(end ? end.index + (fence ? end[0].length : 0) : rest.length);
+  }
+  return out;
+}
+
+function commandOf(json) {
+  try {
+    return JSON.parse(json).command || '';
+  } catch {
+    return '';
+  }
+}
+
 function toolCalls(transcript) {
   const calls = [];
-  const blocks = String(transcript)
-    .split(/\n### tool: /)
-    .slice(1);
-  for (const block of blocks) {
-    const input = /Input:\s*```json\n([\s\S]*?)\n```/.exec(block);
-    const result = /Result:\s*```[a-z]*\n([\s\S]*?)\n```/.exec(block);
-    let command = '';
-    try {
-      command = JSON.parse(input ? input[1] : '{}').command || '';
-    } catch {
-      command = '';
-    }
-    calls.push({ command, chars: result ? result[1].length : 0, result: result ? result[1] : '' });
+  const open = [];
+  for (const { kind, text } of blocks(transcript)) {
+    if (kind === 'Answer')
+      for (const [, tool, json] of text.matchAll(CALL)) {
+        const call = { tool, command: commandOf(json), chars: 0, result: '' };
+        calls.push(call);
+        open.push(call);
+      }
+    const call = kind === 'Result' ? open.shift() : null;
+    if (call) Object.assign(call, { result: text, chars: text.length });
   }
   return calls;
 }
 
-/**
- * The scoop's last message: the text of its last assistant turn, without
- * tool calls. '' when it has none. The agent's stdout joins every text turn
- * ("Opened about:blank; retry.The story …"), and a bench reads its FINAL
- * ANSWER from the last one.
- */
-function lastMessage(transcript) {
-  // A turn starts at a line that is only "## user" or "## assistant": an
-  // answer may have headings of its own.
-  const turns = String(transcript).split(/^## (?=(?:user|assistant)[ \t]*$)/m);
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    if (!/^assistant[ \t]*\n/.test(turns[i])) continue;
-    const text = turns[i]
-      .replace(/^assistant[ \t]*\n/, '')
-      .split(/\n### tool: /)[0]
-      .trim();
-    if (text) return text;
-  }
-  return '';
-}
+const turnsIn = (transcript) => blocks(transcript).filter(({ kind }) => kind === 'Answer').length;
 
-/** n, mean, median, max and total of a list of numbers; null when empty. */
 const stats = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
@@ -57,4 +56,4 @@ const stats = (xs) => {
   };
 };
 
-module.exports = { toolCalls, lastMessage, stats };
+module.exports = { toolCalls, turnsIn, stats };

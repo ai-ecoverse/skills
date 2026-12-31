@@ -1,10 +1,24 @@
 {
-  "name": "@ai-ecoverse/intent-skill",
+  "name": "@ai-ecoverse/intent",
   "version": "1.0.0",
   "private": true,
-  "description": "Runtime dependencies of the intent skill. `intent pull` installs them into the skill's node_modules (ipk install); the kev model weights are downloaded separately.",
+  "description": "The intent and intent-arm CLIs for jsh: one stated intent per browser step, over playwright-cli, decided by a local kev model on WebGPU (kev-4b-vision, 5.4 GB, downloaded by `intent pull`). `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put the commands on PATH.",
+  "bin": {
+    "intent": "scripts/intent.jsh",
+    "intent-arm": "scripts/intent-arm.jsh"
+  },
+  "files": [
+    "scripts",
+    "references",
+    "SKILL.md"
+  ],
   "dependencies": {
     "@ai-ecoverse/kev.js": "1.2.0",
+    "@ai-ecoverse/sliccy-browser": "0.2.13",
     "onnxruntime-web": "1.31.1"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
   }
 }

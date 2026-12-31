@@ -4,12 +4,9 @@
 //
 // No network, no sliccy.
 
-const LINE =
-  /^(\s*)- ([A-Za-z][\w-]*)(?: "((?:\\.|[^"\\])*)")?(?: \[ref=([^\]]+)\])?(?:: "?((?:\\.|[^"\\])*)"?)?(.*)$/;
+const TEXT_ROLES = new Set(['alert', 'status', 'heading', 'row']);
 
-const BOX = / \[box=(-?\d+),(-?\d+),(\d+),(\d+)\]/;
-
-const TEXT_ROLES = new Set(['alert', 'status', 'heading', 'statictext', 'text', 'row']);
+const CELL_ROLES = new Set(['cell', 'gridcell', 'rowheader', 'columnheader']);
 
 const CLICK_ROLES = new Set([
   'button',
@@ -39,60 +36,172 @@ const LANDMARKS = new Set([
   'complementary',
 ]);
 
-function unescapeYaml(value) {
-  return value.replace(/\\([\\n"])/g, (_, ch) => (ch === 'n' ? '\n' : ch));
+const QUOTED_NODE = /^'((?:[^']|'')*)'(?::(?:\s+(.*))?)?$/;
+
+const PLAIN_NODE = /^([A-Za-z][\w-]*(?: "(?:\\.|[^"\\])*")?(?: \[[^\]]*\])*)(?::(?:\s+(.*))?)?$/;
+
+const NODE_KEY = /^([A-Za-z][\w-]*)(?: "((?:\\.|[^"\\])*)")?/;
+
+const ESCAPES = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+
+const squash = (text) =>
+  String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+function unescapeText(value) {
+  return value.replace(/\\(?:x([0-9a-f]{2})|(.))/gis, (_, hex, ch) =>
+    hex ? String.fromCharCode(Number.parseInt(hex, 16)) : (ESCAPES[ch] ?? ch)
+  );
 }
 
+function scalar(raw) {
+  const text = String(raw || '').trim();
+  const quoted = /^"((?:\\.|[^"\\])*)"$/s.exec(text);
+  return quoted ? unescapeText(quoted[1]) : text;
+}
+
+function parseNode(body) {
+  const quoted = QUOTED_NODE.exec(body);
+  const [, text, value] = quoted || PLAIN_NODE.exec(body) || [];
+  if (!text) return null;
+  const key = quoted ? text.replace(/''/g, "'") : text;
+  const [named, role, name] = NODE_KEY.exec(key) || [];
+  if (!role) return null;
+  const attrs = key.slice(named.length);
+  const box = /\[box=(-?\d+),(-?\d+),(\d+),(\d+)\]/.exec(attrs);
+  return {
+    role: role.toLowerCase(),
+    name: name ? unescapeText(name) : '',
+    value: scalar(value),
+    ref: /\[ref=([^\]]+)\]/.exec(attrs)?.[1] ?? null,
+    box: box ? box.slice(1, 5).map(Number) : null,
+    selected: /\[selected\]/.test(attrs),
+    pointer: attrs.includes('[cursor=pointer]'),
+    children: [],
+  };
+}
+
+function snapshotTree(raw) {
+  const root = { role: 'root', name: '', value: '', children: [], indent: -1, line: 0 };
+  const stack = [root];
+  let lineNo = 0;
+  for (const line of String(raw).split('\n')) {
+    lineNo++;
+    const item = /^(\s*)- (.*?)\s*$/.exec(line);
+    const node = item && !/^Page (?:URL|Title):/.test(item[2]) && parseNode(item[2]);
+    if (!node) continue;
+    node.indent = item[1].length;
+    node.line = lineNo;
+    while (stack.length > 1 && stack[stack.length - 1].indent >= node.indent) stack.pop();
+    stack[stack.length - 1].children.push(node);
+    stack.push(node);
+  }
+  return root;
+}
+
+const optionsOf = (node) =>
+  node.children.flatMap((c) =>
+    c.role === 'option' ? [c] : c.role === 'group' ? optionsOf(c) : []
+  );
+
+const nativeOptions = (node) => optionsOf(node).filter((option) => !option.ref);
+
+function plainText(node) {
+  const own = node.name || node.value;
+  return own ? squash(own) : squash(node.children.map(plainText).filter(Boolean).join(' '));
+}
+
+function fieldValue(node) {
+  if (node.value) return node.value;
+  const options = nativeOptions(node);
+  if (options.length) {
+    const chosen = options.filter((option) => option.selected).map((option) => option.name);
+    return chosen.join(', ');
+  }
+  return node.children
+    .filter((c) => !['option', 'listbox'].includes(c.role))
+    .map(plainText)
+    .filter(Boolean)
+    .join(' ');
+}
+
+function textOf(node) {
+  if (node.role === 'row') return node.name;
+  if (TEXT_ROLES.has(node.role)) return node.name || plainText(node);
+  if (CELL_ROLES.has(node.role) && !node.children.length) return node.name || node.value;
+  return CLICK_ROLES.has(node.role) || FILL_ROLES.has(node.role) ? '' : node.value;
+}
+
+function elementOf(node, region) {
+  const { role } = node;
+  if (!node.ref || !(CLICK_ROLES.has(role) || FILL_ROLES.has(role))) return null;
+  if (role === 'listitem' && !node.name && !(node.pointer && node.value)) return null;
+  const fill = FILL_ROLES.has(role);
+  const label = node.name || (fill ? '' : node.value) || role;
+  const element = {
+    token: node.ref,
+    role,
+    label,
+    kind: fill ? 'fill' : 'click',
+    region,
+    seq: node.line,
+  };
+  const value = fill ? fieldValue(node) : '';
+  if (value) element.value = value;
+  const options = nativeOptions(node).map((option) => option.name);
+  if (options.length) element.options = options;
+  if (node.box) element.box = node.box;
+  return element;
+}
+
+function optionElements(element, node, count) {
+  return (element.options || []).map((label, i) => ({
+    token: `o${count + i + 1}`,
+    role: 'option',
+    label,
+    kind: 'click',
+    region: element.region,
+    seq: nativeOptions(node)[i].line,
+    optionOf: element.token,
+    ...(node.name ? { context: node.name } : {}),
+  }));
+}
+
+const header = (text, key) =>
+  new RegExp(`^(?:- )?Page ${key}:[ \\t]*(.*)$`, 'm').exec(text)?.[1].trim() ?? '';
+
 function parseSnapshot(text) {
-  let url = '';
-  let title = '';
+  const raw = String(text);
   const elements = [];
   const texts = [];
-  // [indent, role] of the open landmarks above the current line
-  const stack = [];
-  let lineNo = 0;
-  for (const line of String(text).split('\n')) {
-    lineNo++;
-    const boxMatch = BOX.exec(line);
-    const raw = boxMatch ? line.replace(BOX, '') : line;
-    const urlMatch = /^Page URL:\s*(.*)$/.exec(raw.trim());
-    if (urlMatch) {
-      url = urlMatch[1].trim();
-      continue;
-    }
-    const titleMatch = /^Page Title:\s*(.*)$/.exec(raw.trim());
-    if (titleMatch && !title) {
-      title = titleMatch[1].trim();
-      continue;
-    }
-    const match = LINE.exec(raw);
-    if (!match) continue;
-    const indent = match[1].length;
-    const role = match[2].toLowerCase();
-    while (stack.length && stack[stack.length - 1][0] >= indent) stack.pop();
-    if (LANDMARKS.has(role) || role === 'listbox') stack.push([indent, role]);
-    if (TEXT_ROLES.has(role) && match[3]) {
-      const t = { role, text: unescapeYaml(match[3]), seq: lineNo };
-      if (match[4]) t.token = match[4];
-      if (stack.length) t.region = stack[stack.length - 1][1];
-      if (boxMatch) t.box = boxMatch.slice(1, 5).map(Number);
+  let options = 0;
+  const visit = (node, region) => {
+    const said = textOf(node);
+    if (said) {
+      const t = {
+        role: TEXT_ROLES.has(node.role) ? node.role : 'text',
+        text: said,
+        seq: node.line,
+      };
+      if (node.ref) t.token = node.ref;
+      if (region) t.region = region;
+      if (node.box) t.box = node.box;
       texts.push(t);
     }
-    if (!match[4]) continue;
-    if (!CLICK_ROLES.has(role) && !FILL_ROLES.has(role)) continue;
-    const element = {
-      token: match[4],
-      role,
-      label: match[3] ? unescapeYaml(match[3]) : role,
-      kind: FILL_ROLES.has(role) ? 'fill' : 'click',
-      region: stack.length ? stack[stack.length - 1][1] : '',
-      seq: lineNo,
-    };
-    if (match[5] !== undefined && match[5] !== '') element.value = unescapeYaml(match[5]);
-    if (boxMatch) element.box = boxMatch.slice(1, 5).map(Number);
-    elements.push(element);
-  }
-  return { url, title, elements, texts };
+    const element = elementOf(node, region);
+    if (element) {
+      const listed = optionElements(element, node, options);
+      options += listed.length;
+      elements.push(element, ...listed);
+    }
+    for (const child of node.children) {
+      const landmark = LANDMARKS.has(child.role) || child.role === 'listbox';
+      visit(child, landmark ? child.role : region);
+    }
+  };
+  visit(snapshotTree(raw), '');
+  return { url: header(raw, 'URL'), title: header(raw, 'Title'), elements, texts };
 }
 
 const MAX_LABEL = 100;
@@ -107,9 +216,8 @@ const MAX_CLICKABLE_SHARE = 0.4;
 /**
  * Click targets the snapshot does not show. Games and many sites build
  * buttons from divs: Kittens Game's "Gather catnip", A Dark Room's "light
- * fire", Seedship's "New game" (probed 2026-10-02). The accessibility tree
- * merges their labels into one text node without a box, so they cannot be
- * clicked by ref. The page reports them instead: `found` is
+ * fire", Seedship's "New game" (probed 2026-10-02). The snapshot lists them
+ * as text. The page reports them as controls instead: `found` is
  * [{ t: text, b: [x, y, w, h] }] for visible elements with a pointer
  * cursor, an onclick, a tabindex or a button class. Each becomes a
  * synthetic button (token c1, c2, …) unless a real control already covers
@@ -178,10 +286,7 @@ function promoteClickable(shot, found, viewport) {
  * The page scan's names for repeated controls (page-scan.js), on the
  * snapshot's elements. The scan lists every control of a repeated name in
  * page order, as the snapshot does, so when both count the same number the
- * k-th scanned one is the k-th in the snapshot. That pairing also replaces
- * the snapshot's box: playwright-cli gives all controls of one name the
- * first one's box (all six Drug Wars BUYs at 924,212, so every BUY read
- * 'for "Cocaine"' and the vision marks piled up on one button, 2026-10-02).
+ * k-th scanned one is the k-th in the snapshot.
  * When the counts differ, a scanned box that contains the element's centre
  * names it.
  */
@@ -200,14 +305,8 @@ function applyDisambiguation(elements, items) {
     if (same && same.length === listed.get(e.label)) {
       const k = seen.get(e.label) || 0;
       seen.set(e.label, k + 1);
-      const item = same[k];
-      // nth: which of the same-named controls it is, for act (page-scan.js pick).
-      return {
-        ...e,
-        nth: k,
-        ...(item.b ? { box: item.b } : {}),
-        ...(item.ctx && !e.context ? { context: shown(item.ctx) } : {}),
-      };
+      const { ctx } = same[k];
+      return ctx && !e.context ? { ...e, context: shown(ctx) } : e;
     }
     if (e.context || !e.box) return e;
     const cx = e.box[0] + e.box[2] / 2;
@@ -411,6 +510,11 @@ function pageTextLines(shot, viewport, max = MAX_PAGE_TEXT) {
 
 module.exports = {
   MAX_LABEL,
+  CLICK_ROLES,
+  FILL_ROLES,
+  squash,
+  snapshotTree,
+  fieldValue,
   parseSnapshot,
   shown,
   named,

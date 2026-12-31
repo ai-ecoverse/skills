@@ -22,11 +22,20 @@ allowed-tools: bash
 
 `intent` turns one sentence into one browser step and answers in a few lines. The caller decides what to do next; `intent` only finds the control or the text the sentence means.
 
+## Install (SLICC 7)
+
+This skill is an npm package: `package.json` `bin` maps `intent` and `intent-arm` to the `#!/usr/bin/env jsh` scripts in `scripts/`. It depends on `@ai-ecoverse/kev.js`, `onnxruntime-web` and `@ai-ecoverse/sliccy-browser`, pinned exactly.
+
+```sh
+cd /opt/user && pnpm add file:<this skill's folder>
+command -v intent
+```
+
 ## Setup
 
-1. `intent pull` installs the skill's npm dependencies (kev.js and onnxruntime-web, from its `package.json`) into its `node_modules` and downloads System 1, kev-4b-vision (5.4 GB; it resumes).
-2. Optional, for many calls in a row: `intent serve` in a shell that may stay open keeps the model loaded; every `intent` call is then handed to it.
-3. Check: `intent --intent "open https://example.com"`, then `intent --intent "what is the main heading?"` lists the page's likely texts with `"Example Domain"` among them. A missing runtime or model stops with the command that fixes it.
+1. `intent pull` downloads System 1, kev-4b-vision (5.4 GB; it resumes), into `~/.cache/intent`. Give it a long timeout, or run it in the background.
+2. For more than a call or two, start `intent serve` in the background: it keeps the model loaded, and every `intent` call then goes to it. Without it, each call that needs System 1 loads the model first.
+3. Check: `intent --intent "open https://example.com"`, then `intent --intent "what is the main heading?"` lists the page's likely texts with `"Example Domain"` among them. A missing model stops with the command that gets it.
 
 The defaults are the configuration BU Bench V2.1 measured; nothing needs tuning.
 
@@ -79,12 +88,12 @@ A ref from an earlier result or from `--full` stays usable after the page re-ren
 
 ## playwright-cli through intent
 
-Any playwright-cli command runs through intent as it is, with its intent stated: `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`, `intent eval "document.title" --tab=ID --intent "read the title"`. Without `--intent` it is refused. The output is playwright-cli's own; the tab it names or opens becomes the tab of the next intent call.
+Any playwright-cli command runs through intent as it is, with its intent stated: `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`, `intent eval "document.title" --tab=ID --intent "read the title"`. Without `--intent` it is refused. The output is playwright-cli's own; the tab it names or opens becomes the tab of the next intent call. A command that takes a ref needs a snapshot first: `intent snapshot --tab=ID --intent "…"`.
 
 ## System 1
 
-System 1 is kev-4b-vision, running locally on WebGPU; it acts when its pick reaches 0.6 (`--sure P` overrides). `--require-gpu` stops instead of running on a software adapter, about 10x slower. `--from <dir or URL>` loads another kev bundle, which may declare its own thresholds; `intent pull --from <URL>` fetches it ahead. A missing model stops with the command that gets it; nothing falls back to a guess. Accuracy, thresholds and how the pipeline was chosen: [references/system1.md](references/system1.md).
+System 1 is kev-4b-vision, running locally on WebGPU; it acts when its pick reaches 0.6 (`--sure P` overrides). `--require-gpu` stops when there is no GPU, instead of running about 10x slower. `--from <dir or URL>` loads another kev bundle, which may declare its own thresholds; `intent pull --from <URL>` fetches it ahead. A missing model stops with the command that gets it; nothing falls back to a guess. Accuracy, thresholds and how the pipeline was chosen: [references/system1.md](references/system1.md).
 
 ## intent serve
 
-`intent serve` keeps System 1 loaded; every `intent` call is then handed to it (`--local` skips it). It also does the browser work for any scoop allowed only `intent`: stop it when no such scoop should browse. What it accepts and the eval driver: [references/evals.md](references/evals.md).
+`intent serve > "$(mktemp)" 2>&1 &` runs until it is stopped. Calls find it by themselves; `--local` skips it. It also answers the cone's scoops: a scoop has a home folder of its own, so without a server it would have to download the 5.4 GB again. How requests travel, and the eval driver: [references/evals.md](references/evals.md).

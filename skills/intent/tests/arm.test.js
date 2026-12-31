@@ -42,7 +42,6 @@ test('printable --private: no task text, answer or page URL on stdout', () => {
     error: `System 1 did not load while doing ${CANARY}`,
     seconds: 12.5,
     steps: 4,
-    usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01 },
     intent: { calls: 4, kinds: { ACT: 3, NAVIGATE: 1 }, outcomes: { acted: 3, opened: 1 } },
     finalUrl: `https://example.com/search?q=${CANARY}`,
     answer: `The answer to ${CANARY} is 42`,
@@ -65,50 +64,10 @@ test('printable --private: a field added to the result later stays off stdout', 
   is(out, { run: 'r', steps: 1 });
 });
 
-// Trimmed from the shell's `commands`, 2026-10-04.
-const COMMANDS = [
-  'Available commands:',
-  '',
-  '  File operations:',
-  '    ls, cat, head, tail, wc, touch, mkdir, rm, cp, mv',
-  '',
-  '  Network:',
-  '    curl, curlwright, dig',
-  '',
-  '  Languages:',
-  '    node, jsh, python, python3',
-  '',
-  '  Data processing:',
-  '    xargs, jq, base64, date, expr, seq',
-  '',
-  '  Browser & UI:',
-  '    serve, open, imgcat, playwright-cli, playwright, puppeteer, sprinkle',
-  '',
-  '  Other:',
-  '    intent, intent-arm, convert, grep, sed, awk',
-  '',
-  "Use '<command> --help' for details on a specific command.",
-].join('\n');
-
-test('toolset full: every command the shell lists, except the browser commands', () => {
-  const names = arm.commandNames(COMMANDS);
-  ok(
-    names.includes('curlwright') && names.includes('playwright-cli') && names.includes('intent'),
-    names.join(',')
-  );
-  ok(!names.includes('Use') && !names.includes('Available'), names.join(','));
-  const full = arm.utilitiesFor('full', names);
-  for (const t of ['curl', 'python3', 'node', 'open', 'convert', 'date', 'grep', 'intent'])
-    ok(full.includes(t), t);
-  for (const t of ['playwright-cli', 'playwright', 'puppeteer', 'intent-arm'])
-    ok(!full.includes(t), t);
-  // When `commands` cannot be read: the fallback list, still without the browser commands.
-  const fallback = arm.utilitiesFor('full', []);
-  ok(
-    fallback.includes('curl') && fallback.includes('node') && !fallback.includes('playwright-cli')
-  );
-  is(arm.utilitiesFor('browser', names), arm.UTILITIES);
-  is(arm.utilitiesFor(), arm.UTILITIES);
+test('the commands a scoop is told: the tool and text utilities, or everything', () => {
+  is(arm.allowedCommands('intent'), ['intent', ...arm.UTILITIES].join(','));
+  is(arm.allowedCommands('playwright-cli', 'browser').split(',')[0], 'playwright-cli');
+  is(arm.allowedCommands('intent', 'full'), '*');
 });
 
 test('toolset full: the prompt says how the browser commands go, up front', () => {
@@ -116,7 +75,7 @@ test('toolset full: the prompt says how the browser commands go, up front', () =
   ok(full.includes('Use the `intent` command for the browser') && !/only through/.test(full), full);
   ok(full.includes('`playwright-cli`, `playwright` and `puppeteer` are not available'), full);
   ok(full.includes('intent <command> [args] --intent'), full);
-  ok(full.includes('open --view --size'), full);
+  ok(full.includes('The read tool shows you an image file.'), full);
   ok(arm.prompt('', 'Find X', 'intent').includes('You browse only through the `intent` command'));
 });
 
@@ -163,20 +122,12 @@ test('printable --private: the audit and the thinking level are numbers to keep'
   });
 });
 
-test('callOutcome: a passthrough call is ok or failed by its exit code, not an error', () => {
-  // As the core logs them (before and after RAW calls carried an outcome).
-  is(arm.callOutcome({ kind: 'RAW', cmd: 'eval', exitCode: 0 }), 'ok');
-  is(arm.callOutcome({ kind: 'RAW', cmd: 'click', exitCode: 1 }), 'failed');
-  is(arm.callOutcome({ kind: 'RAW', cmd: 'screenshot', outcome: 'ok', exitCode: 0 }), 'ok');
-  is(arm.callOutcome({ kind: 'RAW', cmd: 'snapshot', error: 'files go under /tmp/' }), 'error');
-  is(arm.callOutcome({ kind: 'ACT', outcome: 'acted' }), 'acted');
-  is(arm.callOutcome({ kind: 'ACT', error: 'ref e3 is not on the page any more' }), 'error');
+test('outcomeCounts: a call that threw is an error, whatever it was for', () => {
   const log = [
-    { kind: 'RAW', exitCode: 0 },
-    { kind: 'RAW', exitCode: 0 },
-    { kind: 'RAW', exitCode: 1 },
     { kind: 'ACT', outcome: 'acted' },
-    { kind: 'ACT', error: 'x' },
+    { kind: 'ACT', outcome: 'acted' },
+    { kind: 'VERIFY', outcome: 'no' },
+    { kind: 'ACT', error: 'ref e3 is not on the page any more' },
   ];
-  is(arm.outcomeCounts(log), { ok: 2, failed: 1, acted: 1, error: 1 });
+  is(arm.outcomeCounts(log), { acted: 2, no: 1, error: 1 });
 });
