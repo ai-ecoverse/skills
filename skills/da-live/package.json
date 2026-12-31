@@ -1,0 +1,20 @@
+{
+  "name": "@ai-ecoverse/da-live",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The da-live CLI for jsh: list, read and write Adobe Document Authoring (da.live) pages, sheets and images through the da.live tab where you are signed in, with row checks for sheets. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `da-live` on PATH.",
+  "bin": {
+    "da-live": "scripts/da-live.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "dependencies": {
+    "@ai-ecoverse/sliccy-browser": "0.2.13"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

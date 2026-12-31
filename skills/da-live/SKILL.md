@@ -1,64 +1,81 @@
 ---
 name: da-live
 description: >
-  Read and write Adobe Document Authoring (da.live) content mounted as a VFS
-  filesystem: HTML pages, markdown, images, and spreadsheet-style sheet files
-  (.json). Use when editing pages or data through a DA mount (da:// source),
-  adding or changing rows in a DA sheet, inspecting a sheet's columns, or
-  recalculating its totals. Pages and media use normal file operations; sheets
-  go through `da-live`, which validates rows against the sheet's schema,
-  recalculates total/limit/offset, and writes once.
-allowed_tools:
-  - bash
-  - read_file
-  - write_file
-  - edit_file
-scripts:
-  - da-live.jsh
+  Read and write Adobe Document Authoring (DA, da.live) content: list a site's folders,
+  read, edit, create or delete HTML pages, spreadsheet-style sheets (.json) and images.
+  Use when the user mentions da.live, Document Authoring, a DA site or a da.live address,
+  asks to edit a page or its data there, add or change rows in a DA sheet, inspect a
+  sheet's columns, upload an image to DA, or recalculate a sheet's totals. Sheet writes are
+  checked against the sheet's columns and keep its totals right. Uses the user's signed-in
+  da.live tab. To preview or publish afterwards, use the aem skill.
+allowed-tools: bash
 ---
 
-# Adobe Document Authoring (DA) — VFS Mount
+# da-live
 
-DA content is accessed via a filesystem mount backed by `https://admin.da.live`.
-Files are read and written as plain bytes — DA performs no server-side processing of content.
+Read and write [da.live](https://da.live) content with `da-live`. Its requests run inside a
+da.live tab where the user is signed in, so no token leaves the browser.
 
-## Sheet files (.json)
+## Install (SLICC 7)
 
-Sheets are a special case. Always use the `da-live` script to write them — it validates
-rows against the existing schema, recalculates derived fields, and performs a single
-write to the remote. Never write sheet JSON directly to the VFS path.
+This skill is an npm package: `package.json` `bin` maps `da-live` to the
+`#!/usr/bin/env jsh` script `scripts/da-live.jsh`, and it depends on
+`@ai-ecoverse/sliccy-browser` to reach the tab.
 
-## Non-sheet files
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v da-live
+```
 
-For all other file types (HTML, markdown, images, etc.), use normal file operations
-directly on the VFS path — read, edit, and write as you would any local file.
+**Sign in:** a tab must be open on https://da.live and signed in. If a command says that the
+tab is missing or signed out, ask the user to sign in there, then run it again. Without a
+browser, `DA_TOKEN` takes an IMS user token; never print it.
 
-## Working with sheets
+## Name a file
 
-1. **Inspect** the schema before constructing rows:
+A target is `<org>/<site>/<path>.<ext>`: `acme/site/index.html`, `acme/site/data/team.json`.
+A da.live address works too, such as `https://da.live/edit#/acme/site/index`. Pages end in
+`.html` and sheets in `.json`.
+
+## Edit a page
+
+```bash
+da-live list acme/site                          # folders end in /
+d=$(mktemp -d)
+da-live get acme/site/about.html "$d/about.html"
+# edit "$d/about.html"
+da-live put "$d/about.html" acme/site/about.html
+da-live get acme/site/about.html                # check what DA stored
+```
+
+- **`put` replaces the whole file**, so always start from a fresh `get`. Someone may have the
+  page open in the editor: ask before you replace a page that people are working on.
+- Keep DA's structure: `<body><header></header><main><div>…</div></main><footer></footer></body>`,
+  where each `<div>` in `main` is a section and a block is a `<div class="name">`.
+- `da-live delete <target> --confirm` deletes one file. Ask the user first.
+- Images work the same way: `da-live put hero.png acme/site/media/hero.png`, up to 8 MB.
+
+## Change a sheet
+
+1. **Look at the columns:** `da-live schema acme/site/data/team.json`.
+2. **Get the rows** with `da-live get`, and build the complete new list. `write` replaces every
+   row of the sheet, not only those you changed.
+3. **Write them:**
    ```bash
-   da-live schema /mnt/<mount-path>/data/sheet.json
-   # multi-sheet: da-live schema /mnt/<mount-path>/data/sheet.json --sheet <name>
+   da-live write acme/site/data/team.json '[{"name":"Ada","role":"dev"},{"name":"Bob","role":"ops"}]'
+   # a file with several sheets: name one; the others keep their rows
+   da-live write acme/site/data/site.json --sheet people '[{"name":"Ada","role":"dev"}]'
    ```
+4. **Check it** with `da-live get`.
 
-2. **Write** the complete row set (all rows, not only the changed ones):
-   ```bash
-   # single-sheet: a sheet whose existing rows have the keys name and role
-   da-live write /mnt/<mount-path>/data/team.json '[{"name":"Ada","role":"dev"},{"name":"Bob","role":"ops"}]'
+Every row needs exactly the keys of the sheet's first row. `write` names a missing or extra key
+and writes nothing. If the sheet changed on the server meanwhile, it also writes nothing: start
+again from step 2. Don't `put` a sheet that you edited by hand, because only `write` checks the
+rows. `da-live recalc` repairs `total`, `limit` and `offset`.
 
-   # multi-sheet: name the sheet to update; the other sheets are kept as they are
-   da-live write /mnt/<mount-path>/data/site.json --sheet people '[{"name":"Ada","role":"dev"}]'
-   ```
+`schema`, `write` and `recalc` also take a local `.json` file; start its path with `/` or `./`.
 
-3. **Verify** by re-reading the file:
-   ```bash
-   cat /mnt/<mount-path>/data/sheet.json
-   ```
+## After a change
 
-4. **If write fails**, read the error (missing or extra keys), rebuild the row JSON so every row matches the schema from step 1, and retry `da-live write`. Do not write the JSON directly to the VFS path as a workaround.
-
-## Key rules
-
-- Never write sheet JSON directly to the VFS path: only `da-live write` keeps the schema and the derived fields right.
-- Rows must match the existing schema exactly; the script names any missing or extra key.
-- `da-live recalc <path>` fixes total/limit/offset in place after a manual repair.
+DA stores the source only. The site changes when the page is previewed and published, which
+the `aem` skill does. Every command takes `--json` and exits 1 on an error.
