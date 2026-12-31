@@ -990,6 +990,46 @@ async function cmdAuthStatus() {
 
 // ── auth login (best effort) ──────────────────────────────────────────────────
 
+async function readLoginCookie(tab, base) {
+  const cookieRes = await exec.spawn(['playwright-cli', 'cookie-get', `--tab=${tab}`, 'auth_token']);
+  if (cookieRes.exitCode !== 0) {
+    throw new Error(
+      `no auth_token cookie on ${base} after login (${(cookieRes.stderr || '').trim().slice(0, 200)}).\n` +
+      '  Retry, or prefer a 365-day API key: aem-ext auth key create --org <o> --site <s> --register --save-secret',
+    );
+  }
+  // `cookie-get` prints "auth_token=<jwt>" plus tab-separated metadata — strip the
+  // name= prefix AND cut at the first tab/whitespace. Naively using the raw line as
+  // the cookie value sends "Cookie: auth_token=auth_token=eyJ...", a 401 that gives
+  // no hint what went wrong.
+  let value = (cookieRes.stdout || '').trim();
+  value = value.replace(/^auth_token=/, '');
+  value = value.split(/[\t\r\n]/)[0].trim();
+  if (!value) throw new Error(`empty auth_token cookie on ${base}`);
+
+  // A stale cookie is byte-identical to a fresh one and fails with a plain 401.
+  // Decode `exp` and refuse to store/use anything already expired.
+  const claims = decodeJwt(value);
+  if (!claims || !claims.exp) {
+    throw new Error(
+      'the auth_token cookie did not decode as a JWT with an exp claim — refusing to store an unverifiable credential.',
+    );
+  }
+  if (claims.exp * 1000 <= Date.now()) {
+    throw new Error(
+      `the harvested auth_token cookie is already EXPIRED (${relTime(claims.exp)}). Retry the login.`,
+    );
+  }
+  return { value, claims };
+}
+
+async function closeLoginTab(tab) {
+  const closeRes = await exec.spawn(['playwright-cli', 'tab-close', `--tab=${tab}`]);
+  if (closeRes.exitCode !== 0) {
+    cli.warn(`could not close the login tab (targetId ${tab}) — close it manually if it lingers.`, { prefix: PREFIX });
+  }
+}
+
 async function cmdAuthLogin() {
   const base = isHelix5() ? HLX5_ADMIN_BASE : apiBase();
   // GET /login answers JSON (not HTML) with one link per IDP — verified live 2026-09-03.
@@ -1089,38 +1129,13 @@ async function cmdAuthLogin() {
     );
   }
 
-  const cookieRes = await exec.spawn(['playwright-cli', 'cookie-get', `--tab=${tab}`, 'auth_token']);
-  if (cookieRes.exitCode !== 0) {
-    cli.die(
-      `no auth_token cookie on ${base} after login (${(cookieRes.stderr || '').trim().slice(0, 200)}).\n` +
-      '  Retry, or prefer a 365-day API key: aem-ext auth key create --org <o> --site <s> --register --save-secret',
-      { prefix: PREFIX },
-    );
+  let login;
+  try {
+    login = await readLoginCookie(tab, base);
+  } finally {
+    await closeLoginTab(tab);
   }
-  // `cookie-get` prints "auth_token=<jwt>" plus tab-separated metadata — strip the
-  // name= prefix AND cut at the first tab/whitespace. Naively using the raw line as
-  // the cookie value sends "Cookie: auth_token=auth_token=eyJ...", a 401 that gives
-  // no hint what went wrong.
-  let value = (cookieRes.stdout || '').trim();
-  value = value.replace(/^auth_token=/, '');
-  value = value.split(/[\t\r\n]/)[0].trim();
-  if (!value) cli.die(`empty auth_token cookie on ${base}`, { prefix: PREFIX });
-
-  // A stale cookie is byte-identical to a fresh one and fails with a plain 401.
-  // Decode `exp` and refuse to store/use anything already expired.
-  const claims = decodeJwt(value);
-  if (!claims || !claims.exp) {
-    cli.die(
-      'the auth_token cookie did not decode as a JWT with an exp claim — refusing to store an unverifiable credential.',
-      { prefix: PREFIX },
-    );
-  }
-  if (claims.exp * 1000 <= Date.now()) {
-    cli.die(
-      `the harvested auth_token cookie is already EXPIRED (${relTime(claims.exp)}). Retry the login.`,
-      { prefix: PREFIX },
-    );
-  }
+  const { value, claims } = login;
 
   // Store it exactly the way 'auth key create --save-secret' stores an API key: a
   // session secret (no --persist), scoped to the same hosts, unmasked server-side
@@ -1158,11 +1173,6 @@ async function cmdAuthLogin() {
     // to begin with) and must not trigger a false alarm.
     const stillShadowed = await readSecretValue(COOKIE_SECRET_NAME);
     if (stillShadowed) stored = 'config-shadowed';
-  }
-
-  const closeRes = await exec.spawn(['playwright-cli', 'tab-close', `--tab=${tab}`]);
-  if (closeRes.exitCode !== 0) {
-    cli.warn(`could not close the login tab (targetId ${tab}) — close it manually if it lingers.`, { prefix: PREFIX });
   }
 
   const expiresIso = new Date(claims.exp * 1000).toISOString();

@@ -89,6 +89,9 @@ export async function run(
       else signals[name] = fn;
     },
     once: (name, fn) => proc.on(name, fn),
+    off: (name, fn) => {
+      if (signals[name] === fn) delete signals[name];
+    },
     stdin: { isTTY: false },
     stdout: { isTTY: false, write: write(stdout) },
     stderr: { isTTY: false, write: write(stderr) },
@@ -118,6 +121,10 @@ export async function run(
     'fetch',
     readScript(file)
   );
+  const unawaited = (e) => {
+    if (!(e instanceof Exited)) throw e;
+  };
+  process.on('unhandledRejection', unawaited);
   const finished = body(
     requireStub,
     proc,
@@ -130,6 +137,8 @@ export async function run(
     stderr.push(`${e?.stack}\n`);
   });
   await Promise.race([finished, ended]);
+  await new Promise((r) => setImmediate(r));
+  process.off('unhandledRejection', unawaited);
   return {
     exitCode: exited ? exited.code : 0,
     stdout: stdout.join(''),

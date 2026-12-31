@@ -79,7 +79,9 @@ per identity provider:
    Verified live: with an existing Adobe SSO session, this took **8-28 seconds** with
    zero interaction, across several runs.
 4. Harvests the cookie: `playwright-cli cookie-get --tab=<id> auth_token`.
-5. Decodes and validates it, then stores it, then closes the tab.
+5. Decodes and validates it, and closes the tab, also when the cookie is missing or
+   no good. Only a login that timed out keeps its tab, so it can be finished there.
+6. Stores the cookie.
 
 ## Three traps (all handled in `aem-ext`)
 
