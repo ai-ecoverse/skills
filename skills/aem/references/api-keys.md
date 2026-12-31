@@ -13,7 +13,7 @@ and still uses IMS tokens only.
 
 | Credential | How to get it | Header to send | Lifetime |
 |---|---|---|---|
-| Adobe IMS user token | `oauth-token adobe`, `skill.token('adobe')` | `Authorization: Bearer <token>` | **~20 min** in practice |
+| Adobe IMS user token | `skill.token('adobe')`, which runs `jerk adobe get`; jerk has no built-in `adobe` provider | `Authorization: Bearer <token>` | **~20 min** in practice |
 | Admin API key (a JWT) | minted per site, see §2 | `X-Auth-Token: <key>` **or** `Authorization: token <key>` | up to 365 days |
 | Login cookie | `aem-ext auth login`, see `references/auth.md` | `Cookie: auth_token=<value>` — **curl only**, never `fetch()` | up to 24h |
 

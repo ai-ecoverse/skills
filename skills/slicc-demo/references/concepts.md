@@ -13,7 +13,7 @@ captures the accurate, current definition of a SLICC concept.
 
 **Skills**: SKILL.md files installed via `upskill` that extend agent capabilities. The cone reads descriptions to decide when to apply them.
 
-**Shell**: Full UNIX shell — `find`, `grep`, `rg`, `git`, `curl`, `jq`, `node`, `python3`, `sqlite3`, `playwright-cli`, `mount`, `serve`, `screencapture`, `crontask`, `webhook`.
+**Shell**: Full UNIX shell — `find`, `grep`, `rg`, `git`, `curl`, `jq`, `node`, `python3`, `sqlite3`, `playwright-cli`, `mount`, `serve`, `screencapture`, `crontab`, `ntfy`.
 
 **Trays**: Remote runtimes. A tray runs a SLICC agent on a remote machine with its own browser and shell. The cone can open tabs, run commands, and coordinate across machines.
 

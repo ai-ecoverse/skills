@@ -9,8 +9,8 @@ The Search Console API (`googleapis.com/webmasters/v3/`) needs an OAuth token,
 and both credentialed routes are closed:
 
 - **The Cloud SDK's public desktop client cannot request the scope.** That client
-  (`32555940559.apps.googleusercontent.com`) is the one `gcloud` reuses via
-  `oauth-token --intercept`. Asking it for `webmasters.readonly` is refused at
+  (`32555940559.apps.googleusercontent.com`) is the one `gcloud` signs in
+  with. Asking it for `webmasters.readonly` is refused at
   the authorize endpoint, before any consent screen:
   `restricted_client`, "Unregistered scope(s) in the request".
 - **Tab cookies do not carry over.** Calling `googleapis.com` from the logged-in

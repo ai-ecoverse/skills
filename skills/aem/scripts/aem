@@ -1,46 +1,7 @@
 #!/usr/bin/env jsh
 // aem.jsh — AEM Edge Delivery Services CLI
 // Accepts full EDS URLs: https://main--repo--org.aem.page/path
-// Auth via skill.token('adobe') (user OAuth, no manual config needed)
-//
-// ┌─────────────────────────────────────────────────────────────────────────────┐
-// │ MIGRATION NOTES (ai-ecoverse/slicc#786, issue #118)                        │
-// │                                                                             │
-// │ The `.jsh` runtime no longer injects `exec`, `fs`, `skill` as bare         │
-// │ globals — they now must be obtained explicitly via                         │
-// │ `require('sliccy:<name>')` / `require('fs')`. Changes made:                │
-// │  • Added explicit imports: `const exec = require('sliccy:exec')`,          │
-// │    `const skill = require('sliccy:skill')`, `const fs = require('fs')`,    │
-// │    `const cli = require('sliccy:cli')`, `const http = require('sliccy:http')`. │
-// │  • `exec` is used directly (callable), NOT destructured as                 │
-// │    `const { exec } = require('sliccy:exec')`.                              │
-// │  • Auth: `exec('oauth-token adobe')` → `skill.token('adobe')`. Simpler,    │
-// │    no shell round-trip, and propagates a real Error on failure instead of  │
-// │    an empty stdout string.                                                 │
-// │  • Read-only/no-body HTTP calls (list, get, preview, publish) migrated to  │
-// │    a single `http.client()` — GET for list/get, POST (no body) for        │
-// │    preview/publish. This eliminates the hand-rolled `shellQuote()` +      │
-// │    `curl` exec wrapper and its manual 401/403 body-sniffing (http.client   │
-// │    throws HttpError with `{ status, body }` on any non-2xx natively).      │
-// │  • Multipart file upload (`put`, `upload` — AEM/DA `/source` PUT with      │
-// │    `data=@file;type=...`) is a documented known gap (#4 in the tracking    │
-// │    issue): http.client's FormData pass-through is unproven for this       │
-// │    binary-file-from-VFS case, so the existing `exec('curl ... -F ...')`   │
-// │    pattern is KEPT as-is for those two subcommands. Judgment call per      │
-// │    task guidance — curl -F remains simpler and is already known-working.   │
-// │  • `fs.writeFile` / `fs.readFile` / `fs.rm` — same VFS bridge, only the    │
-// │    `require('fs')` import needed to be added; call sites unchanged.       │
-// │  • Error reporting: `process.stderr.write(...); process.exit(1);` usage   │
-// │    error sites left as-is (matches existing per-subcommand usage text     │
-// │    exactly — this is a mechanical API port, not a UX rewrite). Auth       │
-// │    failures now surface via a thrown Error from `skill.token()` /         │
-// │    `HttpError` rather than manual string-sniffing.                        │
-// │  • No `process.argv.parseFlags()` used — manual arg parsing (getFlag,     │
-// │    resolveTarget, positional filtering) is unchanged, per runtime notes   │
-// │    confirming there is no such helper in this runtime.                    │
-// │  • No color/table/time formatting was used by the original script, so     │
-// │    `sliccy:color` / `sliccy:fmt` / `sliccy:time` were not needed.         │
-// └─────────────────────────────────────────────────────────────────────────────┘
+// Auth via skill.token('adobe')
 
 const exec = require('sliccy:exec');
 const fs = require('fs');
@@ -115,6 +76,8 @@ function getFlag(args, flag) {
 
 // ── Auth ───────────────────────────────────────────────────────
 
+const AUTH_FAILED = 'aem: authentication failed (token may be expired). Sign in again with: jerk adobe create\n';
+
 let _cachedToken = null;
 
 async function getToken() {
@@ -125,7 +88,10 @@ async function getToken() {
     _cachedToken = token;
     return token;
   } catch {
-    process.stderr.write('aem: not authenticated. Run: oauth-token adobe\n');
+    process.stderr.write(
+      'aem: not authenticated. The Adobe IMS token comes from `jerk adobe get`, and jerk has no built-in "adobe" provider.\n'
+      + '  On a Helix 6 site, sign in at api.aem.live in a tab and use: aem-ext --tab <command>\n',
+    );
     process.exit(1);
   }
 }
@@ -142,7 +108,7 @@ async function aemRequest(method, url) {
     return typeof resp.body === 'string' ? resp.body : JSON.stringify(resp.body);
   } catch (err) {
     if (err && (err.status === 401 || err.status === 403)) {
-      process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+      process.stderr.write(AUTH_FAILED);
       process.exit(1);
     }
     throw new Error((err && (err.body?.message || err.message)) || `HTTP ${method} failed`);
@@ -181,7 +147,7 @@ async function probeHelix6(base, target) {
   } catch (err) {
     const status = err && err.status;
     if (status === 401 || status === 403) {
-      process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+      process.stderr.write(AUTH_FAILED);
       process.exit(1);
     }
     return false;
@@ -225,7 +191,7 @@ async function aemFetchMultipart(method, url, token, extraArgs) {
   // Check auth errors BEFORE exit code — curl returns 0 on HTTP 401
   if (body && (body.includes('"status":401') || body.includes('"status":403') ||
       body.includes('401 Unauthorized') || body.includes('Forbidden'))) {
-    process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+    process.stderr.write(AUTH_FAILED);
     process.exit(1);
   }
   if (r.exitCode !== 0) {
@@ -256,7 +222,7 @@ async function aemPutRaw(url, token, filePath, contentType) {
   const status = parseInt(out.pop(), 10);
   const body = out.join('\n');
   if (status === 401 || status === 403) {
-    process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+    process.stderr.write(AUTH_FAILED);
     process.exit(1);
   }
   if (!status || status >= 400) {
@@ -319,7 +285,7 @@ async function aemDelete(url) {
   } catch (err) {
     if (err && err.name === 'NodeExitError') throw err;
     if (err && (err.status === 401 || err.status === 403)) {
-      process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+      process.stderr.write(AUTH_FAILED);
       process.exit(1);
     }
     return {
@@ -338,7 +304,7 @@ async function aemGetStatus(url) {
   } catch (err) {
     if (err && err.name === 'NodeExitError') throw err;
     if (err && (err.status === 401 || err.status === 403)) {
-      process.stderr.write('aem: authentication failed (token may be expired). Run: oauth-token adobe\n');
+      process.stderr.write(AUTH_FAILED);
       process.exit(1);
     }
     return (err && err.status) || 0;
@@ -816,8 +782,8 @@ Architecture version:
   destructive route has not been tested against admin.hlx.page / admin.da.live.
 
 Authentication:
-  Uses oauth-token adobe (auto-triggers login if needed).
-  No manual configuration required.
+  Uses the Adobe IMS user token of 'jerk adobe get'. jerk has no built-in "adobe"
+  provider: without one of your own, use aem-ext --tab (Helix 6).
 
 Examples:
   aem list https://main--myrepo--myorg.aem.page/

@@ -153,5 +153,4 @@ Edge Delivery sites. In this repo,
 [`search`](https://github.com/ai-ecoverse/skills/tree/main/skills/search) covers
 open-web queries and
 [`gcloud`](https://github.com/ai-ecoverse/skills/tree/main/skills/gcloud) is the
-reference for the `oauth-token --intercept` pattern this skill had to work
-around.
+reference for the Google sign-in this skill had to work around.
