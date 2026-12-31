@@ -14,13 +14,7 @@ const SOURCE = fs
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 export const ORIGIN = 'https://wd3.myworkday.com';
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 function parseFlags(args) {
   const flags = {};
@@ -88,9 +82,34 @@ export async function run(
   const calls = [];
   const out = [];
   const err = [];
+  let code = null;
+  const alive = () => {
+    if (code !== null) throw new Exited();
+  };
+  const exit = (n = 0) => {
+    code ??= n;
+    throw new Exited();
+  };
+  const write = (sink) => (text) => {
+    if (code === null) sink.push(text);
+  };
+  const toOut = write(out);
+  const toErr = write(err);
+  const files = new Proxy(fs.promises, {
+    get:
+      (target, key) =>
+      async (...args) => {
+        alive();
+        return target[key](...args);
+      },
+  });
   const browser = {
-    findTab: async () => tab,
+    findTab: async () => {
+      alive();
+      return tab;
+    },
     fetch: async (_tab, url, opts = {}) => {
+      alive();
       ok(url.startsWith(`${ORIGIN}/`), `same-origin request: ${url}`);
       const key = `${opts.method || 'GET'} ${url.slice(ORIGIN.length)}`;
       calls.push({ key, body: opts.body, headers: opts.headers });
@@ -111,15 +130,15 @@ export async function run(
   };
   const cli = {
     die(msg, o = {}) {
-      err.push(String(msg));
-      throw new NodeExitError(o.exitCode ?? 1);
+      toErr(String(msg));
+      exit(o.exitCode ?? 1);
     },
     help(t) {
-      out.push(t);
-      throw new NodeExitError(0);
+      toOut(t);
+      exit(0);
     },
-    out: (v) => out.push(typeof v === 'string' ? v : JSON.stringify(v)),
-    warn: (m) => err.push(String(m)),
+    out: (v) => toOut(typeof v === 'string' ? v : JSON.stringify(v)),
+    warn: (m) => toErr(String(m)),
   };
   const modules = {
     'sliccy:browser': browser,
@@ -138,7 +157,11 @@ export async function run(
       now: () => clock,
       requestId: () => 'req0001',
     },
-    fs: { ...fs, readFileSync: (f, ...r) => (f === 0 ? stdin : fs.readFileSync(f, ...r)) },
+    fs: {
+      ...fs,
+      promises: files,
+      readFileSync: (f, ...r) => (f === 0 ? stdin : fs.readFileSync(f, ...r)),
+    },
     os,
     path,
   };
@@ -147,11 +170,8 @@ export async function run(
   const proc = {
     argv,
     env: { WORKDAY_CACHE_DIR: cacheDir },
-    exit: (code) => {
-      throw new NodeExitError(code);
-    },
+    exit,
   };
-  let code = 0;
   try {
     await new AsyncFunction('require', 'process', 'console', SOURCE)(
       (n) => {
@@ -159,11 +179,17 @@ export async function run(
         return modules[n];
       },
       proc,
-      { log: (...a) => out.push(a.join(' ')), error: (...a) => err.push(a.join(' ')) }
+      { log: (...a) => toOut(a.join(' ')), error: (...a) => toErr(a.join(' ')) }
     );
   } catch (e) {
-    if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
+    if (code === null) throw e;
   }
-  return { code, stdout: out.join('\n'), stderr: err.join('\n'), calls, sleeps, cacheDir };
+  return {
+    code: code ?? 0,
+    stdout: out.join('\n'),
+    stderr: err.join('\n'),
+    calls,
+    sleeps,
+    cacheDir,
+  };
 }

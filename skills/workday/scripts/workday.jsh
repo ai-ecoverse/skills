@@ -110,9 +110,9 @@ let _site = null;
 async function site() {
   if (_site) return _site;
   const tab = await browser.findTab({ urlMatch: /^https:\/\/[^/]+\.myworkday\.com\/(?!wday\/)[A-Za-z0-9_-]+\// });
-  if (!tab) cli.die(`open Workday (https://<host>.myworkday.com/<tenant>/d/home.htmld) and ${SIGN_IN}`, { prefix: PREFIX });
+  if (!tab) throw new Error(`open Workday (https://<host>.myworkday.com/<tenant>/d/home.htmld) and ${SIGN_IN}`);
   const t = wd.tenantFromUrl(tab.url);
-  if (!t) cli.die(`cannot tell the Workday tenant from ${tab.url}; open your Workday home page`, { prefix: PREFIX });
+  if (!t) throw new Error(`cannot tell the Workday tenant from ${tab.url}; open your Workday home page`);
   _site = { tab, ...t };
   return _site;
 }
@@ -144,19 +144,19 @@ const RATE_LIMITED = `Workday is rate limiting this session ("Too many repeating
 // Workday answers many errors with 200 and an XML or HTML body.
 async function call(path, { method = 'GET', form } = {}) {
   const res = await send(path, { method, form });
-  if (res.limited) cli.die(`${RATE_LIMITED} (answers already fetched are cached)`, { prefix: PREFIX });
-  if (res.status === 401 || res.status === 403) cli.die(`session expired — ${SIGN_IN}`, { prefix: PREFIX });
+  if (res.limited) throw new Error(`${RATE_LIMITED} (answers already fetched are cached)`);
+  if (res.status === 401 || res.status === 403) throw new Error(`session expired — ${SIGN_IN}`);
   const problem = wd.workdayError(res.body);
   if (problem && problem.kind === 'html') {
-    cli.die(`Workday returned a page instead of data for ${path} (HTTP ${res.status}); your session may have expired — ${SIGN_IN}`, { prefix: PREFIX });
+    throw new Error(`Workday returned a page instead of data for ${path} (HTTP ${res.status}); your session may have expired — ${SIGN_IN}`);
   }
-  if (problem) cli.die(`Workday said: ${problem.message} (${path})`, { prefix: PREFIX });
-  if (!res.ok) cli.die(`Workday returned HTTP ${res.status} for ${path}`, { prefix: PREFIX });
+  if (problem) throw new Error(`Workday said: ${problem.message} (${path})`);
+  if (!res.ok) throw new Error(`Workday returned HTTP ${res.status} for ${path}`);
   if (typeof res.body === 'string') {
     try {
       return JSON.parse(res.body);
     } catch (_) {
-      cli.die(`Workday returned something other than JSON for ${path}`, { prefix: PREFIX });
+      throw new Error(`Workday returned something other than JSON for ${path}`);
     }
   }
   return res.body;
@@ -165,7 +165,7 @@ async function call(path, { method = 'GET', form } = {}) {
 // ── cache ─────────────────────────────────────────────────────────────
 // One JSON file per tenant. It holds parsed answers (search results, profiles,
 // team pages, assembled orgs) under a key, each with the time it was stored.
-// Errors never get here: call() dies before a result exists. Chunk URLs are
+// Errors never get here: call() throws before a result exists. Chunk URLs are
 // server-side cursors, so they are never stored.
 const CACHE_VERSION = 1;
 const KEEP = 30 * DAY;
@@ -219,7 +219,7 @@ const inst = (s, id) => `/${s.tenant}/inst/autocompletesearch/${id}.htmld`;
 async function me() {
   const s = await site();
   const user = wd.currentUser(await call(`/${s.tenant}/home.htmld`));
-  if (!user) cli.die(`cannot tell who is signed in to Workday; ${SIGN_IN}`, { prefix: PREFIX });
+  if (!user) throw new Error(`cannot tell who is signed in to Workday; ${SIGN_IN}`);
   return user;
 }
 
@@ -233,11 +233,11 @@ async function search(query) {
 async function resolve(who) {
   if (!who) return me();
   if (/^247\$\d+$/.test(who)) return { id: who, name: '' };
-  if (wd.INSTANCE_ID.test(who)) cli.die(`${who} is not a worker id (247$…); for an organization use: workday org '${who}'`, { prefix: PREFIX });
+  if (wd.INSTANCE_ID.test(who)) throw new Error(`${who} is not a worker id (247$…); for an organization use: workday org '${who}'`);
   const pick = wd.choosePerson(who, await search(who));
   if (pick.person) return pick.person;
   const list = (pick.candidates || []).map((p) => `  ${p.name}  ${p.title}  ${p.org}  id:${p.id}`).join('\n');
-  cli.die(list ? `${pick.error}:\n${list}` : pick.error, { prefix: PREFIX });
+  throw new Error(list ? `${pick.error}:\n${list}` : pick.error);
 }
 
 async function profileOrNull(person) {
@@ -250,7 +250,7 @@ async function profileOrNull(person) {
 
 async function profile(person) {
   const p = await profileOrNull(person);
-  if (!p) cli.die(`no Workday profile for ${person.name || person.id}`, { prefix: PREFIX });
+  if (!p) throw new Error(`no Workday profile for ${person.name || person.id}`);
   return p;
 }
 
@@ -268,7 +268,7 @@ async function loadOrg(orgId, team) {
       method: 'POST',
       form: { 'initial-step': t.taskId },
     }));
-    if (!nav) cli.die(`Workday sent no org chart for ${orgId}`, { prefix: PREFIX });
+    if (!nav) throw new Error(`Workday sent no org chart for ${orgId}`);
     for (let i = 0; nav.chunkPath && nav.children.length < nav.total; i++) {
       if (i >= MAX_CHUNKS) break;
       const page = wd.parseChunk(await call(`${nav.chunkPath}.htmld?startRow=${nav.children.length}&maxRows=${CHUNK}`));
@@ -283,12 +283,12 @@ async function loadOrg(orgId, team) {
 
 // The View Team page also carries the task id and URL the org chart needs.
 async function teamPage(p) {
-  if (!p.teamPath) cli.die(`Workday shows no team for ${p.name || p.id}`, { prefix: PREFIX });
+  if (!p.teamPath) throw new Error(`Workday shows no team for ${p.name || p.id}`);
   const team = await cached(`team:${p.teamPath}`, async () => {
     const t = wd.parseTeamPage(await call(`${p.teamPath}.htmld`));
     return t && t.orgId && t.taskId && t.navigationPath ? t : null;
   });
-  if (!team) cli.die(`Workday's team page for ${p.name || p.id} has no org chart`, { prefix: PREFIX });
+  if (!team) throw new Error(`Workday's team page for ${p.name || p.id} has no org chart`);
   return team;
 }
 
@@ -317,7 +317,7 @@ function rows(list, mark) {
 
 // ── commands ──────────────────────────────────────────────────────────
 async function cmdFind() {
-  if (!words) cli.die('usage: workday find <name>', { prefix: PREFIX });
+  if (!words) throw new Error('usage: workday find <name>');
   const people = await search(words);
   if (flags.json) return cli.out(people);
   if (!people.length) return console.log(color.dim(`  No one matches "${words}".`));
@@ -368,7 +368,7 @@ async function cmdOrgchart() {
 
 async function cmdOrg() {
   const orgId = positional[0];
-  if (!orgId || !/^2500\$\d+$/.test(orgId)) cli.die("usage: workday org <org-id>   (a 2500$… id from orgchart; quote it: '2500$2001')", { prefix: PREFIX });
+  if (!orgId || !/^2500\$\d+$/.test(orgId)) throw new Error("usage: workday org <org-id>   (a 2500$… id from orgchart; quote it: '2500$2001')");
   const nav = await loadOrg(orgId, defaultTeam);
   if (flags.json) return cli.out(nav);
   const self = nav.self || { name: orgId, owners: [] };
@@ -390,8 +390,8 @@ async function readStdin() {
 
 async function cmdLookup() {
   const input = wd.parseLookupInput(await readStdin(), flags.json === true);
-  if (input.error) cli.die(input.error, { prefix: PREFIX });
-  if (!input.items.length) cli.die('usage: workday lookup  (names on stdin, one per line; with --json an array of objects with a "name")', { prefix: PREFIX });
+  if (input.error) throw new Error(input.error);
+  if (!input.items.length) throw new Error('usage: workday lookup  (names on stdin, one per line; with --json an array of objects with a "name")');
   const results = [];
   for (const it of input.items) {
     const people = await search(it.name);
@@ -407,9 +407,9 @@ async function cmdLookup() {
 }
 
 async function cmdTree() {
-  if (!words) cli.die("usage: workday tree <name|247$id|2500$id> [--depth N] [--json]", { prefix: PREFIX });
+  if (!words) throw new Error("usage: workday tree <name|247$id|2500$id> [--depth N] [--json]");
   const maxDepth = flags.depth === undefined ? Infinity : parseInt(flags.depth, 10);
-  if (!(maxDepth >= 1)) cli.die('--depth needs a whole number of 1 or more', { prefix: PREFIX });
+  if (!(maxDepth >= 1)) throw new Error('--depth needs a whole number of 1 or more');
   let orgId;
   let team;
   if (/^2500\$\d+$/.test(words)) {
@@ -421,7 +421,7 @@ async function cmdTree() {
     orgId = t.orgId;
     team = t;
     const own = await loadOrg(orgId, t);
-    if (!own.self || !own.self.owners.some((o) => o.id === p.id)) cli.die(`${p.name || p.id} leads no organization in Workday (their team page is ${own.self ? own.self.name : orgId}); pass an org id (2500$…) to walk it`, { prefix: PREFIX });
+    if (!own.self || !own.self.owners.some((o) => o.id === p.id)) throw new Error(`${p.name || p.id} leads no organization in Workday (their team page is ${own.self ? own.self.name : orgId}); pass an org id (2500$…) to walk it`);
   }
   const tree = await wd.walkTree(orgId, (o) => loadOrg(o, team), { maxDepth });
   for (const w of tree.warnings) cli.warn(w);
@@ -464,9 +464,9 @@ const human = (ms) => (ms % 3600000 === 0 ? `${ms / 3600000}h` : ms % 60000 === 
 
 async function cmdKeepalive() {
   const every = flags.every === undefined ? null : duration('every', null);
-  if (every !== null && every < 1000) cli.die('--every needs at least 1s', { prefix: PREFIX });
+  if (every !== null && every < 1000) throw new Error('--every needs at least 1s');
   const total = flags.once === true || flags.once === 'true' ? 1 : flags.count === undefined ? Infinity : parseInt(flags.count, 10);
-  if (!(total >= 1)) cli.die('--count needs a whole number of 1 or more', { prefix: PREFIX });
+  if (!(total >= 1)) throw new Error('--count needs a whole number of 1 or more');
   const MAX_PROBLEMS = 3;
   let problems = 0;
   let failed = 0;
@@ -476,7 +476,7 @@ async function cmdKeepalive() {
     const r = await touch();
     if (r.gone) {
       report(`${clock(started)} SESSION GONE (${r.gone})`, { at: new Date(started).toISOString(), status: 'gone', reason: r.gone });
-      cli.die(`the Workday session is gone (${r.gone}); ${SIGN_IN}. keepalive never signs in for you`, { prefix: PREFIX });
+      throw new Error(`the Workday session is gone (${r.gone}); ${SIGN_IN}. keepalive never signs in for you`);
     }
     const wait = every !== null ? every : wd.keepaliveInterval(r.ok ? r.minutes : null);
     if (r.ok) {
@@ -499,11 +499,11 @@ async function cmdKeepalive() {
         nextMs: retry ? wait : null,
       });
       if (total === 1 || problems >= MAX_PROBLEMS) {
-        cli.die(r.problem === 'rate limited' ? RATE_LIMITED : `keepalive failed: ${r.problem}${problems > 1 ? ` (${problems} times in a row)` : ''}`, { prefix: PREFIX });
+        throw new Error(r.problem === 'rate limited' ? RATE_LIMITED : `keepalive failed: ${r.problem}${problems > 1 ? ` (${problems} times in a row)` : ''}`);
       }
     }
     if (n >= total) {
-      if (failed) cli.die(`keepalive finished, but ${failed} of ${total} touches failed`, { prefix: PREFIX });
+      if (failed) throw new Error(`keepalive finished, but ${failed} of ${total} touches failed`);
       return;
     }
     await wd.sleep(Math.max(0, wait - (wd.now() - started)));
@@ -512,7 +512,7 @@ async function cmdKeepalive() {
 
 async function cmdCache() {
   const action = positional[0] || 'info';
-  if (action !== 'info' && action !== 'clear') cli.die('usage: workday cache [info|clear]', { prefix: PREFIX });
+  if (action !== 'info' && action !== 'clear') throw new Error('usage: workday cache [info|clear]');
   const dir = cacheDir();
   let names = [];
   try {
@@ -554,26 +554,30 @@ async function cmdWhoami() {
 }
 
 // ── main ──────────────────────────────────────────────────────────────
+async function run() {
+  switch (subcommand) {
+    case 'whoami': return await cmdWhoami();
+    case 'find': case 'search': return await cmdFind();
+    case 'person': case 'profile': return await cmdPerson();
+    case 'orgchart': case 'team': return await cmdOrgchart();
+    case 'org': return await cmdOrg();
+    case 'lookup': return await cmdLookup();
+    case 'tree': return await cmdTree();
+    case 'keepalive': return await cmdKeepalive();
+    case 'cache': return await cmdCache();
+    default: throw new Error(`unknown command: ${subcommand}\nRun 'workday --help' for usage.`);
+  }
+}
+
 async function main() {
   if (flags.help || flags.h || !subcommand || subcommand === 'help') cli.help(HELP);
+  let problem = null;
   try {
-    switch (subcommand) {
-      case 'whoami': return await cmdWhoami();
-      case 'find': case 'search': return await cmdFind();
-      case 'person': case 'profile': return await cmdPerson();
-      case 'orgchart': case 'team': return await cmdOrgchart();
-      case 'org': return await cmdOrg();
-      case 'lookup': return await cmdLookup();
-      case 'tree': return await cmdTree();
-      case 'keepalive': return await cmdKeepalive();
-      case 'cache': return await cmdCache();
-      default: cli.die(`unknown command: ${subcommand}\nRun 'workday --help' for usage.`, { prefix: PREFIX });
-    }
+    await run();
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
-    cli.die(cdpFailureHint(err) || (err && err.message ? err.message : String(err)), { prefix: PREFIX });
-  } finally {
-    await cacheSave().catch(() => {});
+    problem = cdpFailureHint(err) || (err && err.message ? err.message : String(err));
   }
+  await cacheSave().catch(() => {});
+  if (problem !== null) cli.die(problem, { prefix: PREFIX });
 }
 await main();

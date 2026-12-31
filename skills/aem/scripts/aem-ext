@@ -367,7 +367,7 @@ async function tabFetch(cred, method, url, opts = {}) {
       responseType: 'text',
     });
   } catch (err) {
-    cli.die(`request to ${url} failed: ${err.message}`, { prefix: PREFIX });
+    throw new Error(`request to ${url} failed: ${err.message}`);
   }
   const text = typeof res.body === 'string' ? res.body : res.body == null ? '' : JSON.stringify(res.body);
   const looksHtml = /^\s*(<!DOCTYPE|<html)/i.test(text);
@@ -578,10 +578,10 @@ async function curlAuthFetch(method, url, cred, opts = {}) {
   try {
     r = await exec.spawn(args);
   } catch (err) {
-    cli.die(`request to ${url} failed: ${err.message}`, { prefix: PREFIX });
+    throw new Error(`request to ${url} failed: ${err.message}`);
   }
   if (r.exitCode !== 0) {
-    cli.die(`request to ${url} failed: ${(r.stderr || r.stdout || '').trim().slice(0, 300)}`, { prefix: PREFIX });
+    throw new Error(`request to ${url} failed: ${(r.stderr || r.stdout || '').trim().slice(0, 300)}`);
   }
 
   const lines = (r.stdout || '').split('\n');
@@ -604,7 +604,7 @@ async function curlAuthFetch(method, url, cred, opts = {}) {
     looksHtml,
     // The sandboxed curl available here has no -D/-i (verified: `curl --help`
     // lists neither), so response headers — and therefore x-error — are not
-    // observable on this path. dieOnError() still has status + body to work with.
+    // observable on this path. requireOk() still has status + body to work with.
     xError: '',
     cred,
     url,
@@ -646,7 +646,7 @@ async function apiFetch(method, url, opts = {}) {
   try {
     res = await fetch(url, { method, headers, body: opts.body, redirect: 'error' });
   } catch (err) {
-    cli.die(`request to ${url} failed: ${unanswered(err, url).message}`, { prefix: PREFIX });
+    throw new Error(`request to ${url} failed: ${unanswered(err, url).message}`);
   }
 
   const text = await res.text();
@@ -674,21 +674,20 @@ async function apiFetch(method, url, opts = {}) {
 }
 
 // Turn a failed response into one actionable message. `hint` names the operation.
-function dieOnError(res, hint) {
+function requireOk(res, hint) {
   if (res.ok) return res;
   const detail = res.xError || (res.json && (res.json.message || res.json.error)) ||
     (res.text ? res.text.slice(0, 200) : '');
 
   if (res.looksHtml) {
-    cli.die(
+    throw new Error(
       `${hint}: got an HTML page instead of JSON — the session may have expired.\n` +
       '  Re-run with a fresh credential (jerk adobe create, or aem-ext auth login).',
-      { prefix: PREFIX },
     );
   }
   if (res.status === 401 || res.status === 403) {
     if (res.cred.kind === 'apikey') {
-      cli.die(
+      throw new Error(
         `${hint}: ${res.status} with the API key from ${res.cred.source}.\n` +
         '  On Helix 6 a key is rejected until its id is in access.admin.apiKeyId, even\n' +
         '  though GET /profile answers 200 for it. Check with:\n' +
@@ -696,37 +695,33 @@ function dieOnError(res, hint) {
         '  and register it with:\n' +
         '    aem-ext auth key register --org <org> --site <site> --id <jti>\n' +
         (detail ? `  server said: ${detail}` : ''),
-        { prefix: PREFIX },
       );
     }
     if (res.cred.kind === 'tab') {
-      cli.die(
+      throw new Error(
         `${hint}: ${res.status} from the api.aem.live tab ${res.cred.tab}.\n` +
         '  The session in that tab expired or the account has no access to the site.\n' +
         `${SIGN_IN_HINT}\n` +
         (detail ? `  server said: ${detail}` : ''),
-        { prefix: PREFIX },
       );
     }
     if (res.cred.kind === 'cookie') {
-      cli.die(
+      throw new Error(
         `${hint}: ${res.status} with the auth_token cookie from ${res.cred.source}.\n` +
         '  Cookies last up to 24h and are not renewed automatically. Log in again:\n' +
         '    aem-ext auth login\n' +
         '  Or switch to a 365-day key:  aem-ext auth key create --org <o> --site <s> --register --save-secret\n' +
         (detail ? `  server said: ${detail}` : ''),
-        { prefix: PREFIX },
       );
     }
-    cli.die(
+    throw new Error(
       `${hint}: ${res.status} with the IMS user token (these expire after ~20 minutes).\n` +
       '  Sign in again:  jerk adobe create\n' +
       '  Or switch to a 365-day key:  aem-ext auth key create --org <o> --site <s> --register --save-secret\n' +
       (detail ? `  server said: ${detail}` : ''),
-      { prefix: PREFIX },
     );
   }
-  cli.die(`${hint}: HTTP ${res.status}${detail ? ` — ${detail}` : ''}`, { prefix: PREFIX });
+  throw new Error(`${hint}: HTTP ${res.status}${detail ? ` — ${detail}` : ''}`);
 }
 
 // ── org/site plumbing ─────────────────────────────────────────────────────────
@@ -802,9 +797,9 @@ function operationUrl(verb, org, site, ref, path) {
 
 async function fetchSiteConfig(org, site, cred) {
   const res = await apiFetch('GET', siteConfigUrl(org, site), { cred });
-  dieOnError(res, `reading site config for ${org}/${site}`);
+  requireOk(res, `reading site config for ${org}/${site}`);
   if (!res.json || typeof res.json !== 'object') {
-    cli.die(`site config for ${org}/${site} was not JSON`, { prefix: PREFIX });
+    throw new Error(`site config for ${org}/${site} was not JSON`);
   }
   return res.json;
 }
@@ -855,7 +850,7 @@ async function writeAdminAccess(org, site, admin, cred) {
     contentType: 'application/json',
     body: JSON.stringify({ admin }),
   });
-  dieOnError(res, `updating access config for ${org}/${site}`);
+  requireOk(res, `updating access config for ${org}/${site}`);
   return res;
 }
 
@@ -1229,6 +1224,9 @@ function parseRoles() {
 async function cmdKeyCreate() {
   const { org, site } = requireOrgSite('aem-ext auth key create --org <org> --site <site> [--roles admin] [--register]');
   const roles = parseRoles();
+  const saveSecret = flag('save-secret');
+  const secretName = typeof saveSecret === 'string' && saveSecret.trim() ? saveSecret.trim() : SECRET_NAME;
+  if (!NAME_RE.test(secretName)) cli.die(`invalid --save-secret name "${secretName}"`, { prefix: PREFIX });
   const description = typeof flag('description') === 'string' && flag('description')
     ? String(flag('description'))
     : `aem-ext key created ${new Date().toISOString()}`;
@@ -1281,7 +1279,7 @@ async function cmdKeyCreate() {
       body: JSON.stringify(body),
     });
   }
-  dieOnError(res, `creating an API key for ${org}/${site}`);
+  requireOk(res, `creating an API key for ${org}/${site}`);
   const key = res.json || {};
   if (!key.value) {
     cli.die(
@@ -1294,20 +1292,18 @@ async function cmdKeyCreate() {
   // network calls, so persist FIRST — otherwise a transient failure leaves an active but
   // unrecoverable key in the site config (review: Codex P1).
   let savedSecret = null;
-  const saveSecret = flag('save-secret');
   if (saveSecret !== undefined) {
-    const name = typeof saveSecret === 'string' && saveSecret.trim() ? saveSecret.trim() : SECRET_NAME;
-    if (!NAME_RE.test(name)) cli.die(`invalid --save-secret name "${name}"`, { prefix: PREFIX });
     // exec.spawn — no shell parsing, so the key can never be re-interpreted (§7).
-    const r = await exec.spawn(['secret', 'set', name, key.value, '--domain', SECRET_DOMAINS]);
+    const r = await exec.spawn(['secret', 'set', secretName, key.value, '--domain', SECRET_DOMAINS]);
     if (r.exitCode !== 0) {
-      warnings.push(`could not store the key in secret "${name}": ${(r.stderr || r.stdout || '').trim().slice(0, 200)}`);
+      warnings.push(`could not store the key in secret "${secretName}": ${(r.stderr || r.stdout || '').trim().slice(0, 200)}`);
     } else {
-      savedSecret = name;
+      savedSecret = secretName;
     }
   }
 
   let registered = false;
+  let registrationFailed = false;
   let roleMapBefore = null;
   let roleMapAfter = null;
   if (flags.register) {
@@ -1322,7 +1318,7 @@ async function cmdKeyCreate() {
         roleMapAfter = roleSummary(admin);
         registered = true;
       } catch (err) {
-        if (err?.name === 'NodeExitError') throw err; // cli.die/process.exit unwind through here
+        registrationFailed = true;
         // The key EXISTS and its secret is only returned once. Never let a registration
         // failure swallow it — report, and print the value if it was not saved.
         warnings.push(`the key was created (id ${key.id}) but registration FAILED: ${err.message}. ` +
@@ -1337,6 +1333,7 @@ async function cmdKeyCreate() {
     // The value is included in --json exactly once, for the same reason as below:
     // the API never returns it again. Redirect this to a file, do not log it.
     cli.out({ ...key, registered, savedSecret, warnings });
+    if (registrationFailed) process.exit(1);
     return;
   }
 
@@ -1371,6 +1368,7 @@ async function cmdKeyCreate() {
   }
 
   for (const w of warnings) cli.warn(w);
+  if (registrationFailed) process.exit(1);
 }
 
 // ── auth key list ─────────────────────────────────────────────────────────────
@@ -1503,7 +1501,7 @@ async function cmdKeyDelete() {
   }
 
   const res = await apiFetch('DELETE', apiKeyUrl(org, site, entry.id), { cred });
-  dieOnError(res, `deleting API key ${entry.id}`);
+  requireOk(res, `deleting API key ${entry.id}`);
 
   // Also drop the id from access.admin.apiKeyId, merge-preserving.
   let deregistered = false;
@@ -1571,7 +1569,7 @@ async function cmdList() {
     ? `${HLX5_DA_BASE}/list/${t.org}/${t.site}/${dir}`
     : sourceUrl(t.org, t.site, dir ? `${dir}/` : '');
   const res = await apiFetch('GET', url);
-  dieOnError(res, `listing ${t.org}/${t.site}/${dir || ''}`);
+  requireOk(res, `listing ${t.org}/${t.site}/${dir || ''}`);
 
   const entries = Array.isArray(res.json) ? res.json : (res.json && res.json.entries) || [];
   if (flags.json) { cli.out(res.json); return; }
@@ -1589,7 +1587,7 @@ async function cmdList() {
 async function cmdGet() {
   const t = resolveTarget('aem-ext get <url-or-path> [--output <vfs-path>]');
   const res = await apiFetch('GET', sourceUrl(t.org, t.site, documentPath(t.path)));
-  dieOnError(res, `reading ${t.org}/${t.site}/${documentPath(t.path)}`);
+  requireOk(res, `reading ${t.org}/${t.site}/${documentPath(t.path)}`);
   const out = flag('output', 'o');
   if (typeof out === 'string' && out) {
     await fs.promises.writeFile(out, res.text);
@@ -1664,7 +1662,7 @@ async function cmdOperation(verb, label) {
   const path = webPath(t.path) || 'index';
   const method = verb === 'status' ? 'GET' : 'POST';
   const res = await apiFetch(method, operationUrl(verb, t.org, t.site, t.ref || 'main', path));
-  dieOnError(res, `${label} ${t.org}/${t.site}/${path}`);
+  requireOk(res, `${label} ${t.org}/${t.site}/${path}`);
   if (flags.json) { cli.out(res.json ?? res.text); return; }
   const data = res.json || {};
   section(label.charAt(0).toUpperCase() + label.slice(1));
@@ -1737,7 +1735,7 @@ async function walkPartition(org, site, env) {
       calls++;
       process.stderr.write(`[aem-ext sweep] ${env} GET ${url}\n`);
       const res = await apiFetch('GET', url);
-      dieOnError(res, `listing ${env} tree ${folder || '/'}`);
+      requireOk(res, `listing ${env} tree ${folder || '/'}`);
       const data = res.json || {};
       const children = data.children || [];
 
@@ -1900,7 +1898,7 @@ async function cmdReviewSource() {
   // Use the status endpoint for single-page enrichment (adds lastModifiedBy etc.)
   const statusPath = webPath === '/' ? 'index' : webPath.replace(/^\//, '');
   const res = await apiFetch('GET', operationUrl('status', org, site, 'main', statusPath));
-  dieOnError(res, `status ${org}/${site}/${statusPath}`);
+  requireOk(res, `status ${org}/${site}/${statusPath}`);
   const data = res.json || {};
 
   const previewStatus = data.preview && data.preview.status;
@@ -1995,6 +1993,5 @@ async function main() {
 try {
   await main();
 } catch (err) {
-  if (err?.name === 'NodeExitError') throw err; // MANDATORY — cli.die/process.exit unwind through here
   cli.die(err?.message || String(err), { prefix: PREFIX });
 }

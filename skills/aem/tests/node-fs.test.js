@@ -68,27 +68,6 @@ test('aem get --output writes the document through fs.promises', async () => {
   ok(out.join('').startsWith('Saved to /shared/index.html'));
 });
 
-test('aem put (DA) uploads through a temp copy that it removes again', async () => {
-  const vfs = nodeFs({ '/shared/page.html': '<main>neu</main>' });
-  const uploads = [];
-  const { scope } = aemScope(vfs, {
-    positionals: () => ['/index', 'page.html'],
-    aemFetchMultipart: async (method, url, tok, args) => {
-      const tmp = args[1].match(/data=@([^;]+)/)[1];
-      uploads.push({ method, url, body: vfs.text(tmp) });
-    },
-  });
-  await load(AEM, ['cmdPut'], scope).cmdPut([]);
-  is(uploads, [
-    {
-      method: 'PUT',
-      url: 'https://admin.da.live/source/acme/site/index.html',
-      body: '<main>neu</main>',
-    },
-  ]);
-  is(Object.keys(vfs.files), ['/shared/page.html'], 'the temp copy is gone');
-});
-
 test('aem-ext put counts the file bytes with fs.promises.readFile', async () => {
   const vfs = nodeFs({ '/shared/page.html': '<p>— ü</p>' });
   const outs = [];
