@@ -13,8 +13,10 @@ allowed-tools: bash
 # pptx2pdf
 
 Converts a PPTX file to a PDF with one 960×540 pt page per slide. It keeps slide
-backgrounds, text styling (bold, italic, color, alignment, word-wrap) and embedded
-PNG/JPEG images. Not supported: charts, SmartArt, grouped shapes and gradients.
+background colors (theme colors too, from the slide, its layout or its master), text
+styling (bold, italic, color, alignment, word-wrap) and embedded PNG/JPEG images. Not
+supported: background images, charts, SmartArt, grouped shapes and gradients (a gradient
+background gets its first color).
 
 ## Install (SLICC 7)
 

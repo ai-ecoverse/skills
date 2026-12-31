@@ -111,7 +111,7 @@ playwright-cli -s capture stop-recording   # prints the "stopped" event with pat
 - **Bodies.** `--content embed` keeps them, for the schemas; without it they are left out. A body is kept only while the page that requested it is still the current document.
 - **Filter.** `--filter` takes a URL glob, repeats, and excludes with a leading `!`: `'**/api/**'`, `'**/graphql*'`, `'https://api.example.com/**'`, `'!**/analytics/**'`. It isn't JavaScript. When the API's URLs share no pattern, record without `--filter` and pick the calls out afterwards: `references/har-filter.md` has the globs and a script for that.
 - **Credentials.** Cookie, Set-Cookie and Authorization headers are stripped unless you add `--include-credentials`. That HAR then holds live credentials: never print it, and delete it when you are done.
-- **A tab that is already open.** Hold `har-start --tab <targetId> --filter='**/api/**' --content embed "$d/capture.har"` the same way, and end it with `playwright-cli -s capture har-stop`.
+- **A tab that is already open.** Run `d=$(mktemp -d)` again (a new shell does not keep `$d`), then hold `har-start --tab <targetId> --filter='**/api/**' --content embed "$d/capture.har"` the same way, and end it with `playwright-cli -s capture har-stop`.
 
 **An empty HAR is not proof that there is no API.** On some apps (seen on Workday, 2026-11-25, SLICC 7) a recording, filtered or not, held only static assets: no XHR/fetch entries and no bodies with `--content embed`, while `performance.getEntriesByType('resource')` in the same tab listed dozens of API calls. Compare the entry count with that list before you conclude anything, and fall back to resource timings plus `curlwright`.
 

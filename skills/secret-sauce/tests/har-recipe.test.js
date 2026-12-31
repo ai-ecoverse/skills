@@ -37,6 +37,12 @@ test('the holder keeps stdin open and is stopped in the same session', () => {
   is((SKILL + FILTER_DOC).match(/\/tmp\//g), null);
   ok(HAR.includes('playwright-cli -s capture stop-recording'));
   ok(HAR.includes('playwright-cli -s capture har-stop'));
+  ok(
+    /Run `d=\$\(mktemp -d\)` again[^`]*`\$d`\), then hold `har-start [^`]*"\$d\/capture\.har"`/.test(
+      HAR
+    )
+  );
+  ok(/Run `d=\$\(mktemp -d\)`[\s\S]*`node "\$d\/api-calls\.js"/.test(FILTER_DOC));
   ok(HAR.includes('--include-credentials'));
 });
 

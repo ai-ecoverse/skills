@@ -166,7 +166,8 @@ Override auto-capture with `--token <jwt>` or the `EXCEL_GRAPH_TOKEN` env var.
 
 No command prints the token, except `excel token --reveal`, which is there for
 another program to read. Don't run it as an agent: the token would land in the
-transcript.
+transcript. It prints only a token that `excel` captured: with `--token` or
+`EXCEL_GRAPH_TOKEN` set it exits 1, because the caller already has that one.
 
 ### Examples
 ```bash

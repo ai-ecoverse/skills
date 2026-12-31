@@ -455,16 +455,30 @@ test('token shows the account, and only --reveal prints the token', async () => 
     scopes: ['Files.ReadWrite.All', 'User.Read'],
   });
   for (const r of [plain, json]) ok(!`${r.stdout}${r.stderr}`.includes(TOKEN));
-  is((await excel(['token', '--reveal'])).stdout, `${TOKEN}\n`);
-  for (const [words, token] of [
-    [['token', '--reveal', '--token', TOKEN]],
-    [['token', '--reveal'], STALE],
+  const captured = await excel(['token', '--reveal'], { token: null });
+  is(captured.stdout, `${TOKEN}\n`);
+  const stale = browser({ recording: har(entry('GET', `${GRAPH}/me`, `Bearer ${STALE}`)) });
+  for (const [words, options] of [
+    [['token', '--reveal', '--token', TOKEN], { token: null }],
+    [['token', '--reveal'], { token: null, tab: stale }],
+    [['token'], { token: STALE }],
     [['token', '--quiet']],
   ]) {
-    const r = await excel(words, { token });
+    const r = await excel(words, options);
     is(r.exitCode, 1, words.join(' '));
     is(r.stdout, '');
     ok(!r.stderr.includes(TOKEN) && !r.stderr.includes(STALE));
+  }
+});
+
+test('token --reveal never repeats the token in EXCEL_GRAPH_TOKEN', async () => {
+  for (const extra of [[], ['--json'], ['--refresh']]) {
+    const r = await excel(['token', '--reveal', ...extra]);
+    is(r.exitCode, 1);
+    is(r.stdout, '');
+    ok(r.stderr.includes('Unset that variable'), r.stderr);
+    ok(!r.stderr.includes(TOKEN));
+    is(r.tab.calls, [], 'no capture is started');
   }
 });
 

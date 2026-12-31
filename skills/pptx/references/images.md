@@ -51,8 +51,9 @@ EOF
 
 ## Full-bleed background image
 
-`imageSlideXml(caption)` stretches the image over the whole slide. It always shows
-`rId2`, so give its image `mediaIndex: 1`.
+`imageSlideXml(caption, rId)` stretches the image over the whole slide. `rId` follows the
+same rule as for `picShape` and defaults to `rId2`, the image with `mediaIndex: 1`. For a
+second full-bleed slide pass `'rId3'` and give its image `mediaIndex: 2`.
 
 ```bash
 pptx run - <<'EOF'

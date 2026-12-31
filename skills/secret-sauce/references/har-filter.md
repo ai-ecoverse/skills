@@ -48,4 +48,5 @@ for (const e of har.log.entries.filter(keep)) {
 }
 ```
 
-Save it as `"$d/api-calls.js"` and run `node "$d/api-calls.js" <path from the stopped event>`.
+Run `d=$(mktemp -d)` (a new shell does not keep the recording's `$d`), save the script as
+`"$d/api-calls.js"`, then run `node "$d/api-calls.js" <path from the stopped event>`.
