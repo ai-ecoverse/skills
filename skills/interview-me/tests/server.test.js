@@ -93,8 +93,23 @@ test('parts of an interview that was not saved are kept', async () => {
   const s = await setup();
   const part = path.join(s.dataDir, 'parts', 'x', 'human', '000000.part');
   await fetch(s.file(part), { method: 'PUT', body: 'only copy' });
-  is(await s.end(), path.join(s.dataDir, 'parts'));
+  is(await s.end(), path.join(s.dataDir, 'parts', 'x'));
   is(fs.readFileSync(part, 'utf8'), 'only copy');
+  s.clean();
+});
+
+test('a later interview keeps the parts of an interrupted one', async () => {
+  const s = await setup();
+  const old = path.join(s.dataDir, 'parts', 'interrupted', 'human', '000000.part');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'only copy');
+  const mine = path.join(s.dataDir, 'parts', 'mine', 'human');
+  await s.api('mkdir', { path: mine });
+  await fetch(s.file(`${mine}/000000.part`), { method: 'PUT', body: 'x' });
+  await s.api('removeParts', { path: mine });
+  is(await s.end({ saved: true }), null);
+  is(fs.readFileSync(old, 'utf8'), 'only copy');
+  is(fs.readdirSync(path.join(s.dataDir, 'parts')), ['interrupted']);
   s.clean();
 });
 

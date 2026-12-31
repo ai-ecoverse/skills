@@ -84,12 +84,24 @@ function createInterviewServer({ dataDir, configFile, stateFile, readConfig, xai
   const token = crypto.randomBytes(16).toString('hex');
   const files = createFiles({ dataDir, home });
   const streams = new Set();
+  const recordings = new Set();
   let settle;
   const outcome = new Promise((resolve) => {
     settle = resolve;
   });
   let leaving = null;
   let seen = false;
+
+  const partsDir = path.join(dataDir, 'parts');
+  function remember(target) {
+    const [name, below] = path.relative(fs.realpathSync(dataDir), target).split(path.sep);
+    if (name === 'parts') recordings.add(path.join(partsDir, below));
+  }
+  const removeEmpty = (folder) =>
+    fs.promises.rmdir(folder).then(
+      () => true,
+      (error) => error.code === 'ENOENT'
+    );
 
   const entry = (item) => ({
     name: item.name,
@@ -107,7 +119,9 @@ function createInterviewServer({ dataDir, configFile, stateFile, readConfig, xai
       return { size };
     },
     async mkdir({ path: folder }) {
-      await fs.promises.mkdir(await files.writable(folder), { recursive: true, mode: 0o700 });
+      const target = await files.writable(folder);
+      await fs.promises.mkdir(target, { recursive: true, mode: 0o700 });
+      remember(target);
       return {};
     },
     async assemble({ from, to }) {
@@ -163,6 +177,7 @@ function createInterviewServer({ dataDir, configFile, stateFile, readConfig, xai
     if (request.method === 'PUT') {
       const target = await files.writable(file);
       await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+      remember(target);
       const output = await fs.promises.open(target, 'w', 0o600);
       try {
         for await (const chunk of request) await output.writeFile(chunk);
@@ -253,10 +268,14 @@ function createInterviewServer({ dataDir, configFile, stateFile, readConfig, xai
       clearTimeout(leaving);
       server.close();
       server.closeAllConnections?.();
-      const parts = path.join(dataDir, 'parts');
-      const { saved } = await outcome;
-      if (saved) await fs.promises.rm(parts, { recursive: true, force: true });
-      return !saved && fs.existsSync(parts) ? parts : null;
+      let left = null;
+      for (const folder of recordings) {
+        for (const name of await fs.promises.readdir(folder).catch(() => []))
+          await removeEmpty(path.join(folder, name));
+        if (!(await removeEmpty(folder))) left = folder;
+      }
+      await removeEmpty(partsDir);
+      return left;
     },
   };
 }

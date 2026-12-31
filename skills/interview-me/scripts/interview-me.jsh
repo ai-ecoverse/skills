@@ -122,6 +122,7 @@ async function start() {
   }
   const result = await server.outcome;
   const parts = await server.close();
+  if (result.saved && parts) cli.warn(`some recordings could not be assembled; their parts are in ${parts}`, PREFIX);
   if (!result.saved)
     fail(
       `no interview was saved: ${result.reason}${parts ? `\n  Unfinished recordings are in ${parts}` : ''}`
