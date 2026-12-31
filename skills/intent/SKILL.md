@@ -35,7 +35,7 @@ command -v intent
 
 1. `intent pull` downloads System 1, kev-4b-vision (5.4 GB; it resumes), into `~/.cache/intent`. Give it a long timeout, or run it in the background.
 2. For more than a call or two, start `intent serve` in the background: it keeps the model loaded, and every `intent` call then goes to it. Without it, each call that needs System 1 loads the model first.
-3. Check: `intent --intent "open https://example.com"`, then `intent --intent "what is the main heading?"` lists the page's likely texts with `"Example Domain"` among them. A missing model stops with the command that gets it.
+3. Check: `intent --intent "open https://example.com"`, then `intent --intent "what is this domain for?"` lists the page's most likely texts, each with its ref. A missing model stops with the command that gets it.
 
 The defaults are the configuration BU Bench V2.1 measured; nothing needs tuning.
 

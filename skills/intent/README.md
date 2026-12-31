@@ -94,7 +94,7 @@ On the default suite of forms and searches at the current head (round 3724015519
 cd /opt/user && pnpm add file:<this folder>   # SLICC 7; elsewhere: npm install -g <this folder>
 intent pull                                   # once: 5.4 GB of kev-4b-vision weights (resumes)
 intent --intent "open https://example.com"
-intent --intent "what is the main heading?"
+intent --intent "what is this domain for?"
 ```
 
 - **One step per call.** Each call is one intent: open, click, type, select, check, press, scroll, ask a question, verify a claim, wait for a state, or list matching links or rows.
