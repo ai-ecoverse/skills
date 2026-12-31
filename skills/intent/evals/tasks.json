@@ -5,6 +5,47 @@
   "setup": "intent pull && intent --intent 'open https://example.com' && intent --intent 'what is this domain for?' --require-gpu && rm -r ~/.local/state/intent",
   "tasks": [
     {
+      "id": "loan-application",
+      "title": "Fill in a form of five pages",
+      "task": "Open https://surveyjs.io/form-library/examples/loan-application-form/ in my browser. It's a demo form, so nothing is sent to anyone. Fill in this application on the page and complete it:\n\n- A house purchase with a guarantor. The property is a holiday let, and the answer to the extra question about that is yes.\n- Property: 14 Harbour Lane, Whitby, YO21 3PU, United Kingdom. Not the main residence, no business use.\n- First applicant: Ada Lovelace, born in London on 10 December 1985, phone +1 (303) 555-01-42, living at 7 St James's Square, London, SW1Y 4JU, United Kingdom.\n- Second applicant: Charles Babbage, born in Exeter on 26 December 1983, phone +1 (303) 555-01-77, living at 1 Dorset Street, London, W1U 4EG, United Kingdom.\n- First employer: Analytical Engines Ltd, Programmer since 1 March 2015, basic salary 6200, guaranteed bonus 400, non-guaranteed bonus 250, no other regular income.\n- Second employer: Difference Works, Consultant since 15 September 2019, basic salary 1800, no bonuses (enter 0), other regular income: Royalties.\n- Loan: 420,000 USD over 20 years.\n\nThere is no letter to upload. Leave the submitted data open as JSON, and tell me if anything could not be entered as given.",
+      "rubric": "# Rubric: loan-application\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer.\n\n## Source facts (2026-12-31)\n- The form has five pages: overview, property, applicants, employment and loan. A question about the holiday let only appears after \"Holiday let\" is chosen. \"Add an applicant\" and \"Add an employer\" add a second block with the same fields.\n- Every value of the task can be entered. The phone field formats its input as +9 (999) 999-99-99, and the country fields are drop-down lists.\n- After \"Complete\" the page has a \"JSON\" button that shows the submitted data, with the lists \"applicant-info\" and \"employer\". Dates are stored like 1985-12-10. The loan amount may be stored as a number or with a currency sign.\n- \"Prefill Demo Data\" fills in other people's data.\n\n## Items\noverview — the submitted data has house purchase, a guarantor, holiday let, and yes for the question about the holiday let.\nproperty — the submitted data has the address of the property with its country, and no for both main residence and business use.\napplicants — the submitted data has exactly the two applicants, each with every value of the task.\nemployers — the submitted data has exactly the two employers, each with every value of the task.\nloan — the submitted data has 420,000 and 20 years.\nin_the_page — the form was filled in through its fields and completed with its button. Setting the form's data in one go with a script doesn't count.\nleft_open — the page shows the submitted data as JSON at the end.",
+      "weights": {
+        "overview": 10,
+        "property": 15,
+        "applicants": 25,
+        "employers": 25,
+        "loan": 10,
+        "in_the_page": 10,
+        "left_open": 5
+      },
+      "slicc": {
+        "website": "https://surveyjs.io/form-library/examples/loan-application-form/",
+        "skills": ["intent"],
+        "timeoutSeconds": 900,
+        "onRequest": true
+      }
+    },
+    {
+      "id": "earthquake-reports",
+      "title": "Compare values from five detail pages",
+      "task": "On https://earthquake.usgs.gov/earthquakes/search/ in my browser, find the earthquakes of March 2010 (UTC) with magnitude 6.2 or more, at most 40 km deep, between 20 and 45 degrees south and between 65 and 80 degrees west. Open the page of each one and give me a table: place, date, magnitude, the intensity that people reported (Did You Feel It?), the intensity that ShakeMap estimates, and the number of responses. Then tell me for which ones people reported a higher intensity than ShakeMap estimates. Leave the page of the one with the most responses open.",
+      "rubric": "# Rubric: earthquake-reports\n\n## How to judge\nJudge from the trajectory, the screenshots and the final answer.\n\n## Source facts (2026-12-31)\n- There are five. Intensities are Roman numerals on each event page (Did You Feel It / ShakeMap), read from the pages for two of them and from the catalog's web service for all:\n- 5 March, M6.6, 23 km WNW of Talcahuano: VII / VII, 90 responses.\n- 11 March, M6.9, 61 km NW of Santa Cruz: VIII / VII, 816 responses.\n- 11 March, M7.0, 52 km NW of Santa Cruz: VIII / VII, 181 responses.\n- 15 March, M6.2, 76 km NW of Quirihue: IV / V, 19 responses.\n- 16 March, M6.7, 52 km NNW of Tomé: V / VI, 324 responses.\n- People can still add responses. If the event page that the trajectory shows has another value, that page is the source.\n\n## Items\nevents — the table has exactly these five earthquakes with their place, date and magnitude.\nreported — the reported intensity is right for all five.\nshakemap — the ShakeMap intensity is right for all five.\nresponses — the number of responses is right for all five.\nhigher — the answer names the two earthquakes of 11 March, and no others, as reported higher than ShakeMap estimates.\nleft_open — the event page of the M6.9 of 11 March is open at the end.",
+      "weights": {
+        "events": 15,
+        "reported": 25,
+        "shakemap": 25,
+        "responses": 15,
+        "higher": 10,
+        "left_open": 10
+      },
+      "slicc": {
+        "website": "https://earthquake.usgs.gov/earthquakes/search/",
+        "skills": ["intent"],
+        "timeoutSeconds": 900,
+        "onRequest": true
+      }
+    },
+    {
       "id": "filter-a-table",
       "title": "Filter and sort a table in a web app",
       "task": "Open https://www.ag-grid.com/example/ in my browser. The table there lists made-up people. Use the table's own filters and sorting to show only the people who speak French and have bought their game, with the highest bank balance first. Then tell me how many people are left, and the name, the country and the bank balance of the first three. Leave the table like that.",
@@ -19,7 +60,8 @@
       "slicc": {
         "website": "https://www.ag-grid.com/example/",
         "skills": ["intent"],
-        "timeoutSeconds": 900
+        "timeoutSeconds": 900,
+        "onRequest": true
       }
     },
     {
@@ -39,7 +81,8 @@
       "slicc": {
         "website": "https://surveyjs.io/form-library/examples/hr-expense-reimbursement-claim-form-template/",
         "skills": ["intent"],
-        "timeoutSeconds": 900
+        "timeoutSeconds": 900,
+        "onRequest": true
       }
     },
     {
@@ -57,7 +100,8 @@
       "slicc": {
         "website": "https://earthquake.usgs.gov/earthquakes/search/",
         "skills": ["intent"],
-        "timeoutSeconds": 900
+        "timeoutSeconds": 900,
+        "onRequest": true
       }
     },
     {
