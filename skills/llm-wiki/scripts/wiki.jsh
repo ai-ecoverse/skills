@@ -737,7 +737,6 @@ try {
     raw: (s) => chunks.out.push(s),
   });
 } catch (e) {
-  if (e && e.name === 'NodeExitError') throw e;
   if (e instanceof Exit) {
     chunks.err.push(`${e.message}\n`);
     code = e.code;

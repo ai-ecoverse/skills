@@ -1364,7 +1364,6 @@ async function main() {
 
     cli.die(`unknown command: ${s}\nRun 'printful --help' for usage.`, { prefix: 'printful' });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: 'printful' });
   }
 }
