@@ -1,5 +1,7 @@
 import { skillCalls } from './calls.mjs';
 
+const BROWSER = ['playwright-cli', 'curlwright'];
+
 const sum = (values) => values.reduce((total, value) => total + (value ?? 0), 0);
 
 function partStep(part) {
@@ -52,6 +54,7 @@ export function metricsFrom(agents, { duration, skill, commands = [] }) {
     skill_opened: tools.some(opens),
     skill_used: calls === null ? tools.some(opens) : calls > 0,
     skill_calls: calls,
+    browser_calls: skillCalls(tools, BROWSER),
     agents: agents.length,
   };
 }

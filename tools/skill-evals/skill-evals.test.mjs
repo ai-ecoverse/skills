@@ -171,6 +171,10 @@ test('metrics add up every agent and notice the skill', () => {
   is(ran([]), [true, true, null]);
   is(ran(['demo', 'demo.jsh']), [true, false, 0]);
   is(ran(['demo', 'a.jsh']), [true, true, 1]);
+  const browsing = [
+    { id: 'cone', messages: [answer([bash('playwright-cli open x; curlwright y', '')])] },
+  ];
+  is(metricsFrom(browsing, { duration: 7, skill: 'demo' }).browser_calls, 2);
   is(modelsUsed(AGENTS), [MODEL]);
 });
 
@@ -206,6 +210,12 @@ test('judge tokens are priced per million', () => {
 test('conditions alternate their order between repeats', () => {
   const order = schedule([TASK], { repeats: 2 }).map((run) => `${run.condition}${run.repeat}`);
   is(order, ['none1', 'skill1', 'skill2', 'none2']);
+  const alone = schedule([TASK], { repeats: 2, conditions: ['none'] });
+  is(
+    alone.map((run) => `${run.condition}${run.repeat}`),
+    ['none1', 'none2']
+  );
+  throws(() => schedule([TASK], { repeats: 1, conditions: ['non'] }), /none and skill, not non/);
 });
 
 test('the agent never gets the evals or tests of a skill', () => {
@@ -647,6 +657,10 @@ async function wholeCommand({ packaged, shipped, setup }) {
       const traces = join(out, 'traces/ecoverse-demo/one/none-r1.json');
       is(JSON.parse(readFileSync(traces, 'utf8')).shots, ['1 s']);
       is(await main(['--out', out, '--report'], {}), 0);
+      booted.length = 0;
+      const alone = ['--out', join(dir, 'alone'), ...once.slice(2), '--conditions', 'none'];
+      is(await main(alone, env, fakes), 0);
+      is(booted, [['template', Boolean(setup)]]);
       const poor = [...args, '--repeats', '2', '--lanes', '1', '--budget', '1', '--run-cap', '2'];
       is(await main(poor, env, fakes), 1);
       await rejects(() => main(once, {}, fakes), /AWS_BEARER_TOKEN_BEDROCK/);

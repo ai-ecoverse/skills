@@ -18,6 +18,9 @@ on:
       tasks:
         description: Comma-separated task ids, for the tasks that only run on request
         default: ''
+      conditions:
+        description: none,skill, or only none to see what the agent can do alone
+        default: none,skill
       run-cap:
         description: Most to spend on one run, in dollars
         default: '0.5'
@@ -118,11 +121,12 @@ jobs:
           LANES: ${{ matrix.lanes }}
           RUN_CAP: ${{ inputs.run-cap || '0.5' }}
           TASKS: ${{ inputs.tasks }}
+          CONDITIONS: ${{ inputs.conditions || 'none,skill' }}
           OUT: ${{ runner.temp }}/skill-evals
         run: >-
           node tools/skill-evals/run.mjs --skills "$SKILL" --repeats "$REPEATS"
           --budget "$BUDGET" --run-cap "$RUN_CAP" --lanes "$LANES" --out "$OUT"
-          ${TASKS:+--tasks "$TASKS"}
+          --conditions "$CONDITIONS" ${TASKS:+--tasks "$TASKS"}
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: always() && github.event_name == 'pull_request'

@@ -14,6 +14,7 @@ import { reportData, reportHtml, reportMarkdown } from './report.mjs';
 import { withRetry } from './retry.mjs';
 import * as sevenApi from './seven.mjs';
 import {
+  CONDITIONS,
   changedSkills,
   commandNames,
   loadTasks,
@@ -218,6 +219,7 @@ const OPTIONS = {
   tasks: { type: 'string' },
   out: { type: 'string' },
   repeats: { type: 'string', default: '3' },
+  conditions: { type: 'string', default: CONDITIONS.join() },
   lanes: { type: 'string', default: '2' },
   budget: { type: 'string', default: '10' },
   'run-cap': { type: 'string', default: '2' },
@@ -245,7 +247,8 @@ export async function main(
   const tasks = skills
     .flatMap((skill) => loadTasks(skill))
     .filter((task) => (wanted ? wanted.includes(task.id) : !task.slicc.onRequest));
-  const runs = schedule(tasks, { repeats: Number(values.repeats) });
+  const conditions = values.conditions.split(',');
+  const runs = schedule(tasks, { repeats: Number(values.repeats), conditions });
   console.log(`${tasks.length} task(s), ${runs.length} run(s): ${skills.join(', ') || 'none'}`);
   if (values.check || !runs.length) return 0;
   if (!out) throw new Error('--out: a folder for records, traces and the report');
@@ -257,7 +260,7 @@ export async function main(
   const template = await api.prepare({ slicc });
   let readied;
   try {
-    readied = await readySkills(tasks, {
+    readied = await readySkills(conditions.includes('skill') ? tasks : [], {
       api,
       slicc,
       template: template.dir,
