@@ -613,6 +613,19 @@ async function resolveWorkspace(forMutation) {
   );
 }
 
+let toldTabFailed = false;
+
+function tabFailed(message) {
+  if (/Failed to fetch/.test(message) && !toldTabFailed) {
+    toldTabFailed = true;
+    console.error(
+      "Slack can't be reached from its tab, or it answered with a redirect. " +
+        'Redirects are not followed, so no other host got the session token.'
+    );
+  }
+  return { ok: false, error: 'xhr_error' };
+}
+
 // ── Slack API wrapper ─────────────────────────────────────────────────────────
 // Makes authenticated calls via browser.fetch (same-origin XHR, cookies
 // included automatically). Mirrors slackApi() in slack.jsh.
@@ -637,6 +650,7 @@ async function slackApi(method, params, workspaceId, opts) {
     try {
       const resp = await browser.fetch(tab, '/api/' + method, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
       });
@@ -645,7 +659,7 @@ async function slackApi(method, params, workspaceId, opts) {
           ? resp.body
           : { ok: false, error: 'xhr_error' };
     } catch (e) {
-      data = { ok: false, error: 'xhr_error' };
+      data = tabFailed(e?.message);
     }
   }
 
@@ -1360,8 +1374,25 @@ async function getAppConfigToken(opts) {
 //                    xoxc token as the `token` field — the transport slackApi()
 //                    uses for every other command in this file.
 
-// A null/absent token builds a client with NO Authorization header. That is not
-// an oversight: tooling.tokens.rotate authenticates BY ARGUMENT (refresh_token),
+function unanswered(err) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const retry = redirected ? '' : 'Check the connection and retry. ';
+  return new Error(
+    `https://slack.com ${what} with a redirect. ${retry}Redirects are not followed, so no other host got the refresh token. ` +
+      'If this keeps happening, the API may have moved: look for an update of this skill'
+  );
+}
+
+const httpFailed = (why) => ({ ok: false, error: 'http_error', response_metadata: { messages: [why] } });
+
+// The refresh client sends NO Authorization header. That is not an
+// oversight: tooling.tokens.rotate authenticates BY ARGUMENT (refresh_token),
 // so no bearer is required and none is sent.
 //
 // An earlier version of this comment claimed a bearer header "took precedence and
@@ -1372,6 +1403,34 @@ async function getAppConfigToken(opts) {
 // because it is NOT REQUIRED rather than because it is harmful. Behaviour with a
 // VALID refresh token plus a bearer is still untested (no spare token to burn),
 // so do not add a header on the assumption that it is harmless either.
+const refreshTokenClient = {
+  kind: 'refresh',
+  label: 'app refresh token',
+  async post(method, params) {
+    for (let attempt = 1; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(SLACK_API_BASE + '/' + method, {
+          method: 'POST',
+          redirect: 'error',
+          headers: { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' },
+          body: formBody(params).toString(),
+          signal: AbortSignal.timeout(60000),
+        });
+      } catch (e) {
+        return httpFailed(unanswered(e).message);
+      }
+      if (attempt < 3 && [429, 500, 502, 503, 504].includes(res.status)) {
+        const seconds = Number(res.headers.get('retry-after'));
+        await new Promise((resolve) => setTimeout(resolve, seconds > 0 ? seconds * 1000 : 500 * 2 ** (attempt - 1)));
+        continue;
+      }
+      if (!res.ok) return httpFailed('HTTP ' + res.status);
+      return (await res.json().catch(() => null)) || { ok: false, error: 'bad_response' };
+    }
+  },
+};
+
 function appApiClient(token) {
   const config = {
     baseUrl: SLACK_API_BASE,
@@ -1430,12 +1489,13 @@ function sessionClient(tab, token, workspaceId) {
       try {
         resp = await browser.fetch(tab, '/api/' + method, {
           method: 'POST',
+          redirect: 'error',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: body.toString(),
         });
       } catch (e) {
         if (e && e.name === 'NodeExitError') throw e;
-        return { ok: false, error: 'xhr_error', detail: (e && e.message) || String(e) };
+        return tabFailed(e?.message);
       }
       return resp && typeof resp.body === 'object' && resp.body
         ? resp.body
@@ -1518,8 +1578,8 @@ async function openSessionClient() {
   return client;
 }
 
-// Callers pass an app client; a bare string/null (legacy call shape, and the
-// token-rotate case, which needs NO bearer) means the config-token transport.
+// Callers pass an app client; a bare string/null (legacy call shape) means the
+// config-token transport.
 function asAppClient(auth) {
   if (auth && typeof auth === 'object' && typeof auth.post === 'function') return auth;
   return configTokenClient(auth || null);
@@ -2438,7 +2498,7 @@ async function cmdAppTokenRotate() {
   }
 
   // No bearer header here (see the note above): the refresh token IS the credential.
-  const data = await manifestApi('tooling.tokens.rotate', { refresh_token: refresh }, null);
+  const data = await manifestApi('tooling.tokens.rotate', { refresh_token: refresh }, refreshTokenClient);
   if (!data.ok) {
     if (data.error === 'invalid_refresh_token') {
       cli.die(

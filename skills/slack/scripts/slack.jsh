@@ -210,6 +210,19 @@ async function evalInSlackTab(expr, { fatal = true } = {}) {
   return data;
 }
 
+let toldTabFailed = false;
+
+function tabFailed(message) {
+  if (/Failed to fetch/.test(message) && !toldTabFailed) {
+    toldTabFailed = true;
+    console.error(
+      "Slack can't be reached from its tab, or it answered with a redirect. " +
+        'Redirects are not followed, so no other host got the session token.'
+    );
+  }
+  return { ok: false, error: 'xhr_error' };
+}
+
 // --- API helper ---
 // Executes Slack Web API calls via XHR from the Slack page context.
 // This ensures same-origin cookies are included and the xoxc token works.
@@ -233,12 +246,13 @@ async function slackApi(method, params, workspaceId, { fatal = true } = {}) {
     try {
       const resp = await browser.fetch(tab, `/api/${method}`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
       });
       data = (resp && typeof resp.body === 'object' && resp.body) ? resp.body : { ok: false, error: 'xhr_error' };
     } catch (e) {
-      data = { ok: false, error: 'xhr_error' };
+      data = tabFailed(e?.message);
     }
   }
 
@@ -277,12 +291,13 @@ async function edgeUsersSearch(query, workspaceId, count = 10) {
   try {
     const resp = await browser.fetch(tab, `https://edgeapi.slack.com/cache/${workspaceId}/users/search`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, query, count, present_first: true }),
     });
     return (resp && typeof resp.body === 'object' && resp.body) ? resp.body : { ok: false, error: 'xhr_error' };
   } catch (e) {
-    return { ok: false, error: 'xhr_error' };
+    return tabFailed(e?.message);
   }
 }
 
@@ -301,6 +316,7 @@ async function edgeUsersInfo(ids, workspaceId) {
   try {
     const resp = await browser.fetch(tab, `https://edgeapi.slack.com/cache/${workspaceId}/users/info`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         token,
@@ -312,7 +328,7 @@ async function edgeUsersInfo(ids, workspaceId) {
     });
     return (resp && typeof resp.body === 'object' && resp.body) ? resp.body : { ok: false, error: 'xhr_error' };
   } catch (e) {
-    return { ok: false, error: 'xhr_error' };
+    return tabFailed(e?.message);
   }
 }
 
@@ -2260,20 +2276,15 @@ async function executeAttachmentAction(wsId, channel, messageTs, actionName) {
   fd.append('service_id', 'B01');
   fd.append('bot_user_id', 'USLACKBOT');
   fd.append('client_token', 'web-' + Date.now());
-  return new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/chat.attachmentAction', true);
-    xhr.withCredentials = true;
-    xhr.onload = () => resolve(xhr.responseText);
-    xhr.onerror = () => resolve(JSON.stringify({ ok: false, error: 'xhr_error' }));
-    xhr.send(fd);
-  });
+  return fetch('/api/chat.attachmentAction', { method: 'POST', redirect: 'error', credentials: 'include', body: fd })
+    .then((r) => r.text(), (e) => JSON.stringify({ ok: false, error: 'xhr_error', detail: e.message }));
 })()
   `;
 
   const data = await evalInSlackTab(expr);
 
   if (!data.ok) {
+    if (data.error === 'xhr_error') tabFailed(data.detail);
     console.error(`Error: ${data.error}`);
     process.exit(1);
   }

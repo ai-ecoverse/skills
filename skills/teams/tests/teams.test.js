@@ -509,7 +509,11 @@ function fakePage(tokenAnswer) {
   const posts = [];
   const win = {};
   win.fetch = async (url, init) => {
-    posts.push({ url: String(url), body: String((init && init.body) || '') });
+    posts.push({
+      url: String(url),
+      body: String((init && init.body) || ''),
+      redirect: init && init.redirect,
+    });
     return { json: async () => tokenAnswer(new URLSearchParams(String(init.body))) };
   };
   class XHR {}
@@ -570,6 +574,78 @@ test('__getToken falls through to another client when one is refused', async () 
       (x) => new URLSearchParams(x.body).get('scope') === 'https://substrate.office.com/.default'
     )
   );
+});
+
+const TENANT = 'https://login.microsoftonline.com/tenant';
+const signedIn = (win) => {
+  win.__sliccTeamsAuthAll = {
+    [WEB]: { rt: 'made-up-refresh-token', clientId: WEB, authority: TENANT },
+    other: { rt: 'another-refresh-token', clientId: 'other', authority: TENANT },
+  };
+};
+
+test('__getToken sends the refresh token with a fetch that fails at a redirect', async () => {
+  const { win, posts, api } = fakePage(() => ({ access_token: 'aaa.e30.zzz', expires_in: 3600 }));
+  signedIn(win);
+  is(await api.getToken('graph.microsoft.com'), 'aaa.e30.zzz');
+  is(
+    posts.map((p) => [p.url, p.redirect]),
+    [[`${TENANT}/oauth2/v2.0/token`, 'error']]
+  );
+});
+
+test('a token request the page refuses ends the command, also where errors are not fatal', async () => {
+  const { win } = fakePage(() => ({}));
+  const posts = [];
+  win.__sliccTeamsFetch = async (url) => {
+    posts.push(url);
+    throw new TypeError('Failed to fetch');
+  };
+  signedIn(win);
+  const exit = exitStub();
+  const scope = {
+    AUTH_PREAMBLE: PREAMBLE,
+    SKYPE_PREAMBLE: '',
+    GRAPH_AUDIENCE: 'graph.microsoft.com',
+    ensureTab: async () => ({ targetId: 'OWN' }),
+    die: exit.die,
+    browser: {
+      evalAsync: async (_tab, source) =>
+        new Function('window', 'XMLHttpRequest', 'fetch', `return ${source}`)(
+          win,
+          win.XMLHttpRequest,
+          win.fetch
+        ),
+    },
+  };
+  const { apiGetSafe, skypeEval } = load(
+    SOURCE,
+    ['_runFetchEval', 'teamsFetch', 'apiGetSafe', 'skypeEval'],
+    scope
+  );
+  for (const command of [
+    () => apiGetSafe('https://graph.microsoft.com/v1.0/me'),
+    () => skypeEval("return { token: await __getToken('api.spaces.skype.com') };"),
+  ]) {
+    posts.length = 0;
+    let err;
+    try {
+      await command();
+    } catch (e) {
+      err = e;
+    }
+    is(err?.name, 'NodeExitError');
+    is(posts, [`${TENANT}/oauth2/v2.0/token`]);
+    const said = exit.dies.at(-1);
+    ok(
+      said.includes(
+        "https://login.microsoftonline.com can't be reached, or it answered with a redirect"
+      ),
+      said
+    );
+    ok(said.includes('no other host got the refresh token'), said);
+    ok(!said.includes('made-up-refresh-token'));
+  }
 });
 
 // ── copilot delivery ──────────────────────────────────────────────────────────

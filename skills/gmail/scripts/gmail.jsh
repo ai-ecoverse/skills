@@ -227,16 +227,40 @@ function noCredentialsMessage(jerk) {
   return `gmail: ${why}. Run \`gmail login\` (it runs \`jerk gmail create\`), or set GWS_CLIENT_ID, GWS_CLIENT_SECRET and GWS_REFRESH_TOKEN.`;
 }
 
+function unanswered(err, url) {
+  const { code, message } = err?.cause || {};
+  if (/^redirect: error\b/.test(message)) {
+    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it.");
+  }
+  const redirected = /unexpected redirect/.test(message);
+  if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
+  const what = redirected ? 'answered' : "can't be reached, or it answered";
+  const check = redirected ? '' : 'Check the connection. ';
+  return new Error(
+    `${new URL(url).origin} ${what} with a redirect. ${check}Redirects are not followed, so no other host got the refresh token. ` +
+    'If this keeps happening, the API may have moved: look for an update of this skill.'
+  );
+}
+
+async function postForm(url, fields) {
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(fields).toString(),
+    });
+  } catch (err) {
+    throw unanswered(err, url);
+  }
+}
+
 async function refreshAccessToken(creds) {
-  const res = await fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: creds.clientId,
-      client_secret: creds.clientSecret,
-      refresh_token: creds.refreshToken,
-      grant_type: 'refresh_token',
-    }).toString(),
+  const res = await postForm(TOKEN_URL, {
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    refresh_token: creds.refreshToken,
+    grant_type: 'refresh_token',
   });
   return await res.json();
 }
@@ -260,7 +284,12 @@ async function getAccessToken() {
     }
   }
 
-  const data = await refreshAccessToken(creds);
+  let data;
+  try {
+    data = await refreshAccessToken(creds);
+  } catch (e) {
+    die(`gmail: token refresh failed: ${e.message}`);
+  }
   if (!data.access_token) {
     die(`gmail: token refresh failed: ${JSON.stringify(data)}`);
   }
@@ -609,14 +638,13 @@ async function cmdAuth() {
 /** `gmail logout` — revoke (best effort) and clear persisted credentials. */
 async function cmdLogout() {
   const cfg = await loadConfig();
+  let unrevoked = '';
   if (cfg.refresh_token && flags['no-revoke'] !== true) {
     try {
-      await fetch(REVOKE_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ token: cfg.refresh_token }).toString(),
-      });
-    } catch { /* best effort */ }
+      await postForm(REVOKE_URL, { token: cfg.refresh_token });
+    } catch (e) {
+      unrevoked = e.message;
+    }
   }
   const cleared = {
     client_id: '', client_secret: '', refresh_token: '',
@@ -638,6 +666,12 @@ async function cmdLogout() {
   process.stdout.write(`${C.green('✓')} Persisted Gmail credentials cleared.\n`);
   if (legacyLeft) {
     process.stdout.write(`  ${C.gray('An older copy in the skill folder could not be cleared (no write access); delete its scripts/.config as its owner.')}\n`);
+  }
+  if (unrevoked) {
+    die(
+      `gmail logout: Google did not revoke the refresh token: ${unrevoked}\n` +
+      '  The token still works. Revoke it at https://myaccount.google.com/permissions.'
+    );
   }
 }
 
