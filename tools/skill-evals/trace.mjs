@@ -1,3 +1,5 @@
+import { skillCalls } from './calls.mjs';
+
 const sum = (values) => values.reduce((total, value) => total + (value ?? 0), 0);
 
 function partStep(part) {
@@ -26,14 +28,15 @@ export function traceFrom(agents, screenshots = []) {
   return { steps, finalResult, screenshots };
 }
 
-export function metricsFrom(agents, { duration, skill }) {
+export function metricsFrom(agents, { duration, skill, commands = [] }) {
   const messages = agents.flatMap((agent) => agent.messages);
   const answers = messages.filter((message) => message.usage);
   const tools = messages
     .flatMap((message) => message.parts ?? [])
     .filter((part) => part.type === 'tool')
     .map((part) => part.tool);
-  const uses = (tool) => JSON.stringify(tool.input ?? '').includes(`skills/${skill}/`);
+  const opens = (tool) => JSON.stringify(tool.input ?? '').includes(`skills/${skill}/`);
+  const calls = commands.length ? skillCalls(tools, commands) : null;
   return {
     steps: answers.length,
     duration,
@@ -46,7 +49,9 @@ export function metricsFrom(agents, { duration, skill }) {
     },
     tool_calls: tools.length,
     answered_without_tools: tools.length === 0,
-    skill_used: tools.some(uses),
+    skill_opened: tools.some(opens),
+    skill_used: calls === null ? tools.some(opens) : calls > 0,
+    skill_calls: calls,
     agents: agents.length,
   };
 }

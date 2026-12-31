@@ -69,6 +69,11 @@ function commands(skill, root) {
   return commandsIn(existsSync(file) ? readFileSync(file, 'utf8') : '{}');
 }
 
+export function commandNames(skill, root = process.cwd()) {
+  const bin = JSON.parse(commands(skill, root)) ?? {};
+  return Object.entries(bin).flatMap(([name, path]) => [name, path.split('/').at(-1)]);
+}
+
 function commandsBefore(base, skill, root) {
   const [fork] = git(root, 'merge-base', base, 'HEAD').map((sha) => sha.trim());
   const [entry] = git(root, 'ls-tree', '-z', fork, '--', packageOf(skill));

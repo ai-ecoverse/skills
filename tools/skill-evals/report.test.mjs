@@ -33,6 +33,22 @@ test('the task table counts the runs that used the skill', () => {
   ]);
 });
 
+test('a skill with commands is measured by its calls', () => {
+  const calls = (skills, repeat, skill_calls) =>
+    record(skills, repeat, 1, {
+      metrics: { cost: 0.1, duration: 10, steps: 2, skill_used: skill_calls > 0, skill_calls },
+    });
+  const runs = [calls('none', 1, 0), calls('none+demo', 1, 9), calls('none+demo', 2, 0)];
+  const [task] = rows(runs, 'Tasks, without and with the skill');
+  ok(task.endsWith('| 1 of 2, 9 calls |'), task);
+  is(
+    rows(runs, 'Runs').map((row) => row.split(' | ').at(-2)),
+    ['0', '9', '0']
+  );
+  const [once] = rows([calls('none+demo', 1, 1)], 'Tasks, without and with the skill');
+  ok(once.endsWith('| 1 of 1, 1 call |'), once);
+});
+
 test('the run table puts the baseline first and notes failures and stops', () => {
   const failed = record('none', 2, undefined, { error: 'a|b\nc', metrics: null });
   const cut = record('none+demo', 2, 0.5, { stopped: 'cost' });
