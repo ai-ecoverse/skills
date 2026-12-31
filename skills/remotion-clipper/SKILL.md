@@ -8,44 +8,34 @@ description: |
   Covers three shot types (`split`, `portrait-interviewer`, `portrait-interviewee`),
   an EDL (edit decision list) JSON schema handing cut points from transcription to
   render, and the `remotion` CLI: `inspect` / `validate` / `stage` / `transcode` /
-  `render` (in-browser, via `@remotion/web-renderer`). Triggers on "clip this
-  interview", "cut this into TikToks", "vertical video edit", "split-screen interview",
-  "EDL", ".mp4", ".webm", "crop to 9:16", "talking-head video export". Also load
-  this to inspect a video/audio file's dimensions, duration, or codec WITHOUT
-  ffmpeg (`@remotion/media-parser` does it natively in SLICC).
+  `render` / `filmstrip`. Triggers on "clip this interview", "cut this into TikToks",
+  "vertical video edit", "split-screen interview", "EDL", ".mp4", ".webm", "crop to
+  9:16", "talking-head video export". Also load this to inspect a video or audio file's
+  dimensions, duration or codec, or to make a contact sheet of a video, without ffmpeg.
 allowed-tools: bash
-command: remotion
-script: scripts/remotion.jsh
 ---
 
 # remotion-clipper
 
-Cuts long interview footage into short vertical clips using three fixed shot layouts,
-driven by a small JSON EDL (edit decision list). This skill is **SLICC-native only**:
-every subcommand runs entirely in-browser, no external host, no ffmpeg.
+Cuts long interview footage into short vertical clips with three fixed shot layouts,
+driven by a small JSON EDL (edit decision list). Everything runs in SLICC and the browser:
+no ffmpeg, no other machine, and the footage stays on this computer.
 
-- `remotion inspect` — dimensions/duration/codec of a file, via `@remotion/media-parser`.
-- `remotion validate` — EDL schema checks + real in-point/duration cross-checks against
-  the actual media.
-- `remotion stage` — copies every source an EDL references into the layout a
-  Remotion project's `public/assets/` expects.
-- `remotion transcode` — whole-file container/codec transcode via `@remotion/webcodecs`.
-- `remotion render` — in-browser encode via `@remotion/web-renderer`.
-- `remotion filmstrip` — contact sheet of sampled frames, so output can be looked at.
+## Install (SLICC 7)
 
-## Setup (one time)
+This skill is an npm package: `package.json` `bin` maps `remotion` to the
+`#!/usr/bin/env jsh` script `scripts/remotion.jsh`, and it depends on
+[mediabunny](https://mediabunny.dev) for reading and converting media.
 
-On SLICC 7, add the skill package under `/opt/user` (Your packages) so `remotion` lands
-on PATH and `@remotion/media-parser` / `@remotion/webcodecs` install with it:
-
-```bash
-cd /opt/user && pnpm add <path-to>/remotion-clipper
+```sh
+cd /opt/user && pnpm add <this skill's folder>
+command -v remotion
 ```
 
-`<path-to>/remotion-clipper` is wherever this skill landed (the directory that
-contains this `package.json`). On a host with
-[slicc-jsh](https://github.com/ai-ecoverse/slicc-jsh):
-`npm install -g ./skills/remotion-clipper`.
+`render` also needs the `slicc` CLI linked to SLICC on this computer: it opens a page from
+its own server at `http://<port>.kernel.localhost/`, which a browser tab reaches only
+through that CLI. The page loads React and Remotion from esm.sh. The other commands need
+no tab and no CLI.
 
 ## End-to-end workflow
 
@@ -54,46 +44,31 @@ contains this `package.json`). On a host with
 2. **Author** the EDL JSON (schema below).
 3. **Validate**: `remotion validate edl.json`. If validate fails, fix the EDL and
    re-run validate until it passes. Do not stage or render a failing EDL.
-4. **Stage**: `remotion stage edl.json /tmp/staged` — copies every referenced
-   source, plus a rewritten EDL at `/tmp/staged/edl.staged.json`.
-5. **Render**: `remotion render edl.json /tmp/staged` — same directory as stage
-   so the copies are reused; writes `/tmp/staged/edl.mp4` by default. See
-   **Known limitations**.
-6. **Filmstrip**: `remotion filmstrip /tmp/staged/edl.mp4 --frames=6 --width=160` —
-   look at the result rather than trusting it.
+4. **Render**: `d=$(mktemp -d)`, then `remotion render edl.json "$d" --out ~/clip.mp4`. It
+   stages the sources in that directory first (`remotion stage` does only that part).
+5. **Look at it**: `remotion filmstrip ~/clip.mp4 --frames 6 --width 160` writes
+   `~/clip-filmstrip.jpg`. Read that picture before you say the clip is right.
 
-Optional, if inspect shows a container/codec you need to convert:
-`remotion transcode footage.mp4 out.webm` (see **Known limitations**).
+If inspect shows a container or codec you need to convert:
+`remotion transcode footage.mp4 out.webm`.
 
-## Rendering — in the browser
+## How render works
 
-Render with **`@remotion/web-renderer`**. It renders a Remotion composition to canvas
-and encodes with mediabunny, so it needs a browser but NOT a headless-Chromium binary and
-NOT native ffmpeg.
+`render` opens a tab with a page from its own local server. The page loads the footage,
+renders the composition with **`@remotion/web-renderer`**, encodes it with the browser's
+WebCodecs and sends the movie back. Trimming and layout live in the composition, so in-points
+stay exact and nothing is re-encoded twice.
 
-It needs a real DOM, so it runs in a served page rather than in a `.jsh` realm —
-`require('@remotion/web-renderer')` from a script fails. Load the package through
-an importmap of pinned, `external`-ised esm.sh builds so exactly one copy of
-`react`, `react-dom`, `remotion` and `mediabunny` is shared — `render` copies
-`assets/remotion-harness/` (working importmap included); do not load
-`dist/esm/index.mjs` from `node_modules` in a browser (it imports bare `react`).
-Compositions use `React.createElement` — no JSX, no build step.
+- **The tab comes to the front on purpose.** Chrome slows a hidden tab about 100 times and
+  doesn't load its video. If something else takes the front, the render still ends, but late.
+- **It closes by itself**, also on an error or ^C. `--timeout <sec>` limits the render
+  (default 1800).
+- **"could not load the render page"** means no linked `slicc` CLI: ask the user to run
+  `slicc` on this computer, then run the same command again.
+- **H.264 needs a level that fits the size.** A bare `isConfigSupported` failure for one
+  codec string doesn't mean that the browser lacks the codec.
 
-Trimming and compositing live in the **composition** (`trimBefore`/`trimAfter` and
-ordinary CSS layout), not in `@remotion/webcodecs`. See **Known limitations** for
-background-tab slowdown, `convertMedia` whole-file-only, and the synthetic 410ms figure.
-
-Two traps worth knowing before you spend an hour on them:
-
-- **Pin codec profile AND level to the resolution.** `avc1.42E01E` is baseline level
-  3.0: `true` at 640x480, `false` at 1080x1920. That is a level limit, not a missing
-  codec — `avc1.42E034` and `avc1.640028` both encode 1080x1920. A bare
-  `isConfigSupported` failure is not evidence a codec is unavailable.
-- **Text can only be burned in this way.** ffmpeg is not an alternative: `drawtext`
-  fails with `No font filename provided` because the wasm core ships no font, and
-  supplying one from the VFS fails with `cannot open resource`.
-
-`references/render-target.md` documents the mechanism and measured numbers.
+`references/render-target.md` explains the mechanism.
 
 ## The EDL schema
 
@@ -117,18 +92,18 @@ Full write-up + worked example: `references/edl-schema.md`. In short:
 
 Duration lives ONCE per segment, never per-track — this is what keeps a `split`
 shot's two tracks in sync by construction. `audioFrom` (split only) documents intent
-but is not yet wired into the template's render logic (see `references/findings.md`).
+but is not wired into the template below; `render` does honour it.
 
 ## Subcommands
 
 | Command | What it does |
 |---|---|
-| `remotion inspect <file> [--json]` | dimensions/duration/codec via `@remotion/media-parser` — no ffmpeg |
-| `remotion validate <edl.json> [--no-check-media]` | schema checks + (default) real in-point/duration cross-checks |
-| `remotion stage <edl.json> <dir>` | copies every referenced source into `<dir>/assets`, plus a rewritten EDL |
-| `remotion transcode <src> <out> [--container webm\|mp4]` | whole-file container/codec transcode via `@remotion/webcodecs`, fully in-browser |
-| `remotion render <edl.json> <dir> [--index N] [--out <path>]` | renders the EDL to an mp4 in the browser via `@remotion/web-renderer`. Whole EDL by default; `--index N` for one segment |
-| `remotion filmstrip <file> [--frames=N] [--width=N]` | contact sheet of evenly-sampled frames, so output can be LOOKED at rather than trusted |
+| `remotion inspect <file> [--json]` | dimensions, duration, codecs, frame rate and count |
+| `remotion validate <edl.json> [--no-check-media]` | schema checks, and in-points against the real media |
+| `remotion stage <edl.json> <dir>` | copies every source into `<dir>/assets`, plus a rewritten EDL |
+| `remotion render <edl.json> <dir> [--index N] [--out <path>]` | renders the whole EDL, or one segment with `--index` |
+| `remotion filmstrip <file> [--frames N] [--width N] [--out <path>]` | a JPEG strip of evenly spaced frames with their times |
+| `remotion transcode <src> <out> [--container webm\|mp4]` | converts a whole file; it can't trim |
 
 ## The project template
 
@@ -156,25 +131,11 @@ exactly what that project's `public/assets/` needs, and each staged source's rew
 `src` plus the segment's `inSec`/`durationSec` map directly onto the template's props
 shape (`{durationInSeconds, source: {src, inSec}}` or `{..., top, bottom}` for split).
 
-## Known limitations (read before promising more than this does)
+## Known limitations
 
-- **A background tab is ~117x slower and will not load media at all.** The same render
-  measured 146ms visible and 17097ms hidden, with byte-identical output, and a
-  `<video>` in a background tab sits at `readyState 0` forever. Foreground the tab
-  before rendering. `render` foregrounds its tab; if something else steals focus
-  mid-render, the render still completes but takes far longer.
-- **`convertMedia` cannot trim / is whole-file only.** It has no time range, so it
-  cannot serve as a renderer. `remotion transcode` is whole-file only. Cutting belongs
-  to the composition (`trimBefore`/`trimAfter`), which is what `render` uses.
-- **The synthetic 410ms figure is not representative of real work.** A 1080x1920 h264
-  mp4 of 4.6s synthetic output (text on a background) rendered in 410ms (~11x faster
-  than realtime). Real footage is decode-bound and slower than realtime: 50s for a
-  29.9s output of a 7-segment cut with two video sources. Do not quote 410ms for real
-  footage.
-- **Sources over ~25 MiB cannot be served directly**, so `render` splits them into
-  ~8 MiB parts and reassembles them in-page. Upstream: `ai-ecoverse/slicc#2852`.
-- **Symlinked assets in a Remotion project's `public/` break `remotion render`**
-  silently (Studio preview works fine). `stage` always makes real copies for this
-  reason.
-- Full findings, including exact verified numbers from testing
-  `@remotion/media-parser` and `@remotion/webcodecs` live: `references/findings.md`.
+- **Real footage renders slower than realtime**, because decoding it takes the time: 50s for a
+  29.9s cut with two video sources. Text on a plain background is much faster.
+- **Every file is read into memory whole**, so a source of several gigabytes can fail.
+- **`transcode` can't trim.** Cut in the EDL and render instead.
+- **Symlinks in a Remotion project's `public/` break its own `remotion render`** without a
+  message. `stage` makes real copies for that reason.

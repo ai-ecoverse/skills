@@ -2,7 +2,7 @@
   "name": "@ai-ecoverse/remotion-clipper",
   "version": "1.0.0",
   "private": true,
-  "description": "The remotion CLI for jsh: EDL tooling for the interview-clipping pipeline (inspect, validate, stage, transcode, render, filmstrip) running entirely in SLICC. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `remotion` on PATH.",
+  "description": "The remotion CLI for jsh: EDL tooling for the interview-clipping pipeline (inspect, validate, stage, transcode, render, filmstrip), running in SLICC and the browser. `pnpm add` it in /opt/user on SLICC 7, or `npm install -g` this folder to put `remotion` on PATH.",
   "bin": {
     "remotion": "scripts/remotion.jsh"
   },
@@ -13,8 +13,7 @@
     "SKILL.md"
   ],
   "dependencies": {
-    "@remotion/media-parser": "4.0.551",
-    "@remotion/webcodecs": "4.0.551"
+    "mediabunny": "1.66.8"
   },
   "license": "Apache-2.0",
   "engines": {

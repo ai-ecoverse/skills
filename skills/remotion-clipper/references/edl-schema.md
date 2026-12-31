@@ -1,8 +1,8 @@
 # EDL schema
 
 Contract between an analysis step (word-exact cut points from a transcript, e.g.
-ElevenLabs Scribe) and a render step. This skill validates and stages against this
-schema but does not render it -- see `SKILL.md`'s "Rendering" section.
+ElevenLabs Scribe) and a render step. This skill validates, stages and
+renders it.
 
 ```json
 {
@@ -42,9 +42,9 @@ schema but does not render it -- see `SKILL.md`'s "Rendering" section.
 - `split` needs both `top` and `bottom`; `portrait-*` needs `source`. A segment with
   the wrong fields for its `shot` is a validation error (`remotion validate` catches
   this, plus a stray extra field as a warning).
-- `audioFrom` (split only, optional): `"top" | "bottom" | "both"`. Not yet wired into
-  the render (both tracks' audio currently mix by default in the template's
-  `SplitShot.tsx`) -- documented as a known gap, not a silent bug.
+- `audioFrom` (split only, optional): `"top" | "bottom" | "both"`, default `"bottom"`. It
+  decides whose sound `remotion render` keeps. The Remotion project template ignores it and
+  mixes both.
 - `src` during `validate`/`inspect`/`stage` is a real path readable from wherever
   you're running this skill (local disk, a mounted share, etc). `stage` rewrites it
   to a `public/`-relative path (`"assets/<file>"`) for the render step.
