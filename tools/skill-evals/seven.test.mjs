@@ -242,6 +242,22 @@ test('a boot that cannot link leaves nothing behind', async () => {
   }
 });
 
+test('a browser that does not start leaves no profile behind', async () => {
+  const stub = stubSlicc();
+  let home;
+  const failing = deps(stub);
+  failing.launch = async ({ userDataDir }) => {
+    home = join(userDataDir, '..');
+    throw new Error('no Chrome');
+  };
+  try {
+    await rejects(() => boot({ log: () => {} }, failing), /no Chrome/);
+    ok(home && !existsSync(home));
+  } finally {
+    stub.restore();
+  }
+});
+
 test('the template has the packages and stays until removed, or goes when they fail', async () => {
   const { slicc, remove } = scratch();
   const stub = stubSlicc();

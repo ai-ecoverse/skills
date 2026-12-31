@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { constants } from 'node:fs';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { constants, mkdtempSync, rmSync } from 'node:fs';
+import { cp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, launchBrowser } from '@ai-ecoverse/slicc-cdp';
@@ -103,35 +103,58 @@ export function untilLinked(link, ms) {
   });
 }
 
+const live = new Map();
+let ending = null;
+
+const discard = async (home) => {
+  await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  live.delete(home);
+};
+
+async function killAll() {
+  await Promise.allSettled([...live.values()].map((kill) => kill()));
+  for (const home of live.keys()) rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+}
+
+export const endAll = () => {
+  ending ??= killAll();
+  return ending;
+};
+
 export async function boot(
   { slicc = 'slicc', url = SEVEN, headless = true, template, gpu = false, log = console.log } = {},
   { launch = launchBrowser, dial = connect, open = openPage, settle = 2000 } = {}
 ) {
-  const home = await mkdtemp(join(tmpdir(), 'skill-evals-'));
-  if (template)
-    await cp(join(template, 'chrome'), join(home, 'chrome'), {
-      recursive: true,
-      mode: constants.COPYFILE_FICLONE,
-      filter: (path) => !/\/Singleton[A-Z][a-z]+$/.test(path),
-    });
-  const browser = await launch({
-    userDataDir: join(home, 'chrome'),
-    headless,
-    ...browserOptions(gpu),
-  });
+  if (ending) return new Promise(() => {});
+  const home = mkdtempSync(join(tmpdir(), 'skill-evals-'));
+  let launching;
+  let browser;
   let link;
   let client;
+  live.set(home, async () => {
+    link?.kill('SIGTERM');
+    await (await launching)?.close();
+  });
   const stop = async () => {
     link?.kill('SIGTERM');
     await client?.send('Browser.close').catch(() => {});
-    await sleep(settle);
-    await browser.close().catch(() => {});
+    if (client) await sleep(settle);
+    await browser?.close().catch(() => {});
   };
   const close = async () => {
     await stop();
-    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+    await discard(home);
   };
   try {
+    if (template)
+      await cp(join(template, 'chrome'), join(home, 'chrome'), {
+        recursive: true,
+        mode: constants.COPYFILE_FICLONE,
+        filter: (path) => !/\/Singleton[A-Z][a-z]+$/.test(path),
+      });
+    if (ending) return new Promise(() => {});
+    launching = launch({ userDataDir: join(home, 'chrome'), headless, ...browserOptions(gpu) });
+    browser = await launching;
     client = await dial({ url: `http://127.0.0.1:${browser.port}` });
     const page = await open(client, url, 'globalThis.sliccKernelDebug = true;');
     const at = Date.now();
@@ -235,7 +258,7 @@ export async function prepare({ ready = async () => {}, ...options }, deps) {
     await installPackages(seven);
     await ready(seven);
     await seven.stop();
-    return { dir: seven.home, remove: () => rm(seven.home, { recursive: true, force: true }) };
+    return { dir: seven.home, remove: () => discard(seven.home) };
   } catch (error) {
     await seven.close();
     throw error;

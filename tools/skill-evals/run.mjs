@@ -289,11 +289,26 @@ export async function main(
   }
 }
 
+function exitOnSignals(end) {
+  let signalled = null;
+  for (const [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ])
+    process.once(signal, () => {
+      signalled ??= end().finally(() => process.exit(code));
+    });
+  return async (code) => {
+    await signalled;
+    process.exit(code);
+  };
+}
+
 if (isMain(import.meta.url)) {
-  try {
-    process.exit(await main());
-  } catch (error) {
+  const exit = exitOnSignals(sevenApi.endAll);
+  const failed = (error) => {
     console.error(`skill-evals: ${error.message}`);
-    process.exit(1);
-  }
+    return 1;
+  };
+  await exit(await main().catch(failed));
 }

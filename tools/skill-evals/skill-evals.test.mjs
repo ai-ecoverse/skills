@@ -1,6 +1,15 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { is, ok, rejects, throws } from 'tst';
@@ -678,6 +687,73 @@ test('the command line checks task files without a key and says what is missing'
   } finally {
     remove();
   }
+});
+
+const CHROME = `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require('node:fs');
+const profile = process.argv.find((arg) => arg.startsWith('--user-data-dir=')).slice(16);
+mkdirSync(profile, { recursive: true });
+const server = require('node:http').createServer(() => {});
+server.listen(0, '127.0.0.1', () => {
+  writeFileSync(process.env.PID_FILE, String(process.pid));
+  writeFileSync(profile + '/DevToolsActivePort', server.address().port + '\\n/devtools/browser/x');
+});
+`;
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function interrupted(signal) {
+  const { dir, remove } = scratch();
+  const temp = join(dir, 'tmp');
+  const pidFile = join(dir, 'pid');
+  const chrome = join(dir, 'chrome');
+  mkdirSync(temp);
+  writeFileSync(chrome, CHROME, { mode: 0o755 });
+  skillRepo(join(dir, 'repo'), { packaged: false });
+  const env = {
+    ...process.env,
+    TMPDIR: temp,
+    PID_FILE: pidFile,
+    CHROME_PATH: chrome,
+    AWS_BEARER_TOKEN_BEDROCK: 'k',
+  };
+  const args = [
+    resolve('tools/skill-evals/run.mjs'),
+    '--skills',
+    'demo',
+    '--out',
+    join(dir, 'out'),
+  ];
+  const child = spawn(process.execPath, args, { cwd: join(dir, 'repo'), env, stdio: 'ignore' });
+  const ended = once(child, 'exit');
+  let pid = 0;
+  try {
+    for (let i = 0; i < 200 && !pid; i += 1) {
+      await new Promise((done) => setTimeout(done, 50));
+      pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0;
+    }
+    const profiles = () => readdirSync(temp).filter((name) => name.startsWith('skill-evals-'));
+    const before = profiles().length;
+    child.kill(signal);
+    const [code] = await ended;
+    return { before, code, after: profiles().length, chrome: alive(pid) };
+  } finally {
+    child.kill('SIGKILL');
+    if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    remove();
+  }
+}
+
+test('Ctrl-C and a kill stop the browser, remove its profile and exit 130 and 143', async () => {
+  is(await interrupted('SIGINT'), { before: 1, code: 130, after: 0, chrome: false });
+  is(await interrupted('SIGTERM'), { before: 1, code: 143, after: 0, chrome: false });
 });
 
 test('a run stopped at its cap is still judged and says so', async () => {
