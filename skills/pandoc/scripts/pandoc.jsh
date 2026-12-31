@@ -615,12 +615,10 @@ async function main() {
       cli.die(`unknown command "${subcommand}" (run pandoc --help)`, { prefix: 'pandoc' });
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     cli.die(err.message, { prefix: 'pandoc' });
   }
 }
 
 return main().catch((err) => {
-  if (err?.name === 'NodeExitError') throw err;
   cli.die(err && err.message ? err.message : String(err), { prefix: 'pandoc' });
 });

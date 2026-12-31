@@ -69,7 +69,7 @@ async function review(
 ) {
   let stdout = '';
   let stderr = '';
-  let code = 0;
+  let code = null;
   const calls = [];
   const shell = [];
   const onPath = async (command) => {
@@ -85,10 +85,8 @@ async function review(
   const argv = [];
   argv.parseFlags = () => ({ flags, subcommand: command, positional: [command, ...sources] });
   const exit = (exitCode) => {
-    const error = new Error('exit');
-    error.name = 'NodeExitError';
-    error.exitCode = exitCode;
-    throw error;
+    code ??= exitCode;
+    throw new Error('exit');
   };
   const run = new (Object.getPrototypeOf(async function () {}).constructor)(
     'require',
@@ -119,21 +117,20 @@ async function review(
         env: { HOME: '/home/test', ...env },
         stdout: {
           write: (s) => {
-            stdout += s;
+            if (code === null) stdout += s;
           },
         },
         stderr: {
           write: (s) => {
-            stderr += s;
+            if (code === null) stderr += s;
           },
         },
       }
     );
   } catch (error) {
-    if (error.name !== 'NodeExitError') throw error;
-    code = error.exitCode;
+    if (code === null) throw error;
   }
-  return { code, stdout, stderr, calls, shell };
+  return { code: code ?? 0, stdout, stderr, calls, shell };
 }
 
 aemOnly('sweep and enrichment IDs keep identical paths in different sites separate', async () => {

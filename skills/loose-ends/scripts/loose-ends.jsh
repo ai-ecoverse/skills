@@ -380,7 +380,6 @@ function cgi(action, file, write) {
     notifyOwner(action, task);
     return reply(200, { ok: true, id: task.id, updated: store.updated, tasks: store.tasks });
   } catch (e) {
-    if (e && e.name === 'NodeExitError') throw e;
     if (e instanceof UsageError) return reply(400, { ok: false, error: e.message });
     if (e instanceof LookupError) return reply(e.status, { ok: false, error: e.message });
     return reply(500, { ok: false, error: String((e && e.message) || e) });
@@ -524,7 +523,6 @@ let code = 0;
 try {
   code = main(process.argv.slice(2));
 } catch (e) {
-  if (e && e.name === 'NodeExitError') throw e;
   process.stderr.write(`loose-ends: ${(e && e.message) || e}\n`);
   if (e instanceof UsageError) process.stderr.write("try 'loose-ends --help'\n");
   code = e instanceof UsageError ? 2 : 1;

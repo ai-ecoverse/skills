@@ -63,6 +63,5 @@ try {
     }
   }
 } catch (error) {
-  if (error?.name === 'NodeExitError') throw error;
   cli.die(error.message, { prefix: 'fountain' });
 }

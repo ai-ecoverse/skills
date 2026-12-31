@@ -318,7 +318,6 @@ async function panelCommand(which) {
     });
     process.stdout.write(out);
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err;
     process.stderr.write('review ' + which + ': ' + (err && err.message ? err.message : String(err)) + '\n');
     process.exit(err instanceof panel.Refused ? 2 : 1);
   }
@@ -445,7 +444,6 @@ try {
   );
   if (flags.json) process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
 } catch (err) {
-  if (err && err.name === 'NodeExitError') throw err;
   process.stderr.write((err && err.message ? err.message : String(err)) + '\n');
   process.exit(2);
 }

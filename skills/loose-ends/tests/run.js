@@ -7,13 +7,7 @@ export const SCRIPT = fileURLToPath(new URL('../scripts/loose-ends.jsh', import.
 const RAW = fs.readFileSync(SCRIPT, 'utf8');
 const SOURCE = RAW.startsWith('#!') ? `\n${RAW.slice(RAW.indexOf('\n') + 1)}` : RAW;
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`Process exited with code ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 export function sandbox() {
   const root = path.join(
@@ -51,7 +45,8 @@ function mappedFs(root, stdin, socket) {
     readSync: (fd, buf, off, len) => {
       if (fd !== 0) throw new Error('readSync is only faked for stdin');
       if (pos >= bytes.length) {
-        if (socket) throw new Error('read past CONTENT_LENGTH, which blocks forever on a CGI socket');
+        if (socket)
+          throw new Error('read past CONTENT_LENGTH, which blocks forever on a CGI socket');
         return 0;
       }
       const n = Math.min(len, bytes.length - pos);
@@ -72,16 +67,23 @@ export async function run(words, { env = {}, stdin = '', root, platform, socket 
   const out = [];
   const err = [];
   const spawned = [];
+  let exitCode = null;
+  const write = (sink) => (s) => {
+    if (exitCode === null) sink.push(String(s));
+  };
+  const toOut = write(out);
+  const toErr = write(err);
   const proc = {
     argv: ['node', SCRIPT, ...words],
     env: { ...env },
     platform,
     cwd: () => root || '/tmp',
     exit: (code = 0) => {
-      throw new NodeExitError(Number(code) || 0);
+      exitCode ??= Number(code) || 0;
+      throw new Exited();
     },
-    stdout: { isTTY: false, write: (s) => out.push(String(s)) },
-    stderr: { isTTY: false, write: (s) => err.push(String(s)) },
+    stdout: { isTTY: false, write: toOut },
+    stderr: { isTTY: false, write: toErr },
   };
   const modules = {
     fs: mappedFs(root || '/nonexistent', stdin, socket),
@@ -99,26 +101,28 @@ export async function run(words, { env = {}, stdin = '', root, platform, socket 
     if (key in modules) return modules[key];
     throw new Error(`unexpected require('${name}')`);
   };
-  const cons = { log: (...a) => out.push(`${a.join(' ')}\n`), error: (...a) => err.push(`${a.join(' ')}\n`) };
-  let exitCode = 0;
+  const cons = {
+    log: (...a) => toOut(`${a.join(' ')}\n`),
+    error: (...a) => toErr(`${a.join(' ')}\n`),
+  };
   try {
-    await new AsyncFunction('require', 'module', 'exports', 'process', 'console', '__dirname', '__filename', SOURCE)(
-      req,
-      { exports: {} },
-      {},
-      proc,
-      cons,
-      path.dirname(SCRIPT),
-      SCRIPT
-    );
+    await new AsyncFunction(
+      'require',
+      'module',
+      'exports',
+      'process',
+      'console',
+      '__dirname',
+      '__filename',
+      SOURCE
+    )(req, { exports: {} }, {}, proc, cons, path.dirname(SCRIPT), SCRIPT);
   } catch (e) {
-    if (e && e.name === 'NodeExitError') exitCode = e.code;
-    else {
+    if (exitCode === null) {
+      toErr((e && e.stack) || e);
       exitCode = 'threw';
-      err.push(String((e && e.stack) || e));
     }
   }
-  return { exitCode, stdout: out.join(''), stderr: err.join(''), spawned };
+  return { exitCode: exitCode ?? 0, stdout: out.join(''), stderr: err.join(''), spawned };
 }
 
 export function parseCgi(text) {
@@ -129,5 +133,9 @@ export function parseCgi(text) {
     const i = h.indexOf(':');
     headers[h.slice(0, i).toLowerCase()] = h.slice(i + 1).trim();
   }
-  return { status: Number.parseInt(headers.status, 10), headers, body: JSON.parse(text.slice(split + 4)) };
+  return {
+    status: Number.parseInt(headers.status, 10),
+    headers,
+    body: JSON.parse(text.slice(split + 4)),
+  };
 }
