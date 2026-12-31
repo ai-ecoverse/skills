@@ -7,6 +7,7 @@ import { connect, launchBrowser } from '@ai-ecoverse/slicc-cdp';
 
 export const SEVEN = 'https://seven.sliccy.ai/';
 export const PACKAGES = ['node', 'jsh-browser', 'bind'];
+const PRESENT = ['installed', 'outdated'];
 const PROVIDER = 'amazon-bedrock';
 const KEY_NAME = 'AWS_BEARER_TOKEN_BEDROCK';
 const PRIVATE = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10'];
@@ -237,16 +238,27 @@ export async function installPackages(seven, ids = PACKAGES) {
     ms: 300_000,
     what: 'the base tools',
   });
-  await seven.page.evaluate(async (ids) => {
-    const { updates } = document.querySelector('slicc-app').model;
-    for (const id of ids)
-      if (updates.packages().find((row) => row.id === id)?.state !== 'installed')
-        await updates.actPackage(id, 'install');
-  }, ids);
+  await seven.page.evaluate(
+    async (ids, present) => {
+      const { updates } = document.querySelector('slicc-app').model;
+      for (const id of ids) {
+        const row = () => updates.packages().find((row) => row.id === id);
+        let failure = null;
+        for (let tries = 0; tries < 2 && !present.includes(row()?.state); tries += 1)
+          failure = await updates.actPackage(id, 'install').then(
+            () => null,
+            (error) => `${error.message} ${row()?.log?.slice(-300) ?? ''}`
+          );
+        if (failure) throw new Error(failure);
+      }
+    },
+    ids,
+    PRESENT
+  );
   await waitFor(
     async () => {
       const state = await rows();
-      return { done: ids.every((id) => state[id] === 'installed'), ...state };
+      return { done: ids.every((id) => PRESENT.includes(state[id])), ...state };
     },
     { ms: 300_000, what: 'the packages' }
   );
@@ -280,7 +292,7 @@ export async function installSkill(seven, { skill, archive, packaged }) {
 export async function setUpSkill(seven, { skill, setup, gpu }) {
   const adapter = gpu && (await seven.page.evaluate(gpuName));
   if (gpu && !adapter) throw new Error(`${skill} needs a GPU, and this browser has none`);
-  if (setup) await must(seven.shell(setup, { user: 'cone' }), `setting up ${skill}`);
+  return setup ? must(seven.shell(setup, { user: 'cone' }), `setting up ${skill}`) : '';
 }
 
 export async function installedSkills(seven) {

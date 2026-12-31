@@ -27,10 +27,10 @@ The server moves a request into `w/` before it reads it and accepts only a regul
 
 `evals/tasks.json` compares SLICC's agent with and without this skill, on [`tools/skill-evals`](../../../tools/skill-evals). Without it, the agent has SLICC's own browser skill and `playwright-cli`. With it, the agent decides itself when to use `intent`; the report says how often it did.
 
-- **Setup:** `intent pull` runs once, before the first run. Every run with the skill starts from a copy of that browser profile.
+- **Setup:** `intent pull` runs once, before the first run, and then System 1 answers one question with `--require-gpu`. If it can't, the job stops before it spends anything. Every run with the skill starts from a copy of that browser profile.
 - **GPU:** the tasks need one, so CI runs them on `cloud-run-gpu`, one at a time.
-- **On every PR that changes the skill:** `pizza-form`, `cheapest-flight` and `top-story`.
-- **On request:** eight games, from the harness rounds in the README. They take up to 30 minutes and can cost more than the usual $0.50 per run, so start them with the workflow's `tasks` and `run-cap` inputs, or locally with `--tasks` and `--run-cap`.
+- **On every PR that changes the skill:** `pizza-form` and `top-story`.
+- **On request:** `cheapest-flight`, which reached its 15 minutes or $0.50 in three of its four runs on 2026-12-31, with and without the skill. Those three took $1.47 of the job's $2. Also eight games, from the harness rounds in the README. They take up to 30 minutes and can cost more than the usual $0.50 per run, so start them with the workflow's `tasks` and `run-cap` inputs, or locally with `--tasks` and `--run-cap`.
 
 What to look for: these are tasks the agent can mostly do without the skill, so the skill has to show the same score for less money.
 

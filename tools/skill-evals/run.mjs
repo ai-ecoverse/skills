@@ -194,12 +194,13 @@ export async function readySkills(tasks, { api, slicc, template, packs, log }) {
   for (const { skill, setup, gpu } of new Map(tasks.map((task) => [task.skill, task])).values()) {
     if (!setup) continue;
     const at = Date.now();
+    let said = '';
     const ready = async (seven) => {
       await api.installSkill(seven, packs[skill]);
-      await api.setUpSkill(seven, { skill, setup, gpu });
+      said = await api.setUpSkill(seven, { skill, setup, gpu });
     };
     folders.push([skill, await api.prepare({ slicc, template, gpu, ready })]);
-    log(`${skill} is set up after ${Math.round((Date.now() - at) / 1000)} s`);
+    log(`${skill} is set up after ${Math.round((Date.now() - at) / 1000)} s:\n${said.trim()}`);
   }
   return {
     dirs: Object.fromEntries(folders.map(([skill, { dir }]) => [skill, dir])),

@@ -19,7 +19,7 @@ import { validateTasks } from './format.mjs';
 import { keepShots, limitHit, promptArgs, readEvents } from './prompt.mjs';
 import { claim, pairedLift, pairsNeeded } from './report.mjs';
 import { transientJudgeError, withRetry } from './retry.mjs';
-import { main, recordPath, runAll, runOne } from './run.mjs';
+import { main, readySkills, recordPath, runAll, runOne } from './run.mjs';
 import { attachArgs, hostEnv } from './seven.mjs';
 import { loadTasks, schedule, shippedFiles, skillsToRun, skillsWithTasks } from './tasks.mjs';
 import { metricsFrom, modelsUsed, traceFrom } from './trace.mjs';
@@ -584,7 +584,10 @@ async function wholeCommand({ packaged, shipped, setup }) {
       readied = installed;
       return { dir: 'demo template', remove: async () => removed.push('demo template') };
     },
-    setUpSkill: async (seven, { skill, setup, gpu }) => booted.push([seven, skill, setup, gpu]),
+    setUpSkill: async (seven, { skill, setup, gpu }) => {
+      booted.push([seven, skill, setup, gpu]);
+      return 'pulled\n';
+    },
     boot: async ({ template, gpu }) => {
       booted.push([template, gpu]);
       installed = template === 'demo template' ? readied : null;
@@ -657,6 +660,22 @@ test('a skill with a setup is set up once, and every run with the skill starts f
     setup: 'demo pull',
     shipped: ['demo/SKILL.md', 'demo/scripts/demo.jsh'],
   }));
+
+test('the log shows what a setup said', async () => {
+  const said = [];
+  const api = {
+    installSkill: async () => {},
+    setUpSkill: async () => 'pulled\nthe model answered\n',
+    prepare: async ({ ready }) => {
+      await ready({});
+      return { dir: 'ready', remove: async () => {} };
+    },
+  };
+  const task = { skill: 'demo', setup: 'demo pull', gpu: true };
+  const ready = await readySkills([task], { api, packs: {}, log: (line) => said.push(line) });
+  is(ready.dirs, { demo: 'ready' });
+  is(said, ['demo is set up after 0 s:\npulled\nthe model answered']);
+});
 
 test('the command line checks task files without a key and says what is missing', () => {
   const run = (...args) =>

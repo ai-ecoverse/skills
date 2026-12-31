@@ -287,6 +287,39 @@ test('the template has the packages and stays until removed, or goes when they f
   }
 });
 
+test('a package that fails to install is tried once more, then named with its log', async () => {
+  const stub = stubSlicc();
+  const seven = { page: { evaluate: async (fn, ...args) => fn(...args) } };
+  const [row] = stub.model.updates.packages();
+  const install = stub.model.updates.actPackage;
+  const failing = (times) => {
+    let left = times;
+    row.state = 'available';
+    stub.calls.length = 0;
+    stub.model.updates.actPackage = async (id) => {
+      if (left === 0) return install(id);
+      left -= 1;
+      stub.calls.push(`failed ${id}`);
+      row.log = 'ERR_PNPM_FETCH_503';
+      throw new Error('pnpm stopped');
+    };
+  };
+  try {
+    failing(1);
+    await installPackages(seven, [row.id]);
+    is(stub.calls, [`failed ${row.id}`, `install ${row.id}`]);
+    failing(9);
+    await rejects(() => installPackages(seven, [row.id]), /pnpm stopped ERR_PNPM_FETCH_503/);
+    is(stub.calls, [`failed ${row.id}`, `failed ${row.id}`]);
+    failing(9);
+    row.state = 'outdated';
+    await installPackages(seven, [row.id]);
+    is(stub.calls, []);
+  } finally {
+    stub.restore();
+  }
+});
+
 test('a skill goes in as root, and a packaged one is added as a package', async () => {
   const seen = [];
   const seven = {
@@ -318,7 +351,9 @@ test('a skill is set up as the cone, and only where its GPU is', async () => {
     page: { evaluate: async (fn) => fn() },
     shell: async (script, options) => {
       ran.push([script, options.user]);
-      return script === 'bad' ? { status: 3, stdout: '', stderr: 'no model' } : { status: 0 };
+      return script === 'bad'
+        ? { status: 3, stdout: '', stderr: 'no model' }
+        : { status: 0, stdout: 'pulled' };
     },
   };
   const setUp = (gpu, setup = 'demo pull') => setUpSkill(seven, { skill: 'demo', setup, gpu });
@@ -335,8 +370,8 @@ test('a skill is set up as the cone, and only where its GPU is', async () => {
     is(ran, []);
     await setUp(false);
     withGpu({ vendor: 'nvidia', architecture: 'ampere' });
-    await setUp(true);
-    await setUp(true, '');
+    is(await setUp(true), 'pulled');
+    is(await setUp(true, ''), '');
     is(ran, [
       ['demo pull', 'cone'],
       ['demo pull', 'cone'],

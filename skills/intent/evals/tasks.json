@@ -2,7 +2,7 @@
   "benchmark": "ecoverse-intent",
   "last_updated": "2026-12-31",
   "gpu": true,
-  "setup": "intent pull",
+  "setup": "intent pull && intent --intent 'open https://example.com' && intent --intent 'what is the main heading?' --require-gpu && rm -r ~/.local/state/intent",
   "tasks": [
     {
       "id": "pizza-form",
@@ -36,7 +36,8 @@
       "slicc": {
         "website": "https://www.google.com/travel/flights",
         "skills": ["intent"],
-        "timeoutSeconds": 900
+        "timeoutSeconds": 900,
+        "onRequest": true
       }
     },
     {
