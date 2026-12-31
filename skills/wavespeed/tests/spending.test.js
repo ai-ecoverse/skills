@@ -32,6 +32,50 @@ test('run submits once when the answer is a 5xx, and says how to look for the ta
   }
 });
 
+test('run stops before anything is sent when a word would not reach the model', async () => {
+  for (const [stray, named] of [
+    [['size=1024'], 'size=1024'],
+    [['--size', '1024'], '--size'],
+    [['-p', 'size=1024'], '-p'],
+    [['--confirm', 'size=1024'], 'size=1024'],
+    [['--wait', 'size=1024'], 'size=1024'],
+    [['--json', 'size=1024'], 'size=1024'],
+    [['--dry-run', 'size=1024'], 'size=1024'],
+    [['--', 'size=1024'], 'size=1024'],
+  ]) {
+    for (const words of [
+      [...RUN, ...stray],
+      ['run', 'acme/paint', ...stray],
+    ]) {
+      const r = await wavespeed(words, {
+        routes: { 'POST /acme/paint': { data: { id: 't1' } } },
+      });
+      is(r.exitCode, 1, words.join(' '));
+      is(r.calls, [], words.join(' '));
+      is(r.stdout, '');
+      ok(r.stderr.includes(`"${named}"`), r.stderr);
+      ok(r.stderr.includes('Nothing was sent'), r.stderr);
+    }
+  }
+});
+
+test('run still takes each of its own flags', async () => {
+  const words = [...RUN, '--confirm', 'true', '--json', '--wait', '--poll-interval', '1'];
+  const r = await wavespeed([...words, '--timeout', '9', '--key', KEY, '--out', '/tmp/o.txt'], {
+    routes: {
+      'POST /acme/paint': { data: { id: 't1' } },
+      'GET /predictions/t1/result': { data: { id: 't1', status: 'completed', outputs: ['text'] } },
+    },
+  });
+  is(r.exitCode, 0, r.stderr);
+  is(posts(r).length, 1);
+  const held = await wavespeed([...RUN, '--dry-run', '--json-input', '/home/tester/i.json'], {
+    fs: nodeFs({ '/home/tester/i.json': '{"n":1}' }),
+  });
+  is(held.exitCode, 0, held.stderr);
+  is(posts(held), []);
+});
+
 test('run submits once when the connection drops or no task id comes back', async () => {
   for (const route of [lost('other side closed'), () => new Response('<html>'), [200, {}]]) {
     const r = await wavespeed([...RUN, '--json'], { routes: { 'POST /acme/paint': route } });

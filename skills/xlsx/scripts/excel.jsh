@@ -445,6 +445,9 @@ async function cmdNew(remote) {
 
 async function cmdToken() {
   if (flags.reveal && flags.token) cli.die('--reveal prints the captured token; it never repeats one given with --token');
+  if (flags.reveal && process.env.EXCEL_GRAPH_TOKEN) {
+    cli.die('--reveal prints the captured token; it never repeats the one in EXCEL_GRAPH_TOKEN. Unset that variable first');
+  }
   const token = await getToken();
   const { exp, upn, scp } = decodeExp(token);
   if (exp && exp * 1000 <= Date.now()) cli.die('the token has expired; run excel token --refresh');
@@ -490,7 +493,8 @@ ${c.bold('FLAGS')}
   --token <jwt>       Use an explicit Graph token (skips capture + cache)
   --refresh           Force a fresh token capture (ignore the cache)
   --reveal            token: print the token itself, for another program to read.
-                      Not for agents: what a command prints is in their transcript
+                      Not for agents: what a command prints is in their transcript.
+                      Only a captured token: exits 1 with --token or EXCEL_GRAPH_TOKEN
   --json              Machine-readable JSON output
 
 ${c.bold('AUTH')}

@@ -98,7 +98,7 @@ function loadData(spec) {
   if (spec.startsWith('@')) {
     const path = spec.slice(1);
     if (!fs.existsSync(path)) die(`no such data file: ${path}`);
-    text = fs.readFileSync(path, 'utf8');
+    text = fs.readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
     isCsv = /\.(csv|tsv|txt)$/i.test(path);
   }
   if (isCsv) {

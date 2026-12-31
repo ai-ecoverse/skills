@@ -19,10 +19,16 @@ An earlier version of `aem-ext` (and this reference) said a cookie credential
 > caller-supplied `Cookie` header.
 
 **That premise is true. The conclusion drawn from it was not.** `fetch()` does strip
-`Cookie` — but **`curl` does not**, and `aem` / `aem-ext` already shell out to
-`curl` for some operations (`cmdPut`'s byte-faithful upload, for one). So a cookie
-credential is fully usable; it just has to go through `curl` instead of `fetch()`.
-`aem-ext` now does that for every operation, not only `put`.
+`Cookie` — but **`curl` does not**. So a cookie credential is fully usable; it just has
+to go through `curl` instead of `fetch()`.
+
+`aem-ext` picks the transport by credential, the same for every operation, `put` included:
+
+| Credential | Transport |
+|---|---|
+| API key, IMS token | `fetch()` with `redirect: 'error'`, so a redirect ends the command and no other host gets the credential (since #1121; before that, `put` used `curl` for these too) |
+| login cookie | `curl`, because `fetch()` can't send a `Cookie` header |
+| `--tab` | the signed-in tab's own `fetch()` |
 
 Verified live 2026-09-07, all against `https://api.aem.live/ai-ecoverse/sites/slicc-website`:
 
