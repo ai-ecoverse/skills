@@ -161,6 +161,66 @@ test('the names of a thread are looked up with a request that fails at a redirec
   );
 });
 
+const UPLOAD = 'https://files.slack.com/upload/v1/made-up';
+
+const upload = async (web) => {
+  const calls = [];
+  const localConfig = JSON.stringify({ teams: { [TEAM]: { token: SESSION, user_id: 'U1' } } });
+  const answers = {
+    'files.getUploadURLExternal': { ok: true, upload_url: UPLOAD, file_id: 'F9' },
+    'files.completeUploadExternal': { ok: true, files: [{ id: 'F9' }] },
+  };
+  const r = await run('scripts/slack.jsh', [`--ws=${TEAM}`, 'upload', 'C1', '/tmp/x.bin'], {
+    fetch: web.fetch,
+    modules: {
+      fs: nodeFs({ '/tmp/x.bin': 'made-up file' }),
+      'sliccy:exec': { spawn: async () => ({ exitCode: 0, stdout: 'OK - 12', stderr: '' }) },
+      'sliccy:browser': {
+        findTab: async () => TAB,
+        localStorage: async () => localConfig,
+        fetch: async (_tab, url) => {
+          calls.push(methodOf(url));
+          return { status: 200, body: answers[methodOf(url)] };
+        },
+      },
+    },
+  });
+  return { ...r, calls };
+};
+
+test('upload posts the file with a fetch that fails at a redirect', async () => {
+  const web = network(() => answer('OK - 12'));
+  const r = await upload(web);
+  is(r.exitCode, 0, r.stderr);
+  is(
+    web.calls.map((c) => [c.method, c.url, c.redirect, String(c.body)]),
+    [['POST', UPLOAD, 'error', 'made-up file']]
+  );
+  is(r.calls, ['files.getUploadURLExternal', 'files.completeUploadExternal']);
+});
+
+test('a redirect ends upload with exit 1, and no other host gets the file', async () => {
+  for (const kind of Object.keys(REASONS)) {
+    const web = network(away, kind);
+    const r = await upload(web);
+    is([r.exitCode, r.stdout], [1, ''], kind);
+    is(
+      web.calls.map((c) => c.url),
+      [UPLOAD]
+    );
+    is(r.calls, ['files.getUploadURLExternal'], 'the upload is not completed');
+    ok(r.stderr.includes("https://files.slack.com can't be reached, or it answered"), r.stderr);
+    ok(r.stderr.includes('no other host got the file'), r.stderr);
+    ok(!r.stderr.includes('made-up'), r.stderr);
+  }
+});
+
+test('upload fails on an HTTP error even when its text says OK', async () => {
+  const r = await upload(network(() => answer('not OK', 500)));
+  is([r.exitCode, r.stdout, r.calls], [1, '', ['files.getUploadURLExternal']]);
+  ok(r.stderr.includes('HTTP 500'), r.stderr);
+});
+
 const IDENTITY = 'made-up-user-identity';
 
 function messenger(answers) {

@@ -10,7 +10,6 @@ const SLACK_DOMAIN = 'app.slack.com';
 const fs = require('fs');
 
 const browser = require('sliccy:browser');
-const exec = require('sliccy:exec');
 
 // On a host, sliccy-browser finds Chrome itself when SLICC_CDP_URL is unset:
 // `slicc browsers --json`, then DevToolsActivePort under SLICC's profile dirs
@@ -1214,14 +1213,32 @@ const commands = {
     const up = await slackApi('files.getUploadURLExternal', { filename, length: String(size) }, wsId);
     if (!up.ok) { console.error('Error (getUploadURL):', up.error); process.exit(1); }
 
-    // Step 2: POST the raw bytes with --data-binary (NOT multipart -F: the
+    // Step 2: POST the raw bytes (NOT multipart: the
     // pre-signed S3 upload URL expects exactly `length` raw bytes; multipart
     // boundary overhead makes small files fail with "internal error: s3_upload").
-    // The URL is pre-signed, so plain curl (no cookie) works, and this keeps the
-    // binary out of the eval bridge.
-    const post = await exec.spawn(['curl', '-s', '-X', 'POST', up.upload_url, '--data-binary', `@${file}`]);
-    if (post.exitCode !== 0 || !/\bOK\b/.test(post.stdout)) {
-      console.error('Error uploading bytes:', post.stdout || post.stderr || `exit ${post.exitCode}`);
+    const bytes = await fs.promises.readFile(file);
+    let answer;
+    let uploaded;
+    try {
+      const res = await fetch(up.upload_url, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: bytes,
+      });
+      const text = await res.text();
+      answer = `HTTP ${res.status} ${text}`.trim();
+      uploaded = res.ok && /\bOK\b/.test(text);
+    } catch (e) {
+      const why = e?.cause?.message || e?.message || String(e);
+      console.error(
+        `Error uploading bytes: ${new URL(up.upload_url).origin} can't be reached, or it answered with a redirect (${why}). ` +
+          'Check the connection and retry. Redirects are not followed, so no other host got the file.'
+      );
+      process.exit(1);
+    }
+    if (!uploaded) {
+      console.error('Error uploading bytes:', answer);
       process.exit(1);
     }
 

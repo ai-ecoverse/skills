@@ -584,13 +584,13 @@ const signedIn = (win) => {
   };
 };
 
-test('__getToken sends the refresh token with a fetch that fails at a redirect', async () => {
+test('__getToken sends the refresh token with a fetch that does not follow a redirect', async () => {
   const { win, posts, api } = fakePage(() => ({ access_token: 'aaa.e30.zzz', expires_in: 3600 }));
   signedIn(win);
   is(await api.getToken('graph.microsoft.com'), 'aaa.e30.zzz');
   is(
     posts.map((p) => [p.url, p.redirect]),
-    [[`${TENANT}/oauth2/v2.0/token`, 'error']]
+    [[`${TENANT}/oauth2/v2.0/token`, 'manual']]
   );
 });
 
@@ -635,7 +635,7 @@ test('a token request the page refuses ends the command, also where errors are n
       err = e;
     }
     is(err?.name, 'NodeExitError');
-    is(posts, [`${TENANT}/oauth2/v2.0/token`]);
+    is(posts, Array(2).fill(`${TENANT}/oauth2/v2.0/token`), 'every sign-in was tried');
     const said = exit.dies.at(-1);
     ok(
       said.includes(
@@ -646,6 +646,113 @@ test('a token request the page refuses ends the command, also where errors are n
     ok(said.includes('no other host got the refresh token'), said);
     ok(!said.includes('made-up-refresh-token'));
   }
+});
+
+const TOKEN = { access_token: 'ccc.e30.zzz', expires_in: 3600 };
+const REDIRECTED = { type: 'opaqueredirect', status: 0, json: async () => JSON.parse('') };
+const byClient = (win, answers) => {
+  const asked = [];
+  win.__sliccTeamsFetch = async (_url, init) => {
+    const id = new URLSearchParams(init.body).get('client_id');
+    asked.push(id);
+    if (answers[id] === 'down') throw new TypeError('Failed to fetch');
+    return answers[id] === 'away' ? REDIRECTED : { json: async () => answers[id] };
+  };
+  return asked;
+};
+const settle = (promise) =>
+  promise.then(
+    (value) => ({ value }),
+    (e) => ({ message: e.message, unreached: e.unreached })
+  );
+
+test('__getToken tries the next sign-in after a network error', async () => {
+  const { win, api } = fakePage(() => ({}));
+  signedIn(win);
+  const asked = byClient(win, { [WEB]: 'down', other: TOKEN });
+  is(await settle(api.getToken('graph.microsoft.com')), { value: TOKEN.access_token });
+  is(asked, [WEB, 'other']);
+});
+
+test('__getToken reports a network error once no sign-in is left, whichever came first', async () => {
+  const refused = { error: 'invalid_grant' };
+  for (const answers of [
+    { [WEB]: 'down', other: 'down' },
+    { [WEB]: 'down', other: refused },
+    { [WEB]: refused, other: 'down' },
+  ]) {
+    const { win, api } = fakePage(() => ({}));
+    signedIn(win);
+    const asked = byClient(win, answers);
+    const r = await settle(api.getToken('graph.microsoft.com'));
+    is([asked, r.unreached], [[WEB, 'other'], true]);
+    ok(r.message.includes("https://login.microsoftonline.com can't be reached"), r.message);
+  }
+});
+
+test('__getToken stops at a redirect, even with another sign-in left', async () => {
+  const { win, api } = fakePage(() => ({}));
+  signedIn(win);
+  const asked = byClient(win, { [WEB]: 'away', other: TOKEN });
+  const r = await settle(api.getToken('graph.microsoft.com'));
+  is([asked, r.unreached], [[WEB], true]);
+  ok(r.message.includes('https://login.microsoftonline.com answered with a redirect'), r.message);
+  ok(r.message.includes('no other host got the refresh token'), r.message);
+});
+
+const SKYPE = /const SKYPE_PREAMBLE = `([\s\S]*?)\n`;/.exec(SOURCE)[1].replaceAll('\\\\', '\\');
+const SKYPE_TOKEN = 'made-up-skype-token';
+const CHATS = 'https://emea.ng.msg.example';
+
+function chatService(respond) {
+  const sent = [];
+  const win = {
+    __sliccTeamsHook: true,
+    __sliccTeamsSkype: { st: SKYPE_TOKEN, gtms: { chatService: CHATS }, exp: Date.now() + 9e6 },
+  };
+  const page = {
+    window: win,
+    location: { href: 'https://teams.cloud.microsoft/' },
+    fetch: async (url, init) => {
+      sent.push([url, init.redirect, init.headers.Authentication]);
+      return respond();
+    },
+  };
+  const exit = exitStub();
+  const { skypeEval } = load(SOURCE, ['skypeEval'], {
+    AUTH_PREAMBLE: PREAMBLE,
+    SKYPE_PREAMBLE: SKYPE,
+    ensureTab: async () => ({ targetId: 'OWN' }),
+    die: exit.die,
+    browser: {
+      evalAsync: async (_tab, source) =>
+        new Function(...Object.keys(page), `return ${source}`)(...Object.values(page)),
+    },
+  });
+  return { sent, dies: exit.dies, ask: () => skypeEval("return await __chatGet('/v1/me');") };
+}
+const ASKED = [[`${CHATS}/v1/me`, 'error', `skypetoken=${SKYPE_TOKEN}`]];
+
+test('the chat service gets the Skype token with a fetch that fails at a redirect', async () => {
+  const { sent, ask } = chatService(() => new Response('{"a":1}'));
+  is(await ask(), { status: 200, ok: true, data: { a: 1 } });
+  is(sent, ASKED);
+});
+
+test('a chat request the page refuses ends the command and says why', async () => {
+  const { sent, dies, ask } = chatService(() => {
+    throw new TypeError('Failed to fetch');
+  });
+  let err;
+  try {
+    await ask();
+  } catch (e) {
+    err = e;
+  }
+  is([err?.name, sent, dies.length], ['NodeExitError', ASKED, 1]);
+  ok(dies[0].includes(`${CHATS} can't be reached, or it answered with a redirect`), dies[0]);
+  ok(dies[0].includes('no other host got the Skype token'), dies[0]);
+  ok(!dies[0].includes(SKYPE_TOKEN));
 });
 
 // ── copilot delivery ──────────────────────────────────────────────────────────

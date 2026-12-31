@@ -194,7 +194,10 @@ Scans up to `--max-teams` teams (default 10). Progress is printed to stderr.
 its `SOURCE_PROTOCOL.md`). Prints a **single JSON array** to stdout and
 nothing else; all progress/warnings go to stderr and the command always exits
 `0` (an empty inbox is `[]`) — including when Teams itself is unavailable, e.g.
-no signed-in tab, so the aggregator degrades instead of failing. Intended to be
+no signed-in tab, so the aggregator degrades instead of failing. The one
+exception: when a host that gets a sign-in token can't be reached or answers
+with a redirect, it prints why, exits `1` and prints no array. `monday` then
+warns and goes on with its other sources. Intended to be
 called by `monday`, which merges
 it with `gh`, `slack`, `outlook`, `gmail` and `servicenow`.
 
