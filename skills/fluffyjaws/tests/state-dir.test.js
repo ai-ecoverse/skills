@@ -14,10 +14,11 @@ function stateUnder(proc) {
   const lines = SOURCE.split('\n').filter((l) =>
     names.some((n) => new RegExp(`^const ${n} = `).test(l))
   );
-  return new Function('__dirname', 'process', `${lines.join('\n')}\nreturn { ${names.join(', ')} };`)(
-    INSTALLED,
-    proc
-  );
+  return new Function(
+    '__dirname',
+    'process',
+    `${lines.join('\n')}\nreturn { ${names.join(', ')} };`
+  )(INSTALLED, proc);
 }
 
 const jsh = (env) => ({ versions: { jsh: '0.64.0' }, env });
@@ -39,22 +40,26 @@ test('under jsh, HOME is the fallback, then /tmp', () => {
 });
 
 test('outside jsh, state stays in the skill folder', () => {
-  is(stateUnder({ versions: {}, env: { FJ_STATE_DIR: '/s/fj', HOME: '/h' } }).STATE_DIR, '/opt/skills/fluffyjaws');
+  is(
+    stateUnder({ versions: {}, env: { FJ_STATE_DIR: '/s/fj', HOME: '/h' } }).STATE_DIR,
+    '/opt/skills/fluffyjaws'
+  );
 });
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 async function runFj(words, env, sessionId) {
   const out = [];
   const err = [];
-  const exit = (code = 0) => {
-    throw new NodeExitError(Number(code) || 0);
+  let code = null;
+  const write = (sink) => (text) => {
+    if (code === null) sink.push(text);
+  };
+  const toOut = write(out);
+  const toErr = write(err);
+  const exit = (n = 0) => {
+    code ??= Number(n) || 0;
+    throw new Exited();
   };
   const identity = new Proxy((s) => String(s ?? ''), { get: () => identity });
   const browser = {
@@ -69,11 +74,11 @@ async function runFj(words, env, sessionId) {
   };
   const cli = {
     help: (text) => {
-      out.push(text);
+      toOut(text);
       exit(0);
     },
     die: (msg) => {
-      err.push(String(msg));
+      toErr(String(msg));
       exit(1);
     },
   };
@@ -83,19 +88,17 @@ async function runFj(words, env, sessionId) {
     versions: { jsh: '0.64.0' },
     env,
     exit,
-    stdout: { write: (s) => out.push(String(s)) },
-    stderr: { write: (s) => err.push(String(s)) },
+    stdout: { write: (s) => toOut(String(s)) },
+    stderr: { write: (s) => toErr(String(s)) },
   };
-  const cons = { log: (...a) => out.push(a.join(' ')), error: (...a) => err.push(a.join(' ')) };
+  const cons = { log: (...a) => toOut(a.join(' ')), error: (...a) => toErr(a.join(' ')) };
   const run = new AsyncFunction('require', 'process', 'console', '__dirname', '__filename', SOURCE);
-  let code = 0;
   try {
     await run((n) => modules[n], proc, cons, path.dirname(FILE), FILE);
   } catch (e) {
-    if (e?.name !== 'NodeExitError') throw e;
-    code = e.code;
+    if (code === null) throw e;
   }
-  return { code, stdout: out.join('\n'), stderr: err.join('\n') };
+  return { code: code ?? 0, stdout: out.join('\n'), stderr: err.join('\n') };
 }
 
 test('mcp init creates the state folder and mcp session reads the id back', async () => {

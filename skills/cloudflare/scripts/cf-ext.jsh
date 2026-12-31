@@ -1270,7 +1270,6 @@ async function cmdContracts(flags) {
       read++;
       return parseInvoice(got.text);
     } catch (e) {
-      if (e && e.name === 'NodeExitError') throw e;
       notes.push('could not read ' + (rec.receipt_id || rec.id) + ': ' + trunc(e.message, 90));
       return null;
     }
@@ -1607,7 +1606,6 @@ async function main() {
       { prefix: 'cf-ext' },
     );
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err; // MANDATORY re-throw
     cli.die(err.message, { prefix: 'cf-ext' });
   }
 }

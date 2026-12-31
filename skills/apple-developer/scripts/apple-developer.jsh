@@ -216,7 +216,6 @@ async function cmdProfileDownload(ref) {
   try {
     await fs.promises.rename(tmp, out);
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err;
     await fs.promises.unlink(tmp).catch(() => {});
     throw err;
   }
@@ -285,7 +284,6 @@ async function main() {
         cli.die(`unknown command: ${subcommand}\nRun 'apple-developer --help' for usage.`, { prefix: PREFIX });
     }
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err;
     cli.die(cdpFailureHint(err) || (err && err.message ? err.message : String(err)), { prefix: PREFIX });
   }
 }
