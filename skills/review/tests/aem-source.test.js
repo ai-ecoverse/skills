@@ -27,7 +27,7 @@ async function aemCard(org, site, command = 'sweep', id) {
     requireOrgSite: () => ({ org, site }),
     apiBase: () => 'https://admin.example.invalid',
     operationUrl: () => 'https://admin.example.invalid/status',
-    dieOnError() {},
+    requireOk() {},
     process: {
       stdout: {
         write: (s) => {
