@@ -14,7 +14,7 @@
   ],
   "dependencies": {
     "@ai-ecoverse/kev.js": "1.2.0",
-    "@ai-ecoverse/sliccy-browser": "0.2.13",
+    "@ai-ecoverse/sliccy-browser": "0.2.14",
     "onnxruntime-web": "1.31.1"
   },
   "license": "Apache-2.0",
