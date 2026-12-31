@@ -17,6 +17,9 @@ FLAGS
   --json       print the file, its page count and its size as JSON
   -h, --help   show this help
 
+  Background colors and PNG/JPEG background images come from the slide, its
+  layout, its master or the theme. One that can't be drawn is named.
+
   Fonts come from the deck itself, else from cdn.jsdelivr.net for a few common
   families, else Helvetica is used.
 
