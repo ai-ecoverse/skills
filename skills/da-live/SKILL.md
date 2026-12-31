@@ -78,4 +78,5 @@ rows. `da-live recalc` repairs `total`, `limit` and `offset`.
 ## After a change
 
 DA stores the source only. The site changes when the page is previewed and published, which
-the `aem` skill does. Every command takes `--json` and exits 1 on an error.
+the `aem` skill does. Every command exits 1 on an error and takes `--json`,
+except that `get` without a file always prints the file itself.
