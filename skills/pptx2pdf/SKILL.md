@@ -1,9 +1,9 @@
 ---
 name: pptx2pdf
 description: |
-  Convert PPTX files to PDF, preserving slide backgrounds, text styles, colors,
-  alignment, word-wrap, and embedded PNG/JPEG images, with the `pptx2pdf`
-  command. No LibreOffice or other external tools required.
+  Convert PPTX files to PDF, preserving slide background colors and images, text
+  styles, colors, alignment, word-wrap, and embedded PNG/JPEG images, with the
+  `pptx2pdf` command. No LibreOffice or other external tools required.
   Use when the user asks to convert a presentation to PDF, export slides as PDF,
   or download a PPTX as PDF. Triggers on phrases like "convert ppt to pdf",
   "export presentation as pdf", "turn this pptx into a pdf", "save slides as pdf".
@@ -12,11 +12,18 @@ allowed-tools: bash
 
 # pptx2pdf
 
-Converts a PPTX file to a PDF with one 960×540 pt page per slide. It keeps slide
-background colors (theme colors too, from the slide, its layout or its master), text
-styling (bold, italic, color, alignment, word-wrap) and embedded PNG/JPEG images. Not
-supported: background images, charts, SmartArt, grouped shapes and gradients (a gradient
-background gets its first color).
+Converts a PPTX file to a PDF with one 960×540 pt page per slide. It keeps:
+
+- slide backgrounds, from the slide, its layout, its master or the theme: colors (theme
+  colors too) and PNG/JPEG images, stretched or tiled, with their offsets, cropping and
+  transparency
+- text styling (bold, italic, color, alignment, word-wrap)
+- PNG/JPEG pictures on the slide itself
+
+Not supported: charts, SmartArt, grouped shapes, gradients (a gradient background gets its
+first color), recolored images (drawn in their own colors), shapes and pictures placed on
+a layout or master, and slide sizes other than 13.33×7.5 in (shapes keep their size, while
+a background image is stretched to the page).
 
 ## Install (SLICC 7)
 
