@@ -51,7 +51,8 @@ test('the SLICC 7 holder keeps stdin open and is stopped in the same session', (
   );
   is((SKILL + FILTER_DOC).match(/\/tmp\//g), null);
   ok(seven.includes('playwright-cli -s capture stop-recording'));
-  ok(seven.includes('/recordings/<recordingId>/recording.har'));
+  ok(seven.includes('~/.config/slicc/playwright-cli/recordings/<recordingId>/recording.har'));
+  is(seven.includes('`/recordings'), false);
   ok(seven.includes('--include-credentials'));
 });
 

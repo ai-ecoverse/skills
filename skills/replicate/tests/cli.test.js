@@ -266,6 +266,84 @@ test('run still takes --version and --token', async () => {
   is(JSON.parse(posts(r)[0].body), { version: 'v9', input: { n: 2 } });
 });
 
+test('run refuses --version and --token without one clear value, before anything is sent', async () => {
+  for (const name of ['--version', '--token']) {
+    for (const [given, why] of [
+      [[name], 'none was given'],
+      [[`${name}=`], 'none was given'],
+      [[name, 'v8', name, 'v9'], 'more than once'],
+      [[name, 'v9', name], 'more than once'],
+    ]) {
+      for (const extra of [['--confirm'], ['--confirm', '--json'], ['--dry-run'], []]) {
+        const words = ['run', 'acme/cat', 'n=2', ...extra, ...given];
+        const r = await replicate(words, { routes: RUNS });
+        is(r.exitCode, 1, words.join(' '));
+        is(r.calls, [], words.join(' '));
+        is(r.stdout, '');
+        ok(r.stderr.startsWith(`replicate: ${name} takes one value`), r.stderr);
+        ok(r.stderr.includes(why), r.stderr);
+      }
+    }
+  }
+});
+
+const SUBMITS = [
+  ['/predictions', 'POST /predictions'],
+  ['predictions/?x=1', 'POST /predictions/'],
+  ['https://api.replicate.com/v1/predictions', 'POST /predictions'],
+  ['/models/acme/cat/predictions', 'POST /models/acme/cat/predictions'],
+  ['/deployments/acme/cat/predictions', 'POST /deployments/acme/cat/predictions'],
+];
+
+test('an unclear api POST of a prediction is sent once and gives the hint of run', async () => {
+  for (const [path, route] of SUBMITS) {
+    for (const [answer, said] of [
+      [[503, { detail: 'busy' }], 'busy (HTTP 503)'],
+      [new TypeError('fetch failed'), 'fetch failed'],
+    ]) {
+      const r = await replicate(['api', 'post', path, '--data', '{}'], {
+        routes: { [route]: answer },
+      });
+      const run = await replicate(['run', 'acme/cat', '--confirm'], {
+        routes: { ...RUNS, 'POST /predictions': answer },
+      });
+      is(r.exitCode, 1, path);
+      is(posts(r).length, 1, path);
+      is(r.stdout, '');
+      ok(r.stderr.startsWith(`replicate: ${said}\n`), r.stderr);
+      ok(r.stderr.includes('`replicate prediction list`'), r.stderr);
+      ok(run.stderr.endsWith(r.stderr), run.stderr);
+    }
+  }
+});
+
+test('api gives no hint when no prediction can have been made, and prints a good answer', async () => {
+  for (const [words, routes] of [
+    [['POST', '/predictions'], { 'POST /predictions': [422, { detail: 'busy' }] }],
+    [['POST', '/predictions/p1/cancel'], { 'POST /predictions/p1/cancel': [503, {}] }],
+    [['GET', '/predictions'], { 'GET /predictions': [503, { detail: 'busy' }] }],
+    [['POST', 'https://evil.example/v1/predictions'], {}],
+    [['POST', 'http//predictions'], {}],
+  ]) {
+    const r = await replicate(['api', ...words], { routes });
+    is(r.exitCode, 1, words.join(' '));
+    is(
+      r.calls.map((c) => c.key),
+      Object.keys(routes)
+    );
+    ok(!r.stderr.includes('prediction list'), r.stderr);
+  }
+  const old = await replicate(['api', 'POST', '/predictions'], { network: 'outdated' });
+  is(old.calls, []);
+  ok(!old.stderr.includes('prediction list'), old.stderr);
+  const good = await replicate(['api', 'POST', '/predictions', '--data', '{"input":{}}'], {
+    routes: RUNS,
+  });
+  is(good.exitCode, 0, good.stderr);
+  is(JSON.parse(good.stdout), RUNS['POST /predictions'][1]);
+  is(JSON.parse(posts(good)[0].body), { input: {} });
+});
+
 test('an unclear submit is sent once and points to the prediction list', async () => {
   for (const [answer, said] of [
     [[500, { detail: 'upstream' }], 'upstream (HTTP 500)'],

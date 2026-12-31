@@ -11,6 +11,8 @@ const NAMES = [
   'jerkToken',
   'resolveSource',
   'noCredentialsMessage',
+  'unanswered',
+  'postForm',
   'refreshAccessToken',
   'getAccessToken',
 ];

@@ -88,7 +88,6 @@ return {
     },
     'sliccy:color': new Proxy({}, { get: () => (s) => String(s) }),
     'sliccy:fmt': { trunc: (s) => String(s), date: () => '' },
-    'sliccy:http': { client: () => ({}) },
     'sliccy:exec': { exec: execFn },
   };
   const requireStub = (id) => {

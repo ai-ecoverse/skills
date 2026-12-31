@@ -1,133 +1,96 @@
 ---
 name: screen-recorder
-description: Record the screen, a window, or a browser tab to WebM with synchronised microphone and webcam tracks, driven from a sprinkle panel — then hand the result to an editor. Use when the user wants a screencast, a screen recording, a demo video, a product walkthrough, a bug reproduction video, a talking-head clip, a picture-in-picture recording, or a timed screenshot. Also use for "record my screen", "capture this window", "make a screencast", "record a demo", "film this bug", "record me talking over the browser", "start recording", "take a screenshot in N seconds". Produces a timestamped capture folder with one WebM per track plus a manifest.json carrying true frame geometry, per-track durations, start skew and a trim-in point, so a downstream editor (remotion-clipper, ffmpeg) can cut without guessing. Not for editing or transcoding existing video (use ffmpeg or remotion-clipper), not for interviewing a user (use interview-me), and not for single static page screenshots (use `playwright-cli screenshot`).
+description: Record the screen, a window or a browser tab to WebM, with the user's voice and camera if wanted, and optionally while a script drives the page on camera. Use when the user wants a screencast, a screen recording, a demo video, a product walkthrough, a bug reproduction video, a talking-head clip or a timed screenshot. Also use for "record my screen", "capture this window", "make a screencast", "record a demo", "film this bug", "record me talking over the browser", "start recording", "stop the recording", "take a screenshot in N seconds". Each recording is a folder with one WebM per picture and a manifest.json (sizes, durations, offsets, where to trim), ready for an editor such as remotion-clipper. Not for converting existing video (use media or remotion-clipper), not for interviewing the user (use interview-me), and not for a screenshot of a web page (use playwright-cli screenshot).
 allowed-tools: bash
 ---
 
 # screen-recorder
 
-Screen, window and tab recording with synchronised mic and webcam, from a sprinkle panel.
+Records the screen with SLICC's own capture prompts. **The user always picks what to share**: a
+recording waits until they click **Choose what to share** in SLICC's tab and pick a screen,
+window or tab in Chrome's dialog. Say so before you start, and say what to pick.
 
-`getDisplayMedia` needs a real user gesture and a human pick in Chrome's share dialog, so **an agent cannot start a recording on its own**. This skill supplies the panel the human clicks, then hands the agent a machine-readable manifest.
+## Install (SLICC 7)
 
-## Setup (first time)
+This skill is an npm package: `package.json` `bin` maps `screen-recorder` to the
+`#!/usr/bin/env jsh` script `scripts/screen-recorder.jsh`. It records with
+[slicc-media](https://github.com/ai-ecoverse/slicc-media)'s `media`.
 
 ```sh
-screen-recorder install     # copies the panel + built bundle into /shared/sprinkles/recording-setup/
-sprinkle open recording-setup
+cd /opt/user && pnpm add <this skill's folder> @ai-ecoverse/slicc-media
+command -v screen-recorder media
 ```
 
-`install` preserves existing captures and user configuration.
-
-## What you get
-
-Every take writes `/workspace/captures/<ISO-timestamp>/`:
-
-```
-screen.webm      vp9, the shared surface
-cam0.webm        one file per selected camera (optional)
-mic.webm         opus 48 kHz (optional)
-manifest.json    geometry, durations, trim-in point, per-track stats
-```
-
-Separate files per track is deliberate — it is what lets an editor re-cut voice against picture.
-
-## The flow
-
-1. **Video sources** — cameras, or `No camera`. One `getUserMedia` for cam+mic, so one permission prompt.
-2. **Microphone** — optional.
-3. **Starting URL** — opened as its own window at the size below.
-4. **Target Window Size** — the capture window's **frame** size in DIP pixels, chrome included.
-   Chrome enforces a **500 px minimum width** and clamps height to `screen.availHeight`, both
-   silently; the panel greys out presets it cannot deliver and reports what was actually achieved.
-5. **Driver script** — an optional `sh` script that drives the page while recording.
-6. **Countdown** — recorded, then trimmed via `countdownMs`.
-7. **Max duration** — 0 (one screenshot), then 5 s to 1 h on a ladder (5 s steps to 2 min, 30 s steps to 10 min, 2 min steps to 1 h), or ∞ (no auto-stop).
-
-Then **Open Target Window** → **Start recording** / **Take screenshot**.
-
-## Opening the capture window from an agent
-
-On **SLICC 6.169.0+** use the `sliccy:browser` window verbs — no click needed, and this is the
-only route that yields a **decorated** window (title bar and URL bar) at an exact size:
-
-```js
-const browser = require('sliccy:browser');
-const tab = await browser.openWindow('https://example.com',
-  { width: 900, height: 600, left: 50, top: 50, decorated: true });
-
-const b = await browser.windowBounds(tab);       // {left,top,width,height,state,dpr}
-const frame = { w: b.width * b.dpr, h: b.height * b.dpr };   // capture resolution
-```
-
-Three rules, each measured rather than assumed:
-
-- **`width`/`height` are FRAME pixels, chrome included** — requesting height 600 gave
-  `outerHeight` 600 and `innerHeight` 513 (87px of chrome). `window.open` sizes the **content
-  area** instead, so the two are not interchangeable at the same numbers.
-- **Read bounds back; requests are clamped silently.** `setWindowBounds(tab, {height:1080})`
-  returned an achieved height of **841** with `top` moved to 33, and nothing threw. The return
-  value is authoritative.
-- **The usable ceiling is `screen.availHeight` (841 here), not `screen.height` (956)** —
-  discover it at runtime; those are one machine's numbers.
-
-The returned `TabHandle` works with every other verb (`eval`, `fetch`, `cookie`, …), so it is a
-drop-in for `findTab`/`ensureTab`.
-
-**Before 6.169.0** there was no window API, so the panel's `window.open` popup is the fallback —
-popup chrome only, and it cannot produce a decorated window. See `references/window-sizing.md`.
-
-On completion the panel sends a `recording-complete` lick carrying the folder and manifest; on a failed assembly it sends `recording-failed` and keeps the raw parts.
-
-## Driving it from the command line
-
-`screen-recorder` (a `.jsh` companion) prefills the panel and reads takes back, so the only
-human steps are the two buttons — `getDisplayMedia` needs a real user gesture, so starting a
-recording cannot be automated.
+## Record
 
 ```bash
-screen-recorder config set startUrl=https://example.com/ width=1280 height=800 maxDurationSec=30
-screen-recorder config get                 # what the panel will prefill with
-screen-recorder open                       # open the panel
-# → human clicks Open Target Window, then Start recording
-screen-recorder manifest                   # summarise the newest take
-screen-recorder manifest <folder> --json   # the raw manifest
-screen-recorder captures                   # every take, newest last
+screen-recorder record --duration 60s                     # the screen alone
+screen-recorder record --duration 5m --mic --camera       # with voice, and the camera in its own file
+screen-recorder devices                                   # names for --mic and --camera
+screen-recorder show                                      # the newest recording
 ```
 
-Config lands in `/shared/sprinkles/recording-setup/config.json` and an already-open panel picks
-it up live (`sprinkle send … reloadconfig`). Values are validated before they reach the UI: a
-width below 500 warns, a non-integer or non-http URL is refused. `manifest` leads with
-`capture.width/height` — the only authoritative frame size — and flags a `predictedFrame` that
-disagrees with it, plus any failed part or dropped chunk.
+- **Without `--duration`** it runs until the user clicks **Stop sharing** or **Stop**. To end it
+  yourself, start it in the background and run `screen-recorder stop`, which waits for the files:
+  ```bash
+  d=$(mktemp -d); screen-recorder record --mic > "$d/out" 2> "$d/err" &
+  # later, from any shell
+  screen-recorder stop
+  ```
+- **`--mic` records the voice into `screen.webm`**, in step with the picture. `--camera` adds
+  `camera.webm`. The first use of each asks for the browser's permission.
+- **Use headphones or leave the system sound off** when the user talks: a shared tab's sound
+  isn't recorded, but a microphone hears the speakers.
+- Never record without the user knowing. The voice and the camera need their yes first.
 
-## Reading the manifest
+## Record a scripted demo
+
+```bash
+screen-recorder record --url https://example.com --size 1280x800 --driver ./demo.sh --lead 3s
+```
+
+It opens the page in front, waits for the user's pick, records 3 seconds and then runs the
+script. The recording ends with the script. The script gets `REC_TAB`, the tab's id, and
+`REC_DIR`, the recording's folder:
 
 ```sh
-jq '{dur:.durationMs, trim:.countdownMs, skew:.maxStartSkewMs,
-     frame:"\(.capture.width)x\(.capture.height)",
-     tracks:[.tracks[]|{name,file,containerDurationSec,verified}]}' \
-  /workspace/captures/<stamp>/manifest.json
+playwright-cli snapshot --tab "$REC_TAB" > "$REC_DIR/page.txt"
+sleep 2
+playwright-cli eval 'scrollTo({ top: 800, behavior: "smooth" })' --tab "$REC_TAB"
+sleep 2
 ```
 
-- **`capture.width/height` is the authoritative frame size** — read from the decoded stream, not from `track.getSettings()`, which reports the *display* for a window capture. `settingsWidth/Height` keeps the other value so the discrepancy stays visible.
-- **`countdownMs` is a trim-in point, not a delay** — the countdown IS recorded. Cut it away.
-- **Trim with an accurate seek, never `-c copy`** — stream-copy snaps to keyframes and desynchronises audio from video by over a second.
-- `maxStartSkewMs` is the recorder start spread; `startOffsetMs` is each track's timeline origin.
+- Ask the user to share the **window** or the **screen**. SLICC refuses a tab it can't identify.
+- Test the script once without recording, and pause between steps so that viewers can follow.
+- `--size` resizes the whole browser window, SLICC's tab included, if it is in the same one.
 
-## Handing off to an editor
+## Check the result
 
-```sh
-ffmpeg -ss 5 -i screen.webm -ss 5 -i mic.webm -c:v libvpx-vp9 -c:a copy cut.webm
+`record`, `stop` and `show` print the files, and `--json` prints the manifest. Recordings are in
+`~/recordings/<date and time>/`, which only their owner can read.
+
+| Field | Meaning |
+| --- | --- |
+| `tracks[]` | per file: `width`, `height`, `durationSec`, codecs, `bytes` |
+| `tracks[].startOffsetMs` | when the file started, compared with `screen.webm`; the camera starts first, so it is negative. Accurate to about a quarter of a second |
+| `trimStartSec` | where the driver started: cut everything before it |
+| `stopReason` | `duration`, `user`, `driver` or `stopped` |
+| `driver` | the script's exit status and length. 0 doesn't prove that the page did what you wanted |
+
+**Look at the video before you call it good**, for example with
+`remotion filmstrip screen.webm`. No `manifest.json` means that the recording didn't finish.
+
+## Cut and hand over
+
+```bash
+media -ss 3 -i screen.webm -c:v libvpx-vp9 -c:a libopus cut.webm    # exact
+media -i screen.webm -vn -c:a pcm_s16le voice.wav                   # the voice alone
 ```
 
-`remotion-clipper` consumes the same folder for captioned, composed output.
+Don't trim with `-c copy`: it cuts at a key frame, which can be seconds away. `remotion-clipper`
+takes these files for captions, layouts and vertical clips.
 
-## Reference
+## One picture
 
-- `references/recording-mechanics.md` — why the page must not navigate, one-call-then-split, streamed chunk flushing and verified assembly.
-- `references/window-sizing.md` — the `sliccy:browser` window API (frame units, silent clamping, `availHeight`), plus the pre-6.169.0 fallback routes and why most of them fail.
-- `references/driver-scripts.md` — the driver contract (`REC_TAB`, `REC_DIR`, `REC_W`, `REC_H`) and why an exit code is not proof of a recording.
-- `references/manifest.md` — every field, and the traps behind each.
-- `scripts/screen-recorder.jsh` — the companion CLI (`config get/set/clear/keys`, `open`,
-  `captures`, `manifest`).
+`screen-recorder shot ~/screen.png --delay 5s` waits 5 seconds after the user's pick, which
+leaves time to open a menu. It uses SLICC's own `screencapture`.

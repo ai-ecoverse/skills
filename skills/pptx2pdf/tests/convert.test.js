@@ -22,7 +22,7 @@ const DECK = {
 };
 
 function libraries({ entries = DECK, badImage = false } = {}) {
-  const seen = { loaded: null, pages: [] };
+  const seen = { loaded: null, pages: [], backgrounds: [] };
   const font = (name) => ({ name, widthOfTextAtSize: (t, s) => t.length * s * 0.5 });
   const zip = {
     files: entries,
@@ -54,9 +54,11 @@ function libraries({ entries = DECK, badImage = false } = {}) {
           },
           addPage: () => {
             const page = [];
-            seen.pages.push(page);
+            const at = seen.pages.push(page) - 1;
             return {
-              drawRectangle: () => {},
+              drawRectangle: ({ color }) => {
+                seen.backgrounds[at] ??= color.map((v) => Math.round(v * 255));
+              },
               drawImage: (image) => page.push(image),
               drawText: (text, o) => page.push(`${text}/${o.font.name}/${o.size}`),
             };
@@ -115,6 +117,63 @@ test('a deck becomes a PDF next to it, slides in number order', async () => {
     r.stdout.endsWith(`PDF written: ${path.join(r.dir, 'deck.pdf')} (2 pages, 4 bytes)\n`),
     r.stdout
   );
+});
+
+const bg = (color) => `<p:bg><p:bgPr><a:solidFill>${color}</a:solidFill></p:bgPr></p:bg>`;
+const part = (root, inside = '', rest = '') =>
+  `<${root}><p:cSld>${inside}<p:spTree><p:sp><p:spPr><a:srgbClr val="FF0000"/></p:spPr></p:sp></p:spTree></p:cSld>${rest}</${root}>`;
+const rels = (...links) =>
+  `<Relationships>${links.map(([kind, target], i) => `<Relationship Id="rId${i + 1}" Type="http://x/${kind}" Target="${target}"/>`).join('')}</Relationships>`;
+const scheme = (name, inside) =>
+  inside ? `<a:schemeClr val="${name}">${inside}</a:schemeClr>` : `<a:schemeClr val="${name}"/>`;
+
+function themed(slides) {
+  const deck = {
+    'ppt/slideLayouts/slideLayout1.xml': part('p:sldLayout', bg('<a:srgbClr val="00FF00"/>')),
+    'ppt/slideLayouts/slideLayout2.xml': part('p:sldLayout'),
+    'ppt/slideLayouts/_rels/slideLayout2.xml.rels': rels([
+      'slideMaster',
+      '../slideMasters/slideMaster1.xml',
+    ]),
+    'ppt/slideMasters/slideMaster1.xml': part(
+      'p:sldMaster',
+      `<p:bg><p:bgRef idx="1001">${scheme('bg1')}</p:bgRef></p:bg>`,
+      '<p:clrMap bg1="dk2" tx1="lt1" accent1="accent1"/>'
+    ),
+    'ppt/slideMasters/_rels/slideMaster1.xml.rels': rels(['theme', '/ppt/theme/theme2.xml']),
+    'ppt/theme/theme1.xml': '<a:dk2><a:srgbClr val="FF00FF"/></a:dk2>',
+    'ppt/theme/theme2.xml':
+      '<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="102030"/></a:dk2><a:accent1><a:srgbClr val="4472C4"/></a:accent1>',
+  };
+  slides.forEach(([inside, layout, rest], i) => {
+    deck[`ppt/slides/slide${i + 1}.xml`] = part('p:sld', inside, rest);
+    deck[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = rels([
+      'slideLayout',
+      `../slideLayouts/slideLayout${layout}.xml`,
+    ]);
+  });
+  return deck;
+}
+
+test('a background comes from the slide, its layout or its master, in theme colors too', async () => {
+  const slides = [
+    ['', 2, [16, 32, 48]],
+    ['', 1, [0, 255, 0]],
+    [bg('<a:srgbClr val="0D1B2A"/>'), 2, [13, 27, 42]],
+    [bg(scheme('accent1')), 2, [68, 114, 196]],
+    [bg(scheme('tx1')), 2, [255, 255, 255]],
+    [bg(scheme('accent1', '<a:lumMod val="50000"/>')), 2, [32, 56, 100]],
+    [bg(scheme('accent1', '<a:lumMod val="40000"/><a:lumOff val="60000"/>')), 2, [180, 199, 231]],
+    [bg(scheme('dk1', '<a:lumMod val="50000"/><a:lumOff val="50000"/>')), 2, [128, 128, 128]],
+    ['<p:bg><p:bgPr><a:blipFill/></p:bgPr></p:bg>', 2, [255, 255, 255]],
+    ['', 2, [68, 114, 196], '<a:overrideClrMapping bg1="accent1"/>'],
+  ];
+  const entries = themed(slides.map(([inside, layout, , rest]) => [inside, layout, rest]));
+  const r = await convert(['deck.pptx'], { entries });
+  is(r.exitCode, 0, r.stderr);
+  slides.forEach(([inside, , color], i) => {
+    is(r.backgrounds[i], color, `slide ${i + 1} ${inside}`);
+  });
 });
 
 test('--json prints only the result on stdout, wherever the flag is', async () => {

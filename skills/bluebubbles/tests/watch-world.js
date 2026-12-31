@@ -11,6 +11,8 @@ export const HOME = '/home/tester';
 export const DIR = `${HOME}/.bluebubbles-watches`;
 export const PASSWORD = 'sup3r-s3cret-pw';
 export const GATEWAY = 'https://ntfy.sliccy.ai';
+const SERVER = 'https://bb.example';
+const REQUEST_LIMIT_MS = 30000;
 export const JOB =
   "# name: bluebubbles-watch\n@reboot ntfy sub bluebubbles 'bluebubbles watch-event'\n";
 export const stateFile = (id) => `${DIR}/${id}.json`;
@@ -115,13 +117,13 @@ export function world(seed = {}) {
     return bad(`${argv[0]}: command not found`, 127);
   };
 
-  w.request = (method, apiPath, { params, body } = {}) => {
+  const request = (method, { pathname: apiPath, searchParams }, body) => {
     w.log.push(`${method} ${apiPath}`);
     if (w.bbFails) {
       const err = w.bbFails(method, apiPath, body);
       if (err) throw err;
     }
-    if (params.password !== PASSWORD) throw httpError(401, 'Unauthorized');
+    if (searchParams.get('password') !== PASSWORD) throw httpError(401, 'Unauthorized');
     if (method === 'POST' && apiPath === '/api/v1/webhook') {
       const known = [...w.bb.values()].find((h) => h.url === body.url);
       const hook = known || { id: w.nextBbId++, ...body };
@@ -134,6 +136,26 @@ export function world(seed = {}) {
       return { status: 200 };
     }
     throw httpError(404, 'no such route');
+  };
+  const reply = (body, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  w.fetch = async (at, { method = 'GET', body, redirect } = {}) => {
+    if (redirect !== 'error') throw new Error(`${at} could be redirected`);
+    const url = new URL(at);
+    if (url.origin === SERVER) {
+      try {
+        return reply(request(method, url, body && JSON.parse(body)));
+      } catch (err) {
+        if (!err.status) throw err;
+        return reply(err.body, err.status);
+      }
+    }
+    w.fetched.push(at);
+    const file = w.attachments[at];
+    return file === undefined ? new Response('gone', { status: 404 }) : new Response(file);
   };
   return w;
 }
@@ -217,12 +239,6 @@ export async function bluebubbles(w, args, env = {}) {
     },
     'sliccy:color': new Proxy({}, { get: () => String }),
     'sliccy:fmt': { trunc: (text, n) => String(text).slice(0, n), date: String },
-    'sliccy:http': {
-      client: () => ({
-        post: live((p, o) => w.request('POST', p, o)),
-        delete: live((p, o) => w.request('DELETE', p, o)),
-      }),
-    },
     'sliccy:exec': { exec },
   };
   const argv = ['jsh', SCRIPT, ...args];
@@ -236,6 +252,7 @@ export async function bluebubbles(w, args, env = {}) {
   };
   const source = fs.readFileSync(SCRIPT, 'utf8').replace(/^#![^\n]*/, '');
   const sleep = (fn, ms) => {
+    if (ms === REQUEST_LIMIT_MS) return;
     w.slept += ms;
     if (w.slept >= 5000 && !w.fails.kill) {
       w.subscribers = w.subscribers.filter((pid) => !w.dying.includes(pid));
@@ -249,13 +266,7 @@ export async function bluebubbles(w, args, env = {}) {
     },
     proc,
     { log: print(stdout), error: print(stderr) },
-    live(async (url) => {
-      w.fetched.push(url);
-      const body = w.attachments[url];
-      return body === undefined
-        ? new Response('gone', { status: 404 })
-        : new Response(body, { status: 200 });
-    }),
+    live(w.fetch),
     sleep
   );
   await Promise.race([

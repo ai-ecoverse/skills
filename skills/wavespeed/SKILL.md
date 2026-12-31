@@ -139,6 +139,8 @@ names both. Outputs are downloaded without the key, and there redirects are foll
   first, and submit again only if the task isn't there.
 - `--dry-run` forces preview mode even when `--confirm` is present, for re-checking a
   request before paying for it.
+- Every model input goes in `--input k=v` or `--json-input`. A bare `prompt=x`, a flag `run`
+  doesn't know (`--prompt x`) or a value after `--confirm` exits 1 and sends nothing.
 
 ### Exit codes, machine-readable output, flag validation
 

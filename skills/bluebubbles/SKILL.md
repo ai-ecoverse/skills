@@ -18,7 +18,9 @@ allowed-tools: bash
 
 CLI over a running [BlueBubbles](https://bluebubbles.app) server. All calls are
 REST with `?password=` — credentials stay in env / a local config file; the CLI
-never prints the password. Every error string is pushed through a single
+never prints the password. It follows no redirect, so the password stays on the
+configured server: an `http://` address that only redirects to `https://` fails,
+so configure the `https://` one. Every error string is pushed through a single
 redactor (`safeErrorText`) before it reaches the terminal, so `password=…`,
 a `"password"` field in a server JSON body and the literal secret are masked as
 `***` even when the HTTP layer embeds the full request URL in its own message.
@@ -161,7 +163,7 @@ Prefer guids returned by `chats` / `messages` over hand-built ones when reading 
 - **Never re-run `send` because of 5xx, timeout, or a hung shell.** Read the thread first: `bluebubbles messages <target> --limit 5`. Identical text inside 5 minutes is refused unless `--force`.
 - `private_api: false` / helper disconnected still allows send/read of normal texts; advanced features may be missing.
 - Message text search is a recent-history scan (server-side `WHERE` is flaky on some 1.9.x builds). Narrow with `--in chats` or open a specific thread via `messages`.
-- **Reading an attachment.** `bluebubbles messages <target>` prints `attachment: <guid>  <transferName>` under each message that has one. Download with `bluebubbles attachment <guid> --json`, then open the returned `path` (view an image, read a text file or PDF). Without `--out` the file goes in a new temp directory; `--out <path>` writes exactly there. It prints the path, byte count and mime type, writes the bytes unchanged, and exits non-zero on failure. A 404 means the server does not hold the file; `private_api` may be needed to pull it from the phone. A server-supplied file name is never used as a path (`..` and absolute names are replaced by a generated one), and a redirect is refused so the password cannot reach another host.
+- **Reading an attachment.** `bluebubbles messages <target>` prints `attachment: <guid>  <transferName>` under each message that has one. Download with `bluebubbles attachment <guid> --json`, then open the returned `path` (view an image, read a text file or PDF). Without `--out` the file goes in a new temp directory; `--out <path>` writes exactly there. It prints the path, byte count and mime type, writes the bytes unchanged, and exits non-zero on failure. A 404 means the server does not hold the file; `private_api` may be needed to pull it from the phone. A server-supplied file name is never used as a path (`..` and absolute names are replaced by a generated one).
 - Endpoint map: `references/endpoints.md`.
 
 

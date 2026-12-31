@@ -1,12 +1,12 @@
 // `bluebubbles attachment <guid>`: binary-safe download, redaction, usage and
 // path safety. fetch() is replaced per test; no network is touched.
 
-import test, { is, ok, rejects } from 'tst';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, ok, rejects } from 'tst';
 import * as _mod_0 from './harness.js';
 
 const { load } = _mod_0.default || _mod_0;
@@ -14,7 +14,9 @@ const { load } = _mod_0.default || _mod_0;
 const SECRET = 'sup3r-s3cret-pw';
 const SECRET_ENC = encodeURIComponent('p@ss w/rd+é');
 const GUID = 'at_0_11111111-2222-3333-4444-555555555555';
-const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80, 0x0a, 0x0d]);
+const PNG = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80, 0x0a, 0x0d,
+]);
 
 function fakeResponse({ status = 200, body = PNG, headers = {} } = {}) {
   const h = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -42,7 +44,12 @@ async function setup(respond) {
 
 test('PNG bytes are written unchanged and reported', async () => {
   const { t, calls, restore } = await setup(() =>
-    fakeResponse({ headers: { 'content-type': 'image/png', 'content-disposition': 'attachment; filename="shot.png"' } }),
+    fakeResponse({
+      headers: {
+        'content-type': 'image/png',
+        'content-disposition': 'attachment; filename="shot.png"',
+      },
+    })
   );
   try {
     await t.cmdAttachment([GUID], {});
@@ -55,14 +62,16 @@ test('PNG bytes are written unchanged and reported', async () => {
     ok(t.text().includes('mime:  image/png'));
     ok(!t.text().includes(SECRET), 'password printed');
     ok(calls[0].url.includes(`/api/v1/attachment/${encodeURIComponent(GUID)}/download?password=`));
-    is(calls[0].init.redirect, 'manual');
+    is(calls[0].init.redirect, 'error');
   } finally {
     restore();
   }
 });
 
 test('--out wins and --json carries only guid, path, bytes, mime, name', async () => {
-  const { t, restore } = await setup(() => fakeResponse({ headers: { 'content-type': 'image/png; charset=x' } }));
+  const { t, restore } = await setup(() =>
+    fakeResponse({ headers: { 'content-type': 'image/png; charset=x' } })
+  );
   try {
     await t.cmdAttachment([GUID], { out: '/tmp/bb-test/out.png', json: true });
     ok(t.files.has('/tmp/bb-test/out.png'));
@@ -89,7 +98,12 @@ test('a missing guid is a usage error and makes no request', async () => {
 test('a server-supplied ../x.png does not escape the output directory', async () => {
   for (const name of ['../x.png', '/etc/x.png', '..\\x.png', 'a/../../x.png']) {
     const { t, restore } = await setup(() =>
-      fakeResponse({ headers: { 'content-type': 'image/png', 'content-disposition': `attachment; filename="${name}"` } }),
+      fakeResponse({
+        headers: {
+          'content-type': 'image/png',
+          'content-disposition': `attachment; filename="${name}"`,
+        },
+      })
     );
     try {
       await t.cmdAttachment([GUID], { json: true });
@@ -107,7 +121,9 @@ test('a server-supplied ../x.png does not escape the output directory', async ()
 
 test('401 and 403 go through the auth error without the password', async () => {
   for (const status of [401, 403]) {
-    const { t, restore } = await setup(() => fakeResponse({ status, body: `bad password=${SECRET}` }));
+    const { t, restore } = await setup(() =>
+      fakeResponse({ status, body: `bad password=${SECRET}` })
+    );
     try {
       let msg = '';
       try {
@@ -126,7 +142,9 @@ test('401 and 403 go through the auth error without the password', async () => {
 
 test('a transport error embedding the URL and secret is redacted', async () => {
   const { t, restore } = await setup(() => {
-    throw new Error(`fetch failed https://bb.example.test/x?password=${SECRET}&y=1 and ${SECRET_ENC}`);
+    throw new Error(
+      `fetch failed https://bb.example.test/x?password=${SECRET}&y=1 and ${SECRET_ENC}`
+    );
   });
   t.registerSecret('p@ss w/rd+é');
   try {
@@ -149,7 +167,10 @@ test('a transport error embedding the URL and secret is redacted', async () => {
 test('404 says the attachment is not on the server and mentions private_api', async () => {
   const { t, restore } = await setup(() => fakeResponse({ status: 404, body: 'not found' }));
   try {
-    await rejects(() => t.cmdAttachment([GUID], {}), /not on the BlueBubbles server[\s\S]*private_api/);
+    await rejects(
+      () => t.cmdAttachment([GUID], {}),
+      /not on the BlueBubbles server[\s\S]*private_api/
+    );
     is([...t.files.keys()].length, 0);
     ok(!t.text().includes('path:'));
   } finally {
@@ -158,11 +179,11 @@ test('404 says the attachment is not on the server and mentions private_api', as
 });
 
 test('a redirect is refused and nothing is written', async () => {
-  const { t, calls, restore } = await setup(() =>
-    fakeResponse({ status: 302, headers: { location: 'https://evil.example/?x' } }),
-  );
+  const { t, calls, restore } = await setup(() => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') });
+  });
   try {
-    await rejects(() => t.cmdAttachment([GUID], {}), /redirect/);
+    await rejects(() => t.cmdAttachment([GUID], {}), /answered with a redirect/);
     is(calls.length, 1);
     is([...t.files.keys()].length, 0);
   } finally {
@@ -190,16 +211,26 @@ test('messages prints each attachment guid and transfer name on its own line', a
     },
   });
   await t.cmdMessages(['iMessage;-;a@b.test'], {});
-  ok(t.stdout.some((l) => l.includes(GUID) && l.includes('IMG_0001.png')), t.text());
+  ok(
+    t.stdout.some((l) => l.includes(GUID) && l.includes('IMG_0001.png')),
+    t.text()
+  );
 });
 
 test('the attachment is written owner-only', async () => {
   const { t, restore } = await setup(() =>
-    fakeResponse({ headers: { 'content-type': 'image/png', 'content-disposition': 'attachment; filename="shot.png"' } }),
+    fakeResponse({
+      headers: {
+        'content-type': 'image/png',
+        'content-disposition': 'attachment; filename="shot.png"',
+      },
+    })
   );
   try {
     await t.cmdAttachment([GUID], { out: '/tmp/bb-private/shot.png' });
-    const write = t.log.find((e) => e.kind === 'writeFile' && e.file === '/tmp/bb-private/shot.png');
+    const write = t.log.find(
+      (e) => e.kind === 'writeFile' && e.file === '/tmp/bb-private/shot.png'
+    );
     ok(write, 'no write');
     is(write.options && write.options.mode, 0o600);
     const mode = t.log.find((e) => e.kind === 'chmod' && e.file === '/tmp/bb-private/shot.png');
@@ -233,7 +264,10 @@ function runBounded(cmd, args, timeoutMs) {
 }
 
 test('yieldMacrotask does not keep the process alive', async () => {
-  const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/bluebubbles');
+  const script = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../scripts/bluebubbles'
+  );
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-yield-'));
   const runner = path.join(dir, 'yield-exit.jsh');
   const runnerSrc = [

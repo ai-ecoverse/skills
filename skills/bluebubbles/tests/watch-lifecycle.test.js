@@ -161,6 +161,11 @@ test('a second watch on the same chats is refused, and changes nothing', async (
 
 for (const [why, fail, message] of [
   ['is unreachable', () => new Error('fetch failed'), 'Could not reach BlueBubbles'],
+  [
+    'answers with a redirect',
+    () => Object.assign(new TypeError('fetch failed'), { cause: new Error('unexpected redirect') }),
+    'no other host got the password',
+  ],
   ['refuses the password', () => httpError(401, 'Unauthorized'), 'Auth failed (401)'],
   [
     'answers 500',

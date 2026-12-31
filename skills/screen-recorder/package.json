@@ -1,0 +1,17 @@
+{
+  "name": "@ai-ecoverse/screen-recorder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The screen-recorder CLI for jsh: record the screen, a window or a tab with voice and camera, optionally while a script drives the page, and get a folder with a manifest. It uses slicc-media and SLICC's own capture prompts. `pnpm add` it in /opt/user on SLICC 7 to put `screen-recorder` on PATH.",
+  "bin": {
+    "screen-recorder": "scripts/screen-recorder.jsh"
+  },
+  "files": [
+    "scripts",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

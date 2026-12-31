@@ -195,18 +195,67 @@ var loadFonts = async function (pdfDoc, lib, typeface, zip, log) {
   };
 };
 
-var parseSlide = function (slideXml, layoutXml, masterXml, relsXml) {
-  var slide = { background: 'FFFFFF', shapes: [], images: {} };
+var readPart = async function (zip, name) {
+  return name && zip.file(name) ? zip.file(name).async('string') : '';
+};
 
-  var bgSources = [slideXml, layoutXml, masterXml];
-  for (var i = 0; i < bgSources.length; i++) {
-    if (!bgSources[i]) continue;
-    var bgColor = attr(bgSources[i], 'a:srgbClr', 'val');
-    if (bgColor) {
-      slide.background = bgColor;
-      break;
-    }
+var relatedPart = async function (zip, name, kind) {
+  if (!name) return null;
+  var dir = path.posix.dirname(name);
+  var rels = await readPart(zip, dir + '/_rels/' + path.posix.basename(name) + '.rels');
+  var rel = findAll(rels, 'Relationship').find(function (r) {
+    return (attr(r, 'Relationship', 'Type') || '').endsWith('/' + kind);
+  });
+  var target = rel && attr(rel, 'Relationship', 'Target');
+  return target ? path.posix.resolve('/' + dir, target).slice(1) : null;
+};
+
+var themeColor = function (name, parts) {
+  var override = [parts.slide, parts.layout]
+    .map(function (xml) {
+      return attr(xml, 'a:overrideClrMapping', name);
+    })
+    .find(Boolean);
+  var slot = inner(parts.theme, 'a:' + (override || attr(parts.master, 'p:clrMap', name) || name));
+  return slot && (attr(slot, 'a:srgbClr', 'val') || attr(slot, 'a:sysClr', 'lastClr'));
+};
+
+var withLuminance = function (hex, color) {
+  var mod = attr(color, 'a:lumMod', 'val');
+  var off = attr(color, 'a:lumOff', 'val');
+  if (!mod && !off) return hex;
+  var rgb = [0, 2, 4].map(function (at) {
+    return parseInt(hex.slice(at, at + 2), 16) / 255;
+  });
+  var from = (Math.max(...rgb) + Math.min(...rgb)) / 2;
+  var to = Math.min(1, Math.max(0, (from * (mod || 100000) + Number(off || 0)) / 100000));
+  var room = 1 - Math.abs(2 * from - 1);
+  var scale = room ? (1 - Math.abs(2 * to - 1)) / room : 0;
+  return rgb
+    .map(function (v) {
+      var byte = Math.round((to + (v - from) * scale) * 255);
+      return byte.toString(16).padStart(2, '0').toUpperCase();
+    })
+    .join('');
+};
+
+var backgroundOf = function (parts) {
+  var sources = [parts.slide, parts.layout, parts.master];
+  for (var i = 0; i < sources.length; i++) {
+    var bg = inner(sources[i], 'p:bg');
+    if (!bg) continue;
+    var color = findAll(bg, 'a:(?:srgb|scheme)Clr')[0];
+    if (!color) return 'FFFFFF';
+    var hex =
+      attr(color, 'a:srgbClr', 'val') || themeColor(attr(color, 'a:schemeClr', 'val'), parts);
+    return hex ? withLuminance(hex, color) : 'FFFFFF';
   }
+  return 'FFFFFF';
+};
+
+var parseSlide = function (parts, relsXml) {
+  var slideXml = parts.slide;
+  var slide = { background: backgroundOf(parts), shapes: [], images: {} };
 
   if (relsXml) {
     findAll(relsXml, 'Relationship').forEach(function (rel) {
@@ -438,17 +487,6 @@ var convertPptxToPdf = async function (inputPath, outputPath, { log = () => {} }
 
   if (!slideFiles.length) throw new Error('no slides in ' + inputPath + ': is it a .pptx?');
 
-  var layoutXml = null,
-    masterXml = null;
-  var lf = Object.keys(zip.files).filter(function (f) {
-    return /^ppt\/slideLayouts\/slideLayout\d+\.xml$/.test(f);
-  });
-  var mf = Object.keys(zip.files).filter(function (f) {
-    return /^ppt\/slideMasters\/slideMaster\d+\.xml$/.test(f);
-  });
-  if (lf.length) layoutXml = await zip.file(lf[0]).async('string');
-  if (mf.length) masterXml = await zip.file(mf[0]).async('string');
-
   var typeface = '';
   var tf = Object.keys(zip.files).filter(function (f) {
     return f.includes('theme');
@@ -468,7 +506,15 @@ var convertPptxToPdf = async function (inputPath, outputPath, { log = () => {} }
     var slideXml = await zip.file(slideFiles[s]).async('string');
     var relsPath = 'ppt/slides/_rels/slide' + slideNum + '.xml.rels';
     var relsXml = zip.file(relsPath) ? await zip.file(relsPath).async('string') : null;
-    var slide = parseSlide(slideXml, layoutXml, masterXml, relsXml);
+    var layout = await relatedPart(zip, slideFiles[s], 'slideLayout');
+    var master = await relatedPart(zip, layout, 'slideMaster');
+    var parts = {
+      slide: slideXml,
+      layout: await readPart(zip, layout),
+      master: await readPart(zip, master),
+      theme: await readPart(zip, await relatedPart(zip, master, 'theme')),
+    };
+    var slide = parseSlide(parts, relsXml);
 
     var embeddedImages = {};
     for (var rId in slide.images) {

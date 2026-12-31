@@ -26,57 +26,123 @@ const ALLOWED = [
 // ── page side ────────────────────────────────────────────────────────────────
 async function pageMessengerCall(req) {
   const W = window.top;
-  const fail = (code, message) => ({ ok: false, code, message: String(message || code).slice(0, 500) });
+  const fail = (code, message) => ({
+    ok: false,
+    code,
+    message: String(message || code).slice(0, 500),
+  });
   try {
-    if (typeof W.Intercom !== 'function') return fail('no-messenger', 'no Intercom Messenger on this page');
-    if (!req.allowed.some((src) => new RegExp(src).test(req.path))) return fail('refused', `path not allowed: ${req.path}`);
+    if (typeof W.Intercom !== 'function')
+      return fail('no-messenger', 'no Intercom Messenger on this page');
+    if (!req.allowed.some((src) => new RegExp(src).test(req.path)))
+      return fail('refused', `path not allowed: ${req.path}`);
     const fresh = W.__sliccIcTpl && Date.now() - W.__sliccIcTpl.at < 10 * 60 * 1000;
     if (!fresh || req.refresh) {
       W.__sliccIcTpl = null;
       const wins = [W];
       for (const f of W.document.querySelectorAll('iframe')) {
-        try { if (f.contentWindow && f.contentWindow.XMLHttpRequest) wins.push(f.contentWindow); } catch { /* cross-origin */ }
+        try {
+          if (f.contentWindow && f.contentWindow.XMLHttpRequest) wins.push(f.contentWindow);
+        } catch {
+          /* cross-origin */
+        }
       }
       const restore = [];
       for (const w of wins) {
-        const X = w.XMLHttpRequest.prototype, open = X.open, send = X.send, fetch = w.fetch;
-        X.open = function (m, u) { this.__sliccIcUrl = String(u); return open.apply(this, arguments); };
+        const X = w.XMLHttpRequest.prototype,
+          open = X.open,
+          send = X.send,
+          fetch = w.fetch;
+        X.open = function (m, u) {
+          this.__sliccIcUrl = String(u);
+          return open.apply(this, arguments);
+        };
         X.send = function (b) {
-          if (/\/messenger\/web\//.test(this.__sliccIcUrl || '') && typeof b === 'string' && b.includes('user_data=')) W.__sliccIcTpl = { body: b, at: Date.now() };
+          if (
+            /\/messenger\/web\//.test(this.__sliccIcUrl || '') &&
+            typeof b === 'string' &&
+            b.includes('user_data=')
+          )
+            W.__sliccIcTpl = { body: b, at: Date.now() };
           return send.apply(this, arguments);
         };
         w.fetch = function (u, o) {
-          if (/\/messenger\/web\//.test(String((u && u.url) || u)) && o && typeof o.body === 'string' && o.body.includes('user_data=')) W.__sliccIcTpl = { body: o.body, at: Date.now() };
+          if (
+            /\/messenger\/web\//.test(String((u && u.url) || u)) &&
+            o &&
+            typeof o.body === 'string' &&
+            o.body.includes('user_data=')
+          )
+            W.__sliccIcTpl = { body: o.body, at: Date.now() };
           return fetch.apply(this, arguments);
         };
-        restore.push(() => { X.open = open; X.send = send; w.fetch = fetch; });
+        restore.push(() => {
+          X.open = open;
+          X.send = send;
+          w.fetch = fetch;
+        });
       }
       try {
         W.Intercom('update', { last_request_at: Math.floor(Date.now() / 1000) });
-        for (let i = 0; i < 60 && !W.__sliccIcTpl; i++) await new Promise((r) => setTimeout(r, 250));
+        for (let i = 0; i < 60 && !W.__sliccIcTpl; i++)
+          await new Promise((r) => setTimeout(r, 250));
       } finally {
         for (const f of restore) f();
       }
-      if (!W.__sliccIcTpl) return fail('no-session', 'the messenger sent no request to borrow; it may not be booted for a signed-in user');
+      if (!W.__sliccIcTpl)
+        return fail(
+          'no-session',
+          'the messenger sent no request to borrow; it may not be booted for a signed-in user'
+        );
     }
     const body = new W.URLSearchParams(W.__sliccIcTpl.body);
-    for (const k of ['source', 'sampling', 'initial_view', 'request_origin', 'metrics', 'logs', 'op_metrics']) body.delete(k);
+    for (const k of [
+      'source',
+      'sampling',
+      'initial_view',
+      'request_origin',
+      'metrics',
+      'logs',
+      'op_metrics',
+    ])
+      body.delete(k);
     const key = new Uint8Array(8);
     W.crypto.getRandomValues(key);
     body.set('Idempotency-Key', [...key].map((b) => b.toString(16).padStart(2, '0')).join(''));
-    for (const [k, v] of Object.entries(req.params || {})) body.set(k, typeof v === 'string' ? v : JSON.stringify(v));
-    const res = await W.fetch(req.base + req.path, { method: 'POST', body, credentials: 'include' });
+    for (const [k, v] of Object.entries(req.params || {}))
+      body.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+    const res = await W.fetch(req.base + req.path, {
+      method: 'POST',
+      redirect: 'error',
+      body,
+      credentials: 'include',
+    }).catch(() => null);
+    if (!res)
+      return fail(
+        'network',
+        `${req.base} can't be reached, or it answered with a redirect. Redirects are not followed, so no other host got the messenger session.`
+      );
     const text = await res.text();
     if (res.status === 401 || res.status === 403) return fail('auth', `HTTP ${res.status}`);
     if (!res.ok) return fail('http', `HTTP ${res.status}: ${text.slice(0, 200)}`);
-    try { return { ok: true, value: JSON.parse(text) }; } catch { return fail('parse', 'response is not JSON'); }
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch {
+      return fail('parse', 'response is not JSON');
+    }
   } catch (e) {
     return fail('page', e && e.message);
   }
 }
 
 function callSource(path, params, { refresh = false } = {}) {
-  const req = { base: API_BASE, path, params: params || {}, refresh, allowed: ALLOWED.map((r) => r.source) };
+  const req = {
+    base: API_BASE,
+    path,
+    params: params || {},
+    refresh,
+    allowed: ALLOWED.map((r) => r.source),
+  };
   return `(${pageMessengerCall.toString()})(${JSON.stringify(req)})`;
 }
 
@@ -109,10 +175,18 @@ function partText(part) {
   if (blocks.length) {
     return blocks
       .map((b) => {
-        if (b.type === 'paragraph' || b.type === 'heading' || b.type === 'subheading' || b.type === 'code') return stripTags(b.text);
-        if (b.type === 'orderedList' || b.type === 'unorderedList') return (b.items || []).map((i) => `- ${stripTags(i)}`).join('\n');
+        if (
+          b.type === 'paragraph' ||
+          b.type === 'heading' ||
+          b.type === 'subheading' ||
+          b.type === 'code'
+        )
+          return stripTags(b.text);
+        if (b.type === 'orderedList' || b.type === 'unorderedList')
+          return (b.items || []).map((i) => `- ${stripTags(i)}`).join('\n');
         if (b.type === 'image') return `[image ${b.url || ''}]`.trim();
-        if (b.type === 'attachmentList') return (b.attachments || []).map((a) => `[file ${a.name || a.url || ''}]`).join('\n');
+        if (b.type === 'attachmentList')
+          return (b.attachments || []).map((a) => `[file ${a.name || a.url || ''}]`).join('\n');
         if (b.text) return stripTags(b.text);
         return `[${b.type}]`;
       })
@@ -137,7 +211,11 @@ function textToBlocks(text) {
 function authorOf(part) {
   const a = (part && part.author) || {};
   const name = a.name || [a.first_name, a.last_name].filter(Boolean).join(' ') || null;
-  return { type: a.type || null, name, isUser: a.type === 'widget_user' || a.type === 'user' || a.type === 'lead' };
+  return {
+    type: a.type || null,
+    name,
+    isUser: a.type === 'widget_user' || a.type === 'user' || a.type === 'lead',
+  };
 }
 
 /** A conversation → {id, title, state, open, caseRef, messages:[{id, from, isUser, at, text}]}. */
@@ -153,7 +231,15 @@ function normalizeConversation(c) {
     salesforceReference: (c && c.salesforce_external_reference) || null,
     messages: parts.map((p) => {
       const who = authorOf(p);
-      return { id: p.id != null ? String(p.id) : null, type: p.part_type || null, from: who.name, authorType: who.type, isUser: who.isUser, at: p.created_at ? new Date(p.created_at * 1000).toISOString() : null, text: partText(p) };
+      return {
+        id: p.id != null ? String(p.id) : null,
+        type: p.part_type || null,
+        from: who.name,
+        authorType: who.type,
+        isUser: who.isUser,
+        at: p.created_at ? new Date(p.created_at * 1000).toISOString() : null,
+        text: partText(p),
+      };
     }),
   };
 }
@@ -167,10 +253,17 @@ function findCaseNumber(text) {
 function makeClient(evalInPage) {
   async function call(path, params, opts) {
     let r = await evalInPage(callSource(path, params, opts));
-    if (typeof r === 'string') { try { r = JSON.parse(r); } catch { /* leave */ } }
+    if (typeof r === 'string') {
+      try {
+        r = JSON.parse(r);
+      } catch {
+        /* leave */
+      }
+    }
     if (!r || typeof r !== 'object') throw new MessengerError('bridge', 'no result from the tab');
     // A stale borrowed session: borrow a new one once.
-    if (!r.ok && r.code === 'auth' && !(opts && opts.refresh)) return call(path, params, { ...(opts || {}), refresh: true });
+    if (!r.ok && r.code === 'auth' && !(opts && opts.refresh))
+      return call(path, params, { ...(opts || {}), refresh: true });
     if (!r.ok) throw new MessengerError(r.code, r.message);
     return r.value;
   }
@@ -188,7 +281,8 @@ function makeClient(evalInPage) {
       });
     },
     async conversationRaw(id) {
-      if (!/^\d+$/.test(String(id))) throw new MessengerError('usage', `not a conversation id: ${id}`);
+      if (!/^\d+$/.test(String(id)))
+        throw new MessengerError('usage', `not a conversation id: ${id}`);
       return call(`/messenger/web/conversations/${id}`);
     },
     async conversation(id) {
@@ -197,7 +291,8 @@ function makeClient(evalInPage) {
     // Sending: endpoints and fields from the messenger's own code (frame-modern bundle,
     // 2026-11-09): blocks, created_at, client_assigned_uuid. Not yet exercised live.
     async reply(id, text) {
-      if (!/^\d+$/.test(String(id))) throw new MessengerError('usage', `not a conversation id: ${id}`);
+      if (!/^\d+$/.test(String(id)))
+        throw new MessengerError('usage', `not a conversation id: ${id}`);
       return call(`/messenger/web/conversations/${id}/reply`, {
         blocks: JSON.stringify(textToBlocks(text)),
         created_at: new Date().toString(),
@@ -217,7 +312,16 @@ function makeClient(evalInPage) {
      * Poll until a message not from the user arrives after `afterCount` messages, or the
      * conversation closes. → the normalized conversation. `sleep` is injectable for tests.
      */
-    async waitForReply(id, { afterCount = 0, timeoutMs = 120000, intervalMs = 3000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), quietMs = 6000 } = {}) {
+    async waitForReply(
+      id,
+      {
+        afterCount = 0,
+        timeoutMs = 120000,
+        intervalMs = 3000,
+        sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+        quietMs = 6000,
+      } = {}
+    ) {
       const deadline = Date.now() + timeoutMs;
       let seenAt = 0;
       let seenCount = 0;
@@ -227,7 +331,10 @@ function makeClient(evalInPage) {
         const fresh = last.messages.slice(afterCount).filter((m) => !m.isUser && m.text);
         if (fresh.length) {
           // Fin often answers in several parts; wait until it has been quiet a moment.
-          if (fresh.length !== seenCount) { seenCount = fresh.length; seenAt = Date.now(); }
+          if (fresh.length !== seenCount) {
+            seenCount = fresh.length;
+            seenAt = Date.now();
+          }
           if (Date.now() - seenAt >= quietMs || !last.open) return last;
         } else if (!last.open) {
           return last;

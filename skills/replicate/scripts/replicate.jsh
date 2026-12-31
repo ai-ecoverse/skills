@@ -127,10 +127,14 @@ async function getToken(explicit) {
 
 // ─── API ─────────────────────────────────────────────────────────────────────
 
+function unsent(message) {
+  return Object.assign(new Error(message), { unsent: true });
+}
+
 function unanswered(err) {
   const { code, message } = err?.cause || {};
   if (/^redirect: error\b/.test(message)) {
-    return new Error("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
+    return unsent("this SLICC can't refuse redirects yet, so nothing was sent. Reload it to update it, then retry.");
   }
   const redirected = /unexpected redirect/.test(message);
   if (!redirected && code !== 'ECONNREFUSED' && code !== 'EACCES') return err;
@@ -157,9 +161,9 @@ async function api(token, method, path, { body, headers: extraHeaders, query } =
     // Reject absolute URLs that don't target api.replicate.com to prevent
     // accidentally leaking the bearer token to an arbitrary host.
     let parsed;
-    try { parsed = new URL(path); } catch { throw new Error(`Invalid URL: ${path}`); }
+    try { parsed = new URL(path); } catch { throw unsent(`Invalid URL: ${path}`); }
     if (parsed.origin !== 'https://api.replicate.com') {
-      throw new Error(
+      throw unsent(
         `Refusing to send authenticated request to non-Replicate host: ${parsed.origin}\n` +
         '  Only https://api.replicate.com is allowed.'
       );
@@ -655,25 +659,37 @@ function refuseStrayFlags(flags) {
   );
 }
 
+function refuseUnclearValues(flags) {
+  for (const name of ['version', 'token']) {
+    const value = flags[name];
+    if (value === undefined || str(value)?.trim()) continue;
+    throw new Error(`--${name} takes one value${Array.isArray(value) ? ', but it was given more than once' : ', but none was given'}. Nothing was sent.`);
+  }
+}
+
 function unsettled(message) {
   return `${message}\n  The request was sent once and not retried: the prediction may still have been created and billed. ` +
     'Look for it with `replicate prediction list` before you run this again.';
 }
 
-async function createPrediction(token, endpoint, options) {
-  let prediction;
+async function submitPrediction(token, endpoint, options) {
   try {
-    prediction = await api(token, 'POST', endpoint, options);
+    return await api(token, 'POST', endpoint, options);
   } catch (err) {
-    if (err.status < 500) throw err;
+    if (err.unsent || err.status < 500) throw err;
     throw new Error(unsettled(err.message + (err.status ? ` (HTTP ${err.status})` : '')));
   }
+}
+
+async function createPrediction(token, endpoint, options) {
+  const prediction = await submitPrediction(token, endpoint, options);
   if (!prediction?.id) throw new Error(unsettled('Replicate answered without a prediction id'));
   return prediction;
 }
 
 async function cmdRun(token, positional, flags) {
   refuseStrayFlags(flags);
+  refuseUnclearValues(flags);
   // positional[0] = owner/name[:version], rest = key=value inputs
   const ref = positional[0];
   if (!ref) return cli.die(
@@ -829,7 +845,10 @@ async function cmdApi(token, positional, flags) {
     return [k, rest.join('=')];
   });
 
-  const result = await api(token, method, path, { body, query });
+  const submits = method === 'POST' && path.split(/[?#]/)[0].split('/').filter(Boolean).at(-1) === 'predictions';
+  const result = submits
+    ? await submitPrediction(token, path, { body, query })
+    : await api(token, method, path, { body, query });
   cli.out(result);
 }
 
@@ -884,11 +903,14 @@ USAGE
     Example: replicate run black-forest-labs/flux-schnell prompt="a cat" --confirm
     Flags: --json (emit raw JSON, nonzero exit on failure)  --no-wait
            --version <id> (override version)  --token <t>
+           Without a value, or given twice, --version and --token exit 1 and submit nothing.
            --confirm  --dry-run
 
   replicate api [METHOD] <path-or-url> [--data '<json>'] [--query k=v ...]
     Authenticated raw API call. METHOD defaults to GET.
     Absolute URLs must target https://api.replicate.com (credential leak guard).
+    A POST to .../predictions bills at once and is sent once. After a 5xx or a dropped
+    connection, check \`replicate prediction list\` before you send it again.
     Example: replicate api /account
     Example: replicate api GET /models/stability-ai/sdxl
 

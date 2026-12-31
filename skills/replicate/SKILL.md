@@ -64,7 +64,8 @@ Use `--dry-run` to inspect the resolved request without submitting it. `--confir
 inputs too. `--confirm=<anything but true or false>` exits 1 and submits nothing.
 
 Inputs are `key=value`, without dashes. `replicate run <model> --prompt x --confirm`, or any
-other flag `run` doesn't know, exits 1 and submits nothing.
+other flag `run` doesn't know, exits 1 and submits nothing. So does `--version` or `--token`
+without a value or given twice.
 
 `run --confirm` submits once and never retries. After a 5xx or a dropped connection the
 prediction may still exist and be billed, so look for it before you submit again:
@@ -204,7 +205,8 @@ replicate api /search --query query=flux --query limit=5
 ```
 
 `replicate api POST` has no `--confirm` gate: a `POST /predictions` bills at once.
-After a 5xx or a dropped connection, check `replicate prediction list` before you send it again.
+After a 5xx or a dropped connection it prints the same hint as `run`: check
+`replicate prediction list` before you send it again.
 
 Absolute URLs passed to `replicate api` must target `https://api.replicate.com`.
 Any other host is rejected to prevent the bearer token being sent elsewhere. For the same reason no

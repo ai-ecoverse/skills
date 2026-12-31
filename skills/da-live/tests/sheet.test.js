@@ -1,43 +1,73 @@
-import test, { is } from 'tst';
-import * as sheetMod from '../sheet.js';
+import { createRequire } from 'node:module';
+import test, { is, throws } from 'tst';
 
-const sheet = sheetMod.default || sheetMod;
-const { deriveSchema, firstRowError, setDerived } = sheet;
+const { checkRows, describe, recalculate, withRows } = createRequire(import.meta.url)(
+  '../scripts/sheet.js'
+);
 
-test('deriveSchema reads keys from the first row', () => {
-  is(deriveSchema([{ name: 'Ada', role: 'dev' }, { name: 'Bob' }]), ['name', 'role']);
+const single = () => ({
+  ':type': 'sheet',
+  total: 9,
+  limit: 9,
+  offset: 3,
+  data: [{ a: '1', b: '2' }],
+});
+const multi = () => ({
+  ':type': 'multi-sheet',
+  ':names': ['people', 'empty'],
+  people: { total: 1, limit: 1, offset: 0, data: [{ name: 'Ada' }] },
+  empty: { total: 5, limit: 5, offset: 0, data: [] },
 });
 
-test('deriveSchema is null for empty or missing data', () => {
-  is(deriveSchema([]), null);
-  is(deriveSchema(null), null);
-  is(deriveSchema(undefined), null);
+test('describe lists the keys and the rows of each sheet', () => {
+  is(describe(single()), [{ name: null, keys: ['a', 'b'], rows: 1 }]);
+  is(describe(multi()), [
+    { name: 'people', keys: ['name'], rows: 1 },
+    { name: 'empty', keys: null, rows: 0 },
+  ]);
+  is(describe(multi(), 'people').length, 1);
 });
 
-test('firstRowError is null when every row matches the schema', () => {
+test('rows must have exactly the keys of the first row', () => {
+  checkRows(single(), undefined, [{ b: 1, a: 2 }]);
+  throws(
+    () =>
+      checkRows(single(), undefined, [
+        { a: 1, b: 2 },
+        { a: 1, c: 3 },
+      ]),
+    /row 1: missing: b; unexpected: c/
+  );
+  throws(() => checkRows(single(), undefined, { a: 1 }), /JSON array/);
+  throws(() => checkRows(single(), undefined, ['a']), /row 0 is not an object/);
+  throws(() => checkRows(multi(), 'empty', [{ a: 1 }]), /no rows yet/);
+});
+
+test('the sheet must be named exactly when the file has several', () => {
+  throws(() => checkRows(multi(), undefined, []), /people, empty/);
+  throws(() => checkRows(multi(), 'nope', []), /no sheet "nope"/);
+  throws(() => checkRows(single(), 'people', []), /several sheets/);
+  throws(() => describe({ hello: 1 }), /not a DA sheet/);
+});
+
+test('withRows and recalculate fix the totals and leave other sheets alone', () => {
   is(
-    firstRowError(
-      [
+    withRows(single(), undefined, [
+      { a: 1, b: 2 },
+      { a: 3, b: 4 },
+    ]),
+    {
+      ':type': 'sheet',
+      total: 2,
+      limit: 2,
+      offset: 0,
+      data: [
         { a: 1, b: 2 },
         { a: 3, b: 4 },
       ],
-      ['a', 'b']
-    ),
-    null
+    }
   );
-});
-
-test('firstRowError names missing and unexpected keys', () => {
-  is(
-    firstRowError([{ a: 1 }], ['a', 'b'], 'people'),
-    'Row 0 in sheet "people" is invalid — missing: b\nExpected keys: a, b'
-  );
-  is(
-    firstRowError([{ a: 1, c: 2 }], ['a', 'b']),
-    'Row 0 in sheet is invalid — missing: b; unexpected: c\nExpected keys: a, b'
-  );
-});
-
-test('setDerived stamps total, limit, and offset from data.length', () => {
-  is(setDerived({ data: [{}, {}, {}] }), { data: [{}, {}, {}], total: 3, limit: 3, offset: 0 });
+  const next = withRows(multi(), 'people', [{ name: 'Bob' }, { name: 'Cy' }]);
+  is([next.people.total, next.empty.total, next.people.data[1].name], [2, 0, 'Cy']);
+  is(recalculate(single()).total, 1);
 });
