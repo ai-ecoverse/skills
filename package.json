@@ -27,6 +27,8 @@
     "@ai-ecoverse/wasm-coreutils": "9.13.0-1",
     "@biomejs/biome": "2.6.12",
     "@e965/xlsx": "0.20.3",
+    "acorn": "8.19.2",
+    "acorn-walk": "8.3.5",
     "conventional-changelog-conventionalcommits": "10.4.3",
     "js-yaml": "5.6.1",
     "jszip": "3.10.2",
