@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -72,6 +73,7 @@ return {
         unlink: async () => {},
       },
     },
+    crypto,
     os: { homedir: () => '/home/test' },
     path,
     'sliccy:cli': {

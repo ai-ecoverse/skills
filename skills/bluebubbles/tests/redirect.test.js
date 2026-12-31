@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +37,7 @@ async function bluebubbles(words, web, config = {}) {
   const r = await run('scripts/bluebubbles', words, {
     fetch: web.fetch,
     modules: {
+      crypto,
       fs,
       os: { ...os, homedir: () => '/home/tester' },
       path,
