@@ -137,6 +137,30 @@ test('images are embedded byte for byte', () => {
   ok(partsOf(file)['ppt/slides/_rels/slide1.xml.rels'].includes('../media/image1.png'));
 });
 
+test('a deck can have several full-bleed images, and their captions use valid colors', () => {
+  const slides = [lib.imageSlideXml('One'), lib.imageSlideXml('Two', 'rId3')];
+  const images = [
+    { slideIndex: 1, mediaIndex: 1, bytes: PNG, ext: 'png' },
+    { slideIndex: 2, mediaIndex: 2, bytes: JPEG, ext: 'jpeg' },
+  ];
+  const parts = partsOf(lib.assemblePptxWithImages(slides, images));
+  for (const [n, media] of [
+    [1, 'image1.png'],
+    [2, 'image2.jpg'],
+  ]) {
+    const xml = parts[`ppt/slides/slide${n}.xml`];
+    const id = xml.match(/<a:blip r:embed="(rId\d+)"/)[1];
+    ok(parts[`ppt/slides/_rels/slide${n}.xml.rels`].includes(`Id="${id}" `), id);
+    const rel = parts[`ppt/slides/_rels/slide${n}.xml.rels`].split(`Id="${id}"`)[1];
+    ok(rel.split('/>')[0].includes(`../media/${media}`), rel);
+    is(
+      [...xml.matchAll(/srgbClr val="([^"]*)"/g)].filter(([, v]) => !/^[0-9A-F]{6}$/.test(v)),
+      []
+    );
+    ok(xml.includes('<a:srgbClr val="000000"><a:alpha val="50000"/></a:srgbClr>'), xml);
+  }
+});
+
 test('replace changes text as it reads, on every slide, and keeps the rest', () =>
   within(async (dir) => {
     deck('in.pptx', ['R&D plan', 'R&D "x"'], ['nothing'], ['about R&D']);
