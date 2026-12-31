@@ -1,43 +1,49 @@
-# intent serve, the eval arms and intent-arm
+# intent serve, the evals and intent-arm
 
 ## intent serve
 
-`intent serve` keeps System 1 loaded and takes requests from `/tmp/intent/q`. An `intent` call finds it by its heartbeat (`/tmp/intent/serve.json`, written every 2 s and trusted for 8 s) and waits for the answer in `/tmp/intent/a`. `--local` makes a call do the work itself.
+`intent serve` keeps System 1 loaded and answers the `intent` calls of its user and, on SLICC, of that cone's scoops. slicc-jsh has no Unix sockets, so requests and answers are files, in a folder the server makes for itself, `/tmp/intent-serve-XXXXXX`, and removes when it stops:
 
-**This deliberately widens what an intent-only agent can do.** A scoop allowed only `intent` may not run playwright-cli: a scoop's grant also binds the commands an allowed `.jsh` runs. The server runs outside the scoop and drives the browser for it. A request is therefore checked field by field (`scripts/intent.js` `cleanRequest`):
+| Path | Mode | What |
+| --- | --- | --- |
+| `serve.json` | 0640 | the heartbeat, written every 2 s and trusted for 8 s |
+| `q/` | 2730 | requests: the group may add one, but not list them |
+| `a/` | 2750 | answers, deleted after 5 minutes |
+| `w/` | 0700 | the request being read |
 
-- intent fields only: intent, kind, ref, tab, sure, candidates, dryRun, full, timeout, json, model, or a playwright-cli argv with its intent;
-- refs and tabs by pattern, numbers by range, unknown fields refused;
-- an argv must start with a playwright-cli command;
-- every file it names (`--filename`, `--output`, `--path`, in either `--flag=x` or `--flag x` form, and the files of upload, eval-file, state-save and state-load) must be under `/tmp/`, `/shared/` or `/scoops/`, where a scoop may already go;
-- never a shell string or a URL to fetch.
+**Who can use it.** SLICC runs every cone and every scoop as its own kernel user, and puts a scoop in its cone's group. A call uses a server only if its folder belongs to the same user, or to the user whose own group the caller was put in, and not everyone can write to it. So a cone's server works for its scoops.
 
-Run a server only while such a scoop works, as the eval arm does. `jshd` units have no browser in slicc, so the server runs in a shell, not as a jshd unit.
+**What a request may say** (`scripts/intent.js` `cleanRequest` and `cleanState`):
 
-## Eval arms (`evals/harness`)
+- intent fields only: intent, kind, ref, tab, sure, candidates, dryRun, full, timeout, json, model; refs and tabs by pattern, numbers by range, unknown fields refused;
+- what the caller remembers from its last call: its tab, the refs it was shown. The server keeps none of that, so callers don't get each other's tab;
+- never a playwright-cli command, a file or a shell string. `intent <playwright-cli command> …` runs in the caller's own process, with the caller's own rights.
 
-`evals/harness` runs the goals in `goals.json` (a default suite of forms and searches, and browser games) through `tools/harness-evals` with two Sonnet 5.5 arms:
+The server moves a request into `w/` before it reads it and accepts only a regular file, so a link in `q/` leads nowhere.
 
-- `intent-budget`: a scoop that may run `intent` (not playwright-cli), served by `intent-arm` in the shipped configuration (kev-4b-vision, RETRIEVE in budget mode). It also gets text utilities (grep, sed, bash, …): shell loops and helper scripts that batch intent calls are fair play, while reading or changing a game's code or saved state is not.
-- `playwright-agent`: the cone with raw playwright-cli, the reference.
+`--local` makes a call do the work itself.
+
+## Evals
+
+`evals/harness` has the goals of the README's harness rounds (a default suite of forms and searches, and browser games) and their two arms: a scoop that may run only `intent`, and the cone with raw playwright-cli. They ran on `tools/harness-evals`, which starts a SLICC 6 leader. There is none any more, so they don't run, and no CI job starts them. The runner for SLICC 7 is `tools/skill-evals`.
 
 ## intent-arm
 
-`intent-arm` (`scripts/intent-arm.jsh`, so it installs with the skill; a leader gets no `evals/` folder) runs one goal with a Sonnet scoop that browses through one tool, and records:
+`intent-arm` runs one goal with a scoop that browses through one tool, and records:
 
 - the tool calls and the characters each put into context;
-- the scoop's tokens and cost (`agent --usage`);
 - each intent call's latency, split by phase (snapshot, page evals, screenshot, System 1, action, settling), and outcome.
 
-Its files are in `/tmp/intent-arm/<run>/`: result.json, transcript.md, calls.jsonl, answer.txt, judge.json, the final snapshot and screenshot, and `decisions/` (what System 1 saw and chose on every call, redacted and capped, as training data).
+Run it in an agent's bash, because SLICC's `agent` command starts the scoop. The scoop is told its commands, but SLICC doesn't enforce them. So result.json counts the scripts that drive the browser around the tool (`bypass`, with `bypassFiles`) and the browser commands typed bare (`barePlaywright`). `agent` reports no tokens or cost; they are in SLICC's own Spend.
+
+Its files are in `~/.local/state/intent/arm/<run>/`: result.json, transcript.md, calls.jsonl, answer.txt, judge.json, the final snapshot and screenshot, and `decisions/` (what System 1 saw and chose on every call, redacted and capped, as training data). calls.jsonl has the stated intents. The playwright-cli commands that ran through intent are in the transcript only.
 
 For a benchmark whose tasks name their site in words, `intent-arm` runs without `--url`: no page is open, the scoop opens the site itself, and the run id ends in `-run`.
 
 - `--goal-file PATH` keeps the task off the command line.
-- `--private` prints only the run id and the numbers; the files hold task text and page content, and an error goes to `/tmp/intent-arm/last-error.txt`.
-- `answer.txt` holds the scoop's last message in full (result.json keeps 500 characters of it).
-- `--toolset full` gives the scoop every command the shell lists except `playwright-cli`, `playwright` and `puppeteer`. Their commands go through `intent <command> … --intent "<what and why>"`, and the prompt says so up front.
-- Scripts that drive the browser around the tool (`sliccy:browser`, `require('playwright')`) are not blocked but counted in result.json (`bypass`, with `bypassFiles`), as are bare browser commands the grant refused (`barePlaywright`).
-- `--thinking <level>` passes the scoop's reasoning level to `agent`.
+- `--private` prints only the run id and the numbers; the files hold task text and page content, and an error goes to `~/.local/state/intent/arm/last-error.txt`.
+- `answer.txt` holds the scoop's answer in full (result.json keeps 500 characters of it).
+- `--toolset full` lets the scoop use every command except `playwright-cli`, `playwright` and `puppeteer`. Their commands go through `intent <command> … --intent "<what and why>"`, and the prompt says so up front.
+- `--model <provider/model>` and `--thinking <level>` are the scoop's; without them it uses the caller's.
 
-The BU Bench V2.1 runs in the README used `intent-arm --tool intent --toolset full` in the shipped configuration (they passed `--retrieve budget`, which was not yet the default; intent-arm still accepts it).
+The BU Bench V2.1 runs in the README used `intent-arm --tool intent --toolset full` in the shipped configuration, on SLICC 6 (they passed `--retrieve budget`, which was not yet the default; intent-arm still accepts it).
