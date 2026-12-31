@@ -149,7 +149,6 @@ async function main() {
     else if (sub === 'new') await send('new');
     else die(`unknown command: ${sub}\nRun 'intercom --help' for usage.`, 2);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     if (/is not a boolean/.test(err?.message || '')) die(err.message, 2);
     if (err?.name === 'MessengerError') {
       const hint = {

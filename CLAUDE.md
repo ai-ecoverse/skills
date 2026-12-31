@@ -16,7 +16,7 @@ This file covers `.jsh` scripts, page observers, and sprinkle UIs. The script gu
 
 ## 2. Globals and require()
 
-The realm is **SLICC 7**: slicc-jsh on slicc-kernel (probed 2026-12-19 on the pinned packages: kernel node **Node 22.22.0**, `process.versions.jsh` **0.64.20**). SLICC 6 is no longer supported. Scripts that still carry `NodeExitError` re-throw guards are fine: the guards are dead code and go when a PR touches the script.
+The realm is **SLICC 7**: slicc-jsh on slicc-kernel (probed 2026-12-19 on the pinned packages: kernel node **Node 22.22.0**, `process.versions.jsh` **0.64.20**). SLICC 6 is no longer supported.
 
 **`.jsh` globals:** `process` (`argv` with non-enumerable `argv.parseFlags()`, `argv0` is `'jsh'`, `env`, `cwd()`/`chdir`, `exit()`, `platform`/`arch`/`pid`/`on`/`nextTick`, stdio streams), `console` (Node's own, including `debug`/`table`/`dir`), `fetch` (over the kernel's network, not the page's fetch), `require`/`module`/`exports`, `Buffer`, `__dirname`/`__filename`, and web globals (`URL`, `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`, `FormData`, `Headers`/`Request`/`Response`, `atob`/`btoa`, `AbortController`, `WebSocket`, `crypto`, `structuredClone`, timers). There are no bare `fs`/`path`/`exec` globals (issue #168).
 
@@ -181,7 +181,7 @@ External-CLI-plus-manual-secret-wiring skills lost historically (#52 abandoned);
 ## 6. Error handling
 
 - `cli.die(msg, {prefix: '<tool>'})` with an **actionable** message: say what the user should do ("log in to X and retry"), not what the code couldn't do.
-- **Exits are final.** `cli.die`/`process.exit` end the run at once, so a `finally` never runs after them: release locks, stop recordings and delete temp files before you exit, or `return` instead (#489). A `catch` around dispatch needs no exit guard.
+- **Exits are final.** `cli.die`/`process.exit` end the run at once, so a `finally` never runs after them: release locks, stop recordings and delete temp files before you exit, or `return` instead (#489). A `catch` around dispatch needs no exit guard. A fake `exit` in a test has to throw: count only the first exit code, and drop every effect after it (`skills/aem/tests/run.js`).
 - `await` before falsy fallbacks: `skill.config() || {}` never falls back — a Promise is always truthy. `(await skill.config()) || {}` (confirmed-live garmin bug).
 - Validate required args at the top of each command with a usage line. Check the HTTP status, not just that the call returned — `fetch` resolves on a 401, and the old curl-based aem.jsh took curl's exit 0 as success. The kernel shell has no `curl` (§16).
 - Exit non-zero on failure **even in `--json` mode** (#76).

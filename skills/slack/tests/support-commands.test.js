@@ -16,12 +16,7 @@ const CASE_NUMBER = '400000003';
 const CASE_ID = '500000000000003AAA';
 const CONV = '215470000000001';
 
-function exitError(code, message = `exit ${code}`) {
-  const err = new Error(message);
-  err.name = 'NodeExitError';
-  err.code = code;
-  return err;
-}
+class Exited extends Error {}
 
 function conversation(messages, { open = true, canReply = open } = {}) {
   return { id: CONV, open, canReply, messages };
@@ -73,6 +68,19 @@ function fakes({
 async function runCommand(file, argv, { sf, ic, stdin = '' } = {}) {
   const stdout = [];
   const outs = [];
+  let code = null;
+  let message = '';
+  const exit = (n = 0, said = `exit ${n}`) => {
+    if (code === null) {
+      code = n;
+      message = said;
+    }
+    throw new Exited(said);
+  };
+  const print = (sink) => (value) => {
+    if (code === null) sink.push(value);
+  };
+  const say = print(stdout);
   const tab = { targetId: 'TAB-1' };
   const stubs = {
     'sliccy:browser': {
@@ -82,16 +90,12 @@ async function runCommand(file, argv, { sf, ic, stdin = '' } = {}) {
       },
     },
     'sliccy:cli': {
-      die: (message, opts = {}) => {
-        throw exitError(opts.exitCode ?? 1, String(message));
-      },
+      die: (said, opts = {}) => exit(opts.exitCode ?? 1, String(said)),
       help: (text) => {
-        stdout.push(text);
-        throw exitError(0);
+        say(text);
+        exit(0);
       },
-      out: (value) => {
-        outs.push(value);
-      },
+      out: print(outs),
     },
     'sliccy:color': new Proxy({}, { get: () => (s) => String(s) }),
     './sfhelp-aura.js': { ...aura, makeClient: () => sf },
@@ -106,27 +110,21 @@ async function runCommand(file, argv, { sf, ic, stdin = '' } = {}) {
   const proc = {
     argv: ['node', path.join(scripts, file), ...argv],
     env: {},
-    exit: (code) => {
-      throw exitError(code ?? 0);
-    },
+    exit,
   };
   const consoleStub = {
-    log: (...a) => stdout.push(a.join(' ')),
-    error: (...a) => stdout.push(a.join(' ')),
-    warn: (...a) => stdout.push(a.join(' ')),
+    log: (...a) => say(a.join(' ')),
+    error: (...a) => say(a.join(' ')),
+    warn: (...a) => say(a.join(' ')),
   };
   const body = readScript(path.join(scripts, file));
   const fn = new AsyncFunction('require', 'process', 'console', body);
-  let code = 0;
-  let message = '';
   try {
     await fn(requireStub, proc, consoleStub);
   } catch (err) {
-    if (err?.name !== 'NodeExitError') throw err;
-    code = err.code;
-    message = err.message;
+    if (code === null) throw err;
   }
-  return { code, message, text: stdout.join('\n'), outs };
+  return { code: code ?? 0, message, text: stdout.join('\n'), outs };
 }
 
 const sends = (sent) => sent.filter(([kind]) => ['start', 'reply', 'addComment'].includes(kind));

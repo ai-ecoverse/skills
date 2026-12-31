@@ -392,7 +392,7 @@ for a stray word such as `max-members=2`; `archive-only-flag` for a guard given 
 
 **`--json` is one JSON document.** With `--json`, stdout carries only the result
 object on every path (dry run, refusal, success, unconfirmed, write error,
-read error, argument error, no Slack tab), with `status`, `exitCode` and the
+read error, argument error, no Slack tab, not signed in), with `status`, `exitCode` and the
 attribution notice as `notice`. Error text also goes to stderr.
 
 Write results: `archived (confirmed)` exit 0; `archived (unconfirmed: search
