@@ -1,209 +1,159 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { is, ok } from 'tst';
+import { run } from './run.js';
+import { createTools } from './tools.js';
 
-// Runs the real screen-recorder.jsh against an in-memory fs with Node
-// semantics (what slicc-jsh and current SLICC 6 both provide), sliccy:exec,
-// sliccy:skill and sliccy:cli. The skill root is the cwd under tst.
-const ROOT = process.cwd();
-const source = fs.readFileSync(path.join(ROOT, 'scripts/screen-recorder.jsh'), 'utf8');
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const CONFIG = '/shared/sprinkles/recording-setup/config.json';
-const CAPS = '/workspace/captures';
+const recorder = (tools, words) =>
+  run('scripts/screen-recorder.jsh', words, {
+    modules: { fs, os: { homedir: () => tools.home }, child_process: { spawn: tools.spawn } },
+  });
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+const until = async (check) => {
+  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 
-async function run(argv, { files = {}, send = { exitCode: 0 } } = {}) {
-  const vfs = { ...files };
-  const stdout = [];
-  const stderr = [];
-  const jobs = [];
-  const enoent = (f) => Object.assign(new Error(`ENOENT: ${f}`), { code: 'ENOENT' });
-  const fsStub = {
-    existsSync: (f) => Object.hasOwn(vfs, f) || Object.keys(vfs).some((k) => k.startsWith(`${f}/`)),
-    promises: {
-      readFile: async (f) => {
-        if (!Object.hasOwn(vfs, f)) throw enoent(f);
-        return vfs[f];
-      },
-      writeFile: async (f, d) => {
-        vfs[f] = String(d);
-      },
-      mkdir: async () => {},
-      rm: async (f) => {
-        delete vfs[f];
-      },
-      readdir: async (d) => {
-        const names = new Set();
-        for (const k of Object.keys(vfs))
-          if (k.startsWith(`${d}/`)) names.add(k.slice(d.length + 1).split('/')[0]);
-        if (!names.size) throw enoent(d);
-        return [...names];
-      },
-    },
-  };
-  const exec = async () => ({ exitCode: 0, stdout: '', stderr: '' });
-  exec.start = (argv) => {
-    const job = { argv, killed: null, ended: false };
-    jobs.push(job);
-    job.stdin = { write() {}, end: () => (job.ended = true) };
-    job.done =
-      send === 'hang'
-        ? new Promise(() => {})
-        : Promise.resolve({ stdout: '', stderr: '', ...send });
-    job.kill = (sig) => {
-      job.killed = sig;
-      return Promise.resolve(true);
-    };
-    return job;
-  };
-  const cli = {
-    die(msg, opts = {}) {
-      stderr.push(`Error: ${msg}`);
-      throw new NodeExitError(opts.exitCode ?? 1);
-    },
-    help(text) {
-      stdout.push(text);
-      throw new NodeExitError(0);
-    },
-    warn: (m) => stderr.push(String(m)),
-  };
-  const modules = {
-    fs: fsStub,
-    'sliccy:cli': cli,
-    'sliccy:exec': exec,
-    'sliccy:skill': { dir: '/workspace/skills/screen-recorder' },
-  };
-  const req = (n) => {
-    if (Object.hasOwn(modules, n)) return modules[n];
-    throw new Error(`unexpected require(${n})`);
-  };
-  // The 4 s sprinkle-send timeout fires at once here, so a hung send is cheap to test.
-  const fastTimeout = (fn, ms, ...a) => setTimeout(fn, ms >= 1000 ? 1 : ms, ...a);
-  const proc = { argv: ['node', 'screen-recorder.jsh', ...argv], env: {} };
-  const cons = {
-    log: (...a) => stdout.push(a.join(' ')),
-    error: (...a) => stderr.push(a.join(' ')),
-  };
-  let exitCode = 0;
-  try {
-    await new AsyncFunction('require', 'process', 'console', 'setTimeout', source)(
-      req,
-      proc,
-      cons,
-      fastTimeout
-    );
-  } catch (e) {
-    if (e?.name !== 'NodeExitError') throw e;
-    exitCode = e.code;
-  }
-  return { exitCode, stdout: stdout.join('\n'), stderr: stderr.join('\n'), vfs, jobs };
-}
+test('record with a voice, a camera and a limit writes both files and a manifest', async () => {
+  const tools = createTools();
+  const words = [
+    'record',
+    '--duration',
+    '0.2',
+    '--mic',
+    '--camera',
+    'FaceTime HD Camera',
+    '--json',
+  ];
+  const r = await recorder(tools, words);
+  is(r.exitCode, 0, r.stderr);
+  const manifest = JSON.parse(r.stdout);
+  is(path.dirname(manifest.folder), path.join(tools.home, 'recordings'));
+  is(manifest.stopReason, 'duration');
+  is(
+    manifest.tracks.map(({ name, file, width, height, durationSec }) => [
+      name,
+      file,
+      width,
+      height,
+      durationSec,
+    ]),
+    [
+      ['screen', 'screen.webm', 1600, 900, 4.25],
+      ['camera', 'camera.webm', 1600, 900, 4.25],
+    ]
+  );
+  const [camera, screen] = tools.argvs();
+  is(camera[camera.indexOf('-i') + 1], 'FaceTime HD Camera');
+  is(screen[screen.indexOf('-i') + 1], 'Capture screen 0:default');
+  is(screen[screen.indexOf('-t') + 1], '0.2');
+  is(tools.calls.filter(({ killed }) => killed).length, 1);
+  is(fs.readdirSync(manifest.folder).sort(), ['camera.webm', 'manifest.json', 'screen.webm']);
+  ok(r.stderr.includes('waiting for a click'), r.stderr);
+  tools.clean();
+});
 
-test('config set writes config.json and live-reloads an open panel', async () => {
-  const r = await run([
-    'config',
-    'set',
-    'startUrl=https://example.com',
-    'width=1280',
-    'maxDurationSec=30',
+test('Stop sharing ends a recording without a limit', async () => {
+  const tools = createTools();
+  const done = recorder(tools, ['record', '--json']);
+  await until(() => tools.running.size);
+  tools.stopSharing();
+  const r = await done;
+  is(r.exitCode, 0, r.stderr);
+  is(JSON.parse(r.stdout).stopReason, 'user');
+  is(JSON.parse(r.stdout).trimStartSec, 0);
+  tools.clean();
+});
+
+test('a driver runs in the opened tab after the lead, and ends the recording', async () => {
+  const tools = createTools({ driverExit: 3 });
+  const script = path.join(tools.home, 'demo.sh');
+  fs.writeFileSync(script, 'true');
+  const words = ['record', '--url', 'https://b', '--size', '1280x800', '--driver', script];
+  const r = await recorder(tools, [...words, '--lead', '0.1', '--json']);
+  is(r.exitCode, 0, r.stderr);
+  const manifest = JSON.parse(r.stdout);
+  is([manifest.stopReason, manifest.tab, manifest.driver.exitCode], ['driver', 'AB12', 3]);
+  ok(manifest.trimStartSec >= 0.1);
+  is(tools.argvs().slice(0, 4), [
+    ['playwright-cli', 'open', 'https://b'],
+    ['playwright-cli', 'tab-list'],
+    ['playwright-cli', 'tab-select', '2', '--foreground'],
+    ['playwright-cli', 'resize', '1280', '800', '--tab', 'AB12'],
   ]);
-  is(r.exitCode, 0, r.stderr);
-  is(JSON.parse(r.vfs[CONFIG]), {
-    startUrl: 'https://example.com',
-    width: 1280,
-    maxDurationSec: 30,
-  });
-  is(r.jobs[0].argv, ['sprinkle', 'send', 'recording-setup', '{"type":"reloadconfig"}']);
-  ok(r.jobs[0].ended, 'stdin closed so the child runs');
-  ok(r.stdout.includes('(live panel updated)'));
+  const driver = tools.calls.find(({ argv }) => argv?.[0] === 'sh');
+  is([driver.env.REC_TAB, driver.env.REC_DIR], ['AB12', manifest.folder]);
+  tools.clean();
 });
 
-test('an empty, hex, or exponent value is refused, not read as 0 / 16 / 1000', async () => {
-  for (const pair of [
-    'maxDurationSec=',
-    'countdownSec=',
-    'width=0x10',
-    'width=1e3',
-    'maxDurationSec= ',
-  ]) {
-    const r = await run(['config', 'set', pair]);
-    is(r.exitCode, 1, pair);
-    ok(r.stderr.includes('must be an integer'), `${pair}: ${r.stderr}`);
-    ok(!Object.hasOwn(r.vfs, CONFIG), `${pair}: nothing written`);
+test('a refused prompt fails with its reason, stops the camera and leaves no manifest', async () => {
+  const tools = createTools({ refuse: 'Capture' });
+  const r = await recorder(tools, ['record', '--camera']);
+  is(r.exitCode, 1);
+  ok(r.stderr.includes('user cancelled'), r.stderr);
+  is(tools.calls.at(-1).signal, 'SIGINT');
+  const [name] = fs.readdirSync(path.join(tools.home, 'recordings'));
+  is(fs.readdirSync(path.join(tools.home, 'recordings', name)), ['camera.webm']);
+  tools.clean();
+});
+
+test('a machine without media says how to install it and leaves no folder', async () => {
+  const tools = createTools({ installed: false });
+  const r = await recorder(tools, ['record']);
+  is(r.exitCode, 1);
+  ok(r.stderr.includes('pnpm add @ai-ecoverse/slicc-media'), r.stderr);
+  is(fs.readdirSync(path.join(tools.home, 'recordings')), []);
+  tools.clean();
+});
+
+test('devices leaves out the screen; shot passes the delay on', async () => {
+  const tools = createTools();
+  is(JSON.parse((await recorder(tools, ['devices', '--json'])).stdout), {
+    cameras: ['FaceTime HD Camera'],
+    microphones: ['MacBook Pro Microphone'],
+  });
+  const file = path.join(tools.home, 'a.png');
+  is((await recorder(tools, ['shot', file, '--delay', '3s'])).exitCode, 0);
+  is(tools.argvs().at(-1), ['screencapture', '-T', '3', file]);
+  tools.clean();
+});
+
+test('list and show read finished recordings only', async () => {
+  const tools = createTools();
+  is((await recorder(tools, ['show'])).exitCode, 1);
+  for (const name of ['2026-01-01T10-00-00', '2026-01-02T10-00-00', '2026-01-03T10-00-00'])
+    fs.mkdirSync(path.join(tools.home, 'recordings', name), { recursive: true });
+  const manifest = (name) => path.join(tools.home, 'recordings', name, 'manifest.json');
+  for (const name of ['2026-01-01T10-00-00', '2026-01-02T10-00-00'])
+    fs.writeFileSync(manifest(name), JSON.stringify({ folder: name, tracks: [] }));
+  is((await recorder(tools, ['list'])).stdout, '2026-01-01T10-00-00\n2026-01-02T10-00-00\n');
+  is(JSON.parse((await recorder(tools, ['show', '--json'])).stdout).folder, '2026-01-02T10-00-00');
+  is((await recorder(tools, ['show', '2026-01-03T10-00-00'])).exitCode, 1);
+  tools.clean();
+});
+
+test('bad flags fail before anything is recorded', async () => {
+  const tools = createTools();
+  for (const words of [
+    ['--duration', 'long'],
+    ['--duration', '0'],
+    ['--size', '1280x800'],
+    ['--url', 'file:///etc/passwd'],
+    ['--url', 'https://b', '--size', 'big'],
+    ['--driver', '/nowhere.sh'],
+    ['--lead', '3'],
+    ['--duration'],
+  ])
+    is((await recorder(tools, ['record', ...words])).exitCode, 1, words.join(' '));
+  is(tools.calls, []);
+  tools.clean();
+});
+
+test('--help prints the usage', async () => {
+  const tools = createTools();
+  for (const words of [['--help'], [], ['record', '-h']]) {
+    const r = await recorder(tools, words);
+    is(r.exitCode, 0, r.stderr);
+    ok(r.stdout.startsWith('screen-recorder — record the screen'));
   }
-  is((await run(['config', 'set', 'maxDurationSec=inf'])).exitCode, 0);
-});
-
-test('a hung sprinkle send is killed at the timeout and reported as not updated', async () => {
-  const r = await run(['config', 'set', 'countdownSec=3'], { send: 'hang' });
-  is(r.exitCode, 0, r.stderr);
-  is(r.jobs[0].killed, 'SIGKILL');
-  is(r.stdout, 'set countdownSec=3');
-});
-
-test('config clear deletes the file and tells the panel', async () => {
-  const r = await run(['config', 'clear'], { files: { [CONFIG]: '{"width":1280}' } });
-  is(r.exitCode, 0);
-  ok(!Object.hasOwn(r.vfs, CONFIG));
-  is(r.stdout, 'config cleared (live panel updated)');
-});
-
-test('manifest: a screenshot take is not reported as disagreeing with a missing capture', async () => {
-  const shot = {
-    mode: 'screenshot',
-    stopReason: 'screenshot',
-    durationMs: 0,
-    targetWindow: { predictedFrame: '2560x1686' },
-    tracks: [{ name: 'screen', kind: 'image', file: 'screen.png', width: 2560, height: 1686 }],
-  };
-  const folder = '2026-10-17T10-00-00';
-  const same = await run(['manifest'], {
-    files: { [`${CAPS}/${folder}/manifest.json`]: JSON.stringify(shot) },
-  });
-  is(same.exitCode, 0, same.stderr);
-  ok(same.stdout.includes('CAPTURED      2560x1686  (single frame)'));
-  ok(!same.stdout.includes('DISAGREES'), same.stdout);
-  const off = { ...shot, tracks: [{ ...shot.tracks[0], height: 1600 }] };
-  const differs = await run(['manifest', folder], {
-    files: { [`${CAPS}/${folder}/manifest.json`]: JSON.stringify(off) },
-  });
-  ok(differs.stdout.includes('DISAGREES with captured'), differs.stdout);
-});
-
-test('captures lists only folders that hold a manifest, oldest first', async () => {
-  const r = await run(['captures'], {
-    files: {
-      [`${CAPS}/2026-10-17T10-00-00/manifest.json`]: '{}',
-      [`${CAPS}/2026-10-16T09-00-00/manifest.json`]: '{}',
-      [`${CAPS}/2026-10-15T09-00-00/screen.webm`]: 'x',
-      [`${CAPS}/sync.example.json`]: '{}',
-      [`${CAPS}/drivers/a.sh`]: 'x',
-    },
-  });
-  is(r.stdout, '2026-10-16T09-00-00\n2026-10-17T10-00-00');
-});
-
-test('install copies the panel from skill.dir and leaves config.json alone', async () => {
-  const src = '/workspace/skills/screen-recorder/assets/sprinkle';
-  const r = await run(['install'], {
-    files: {
-      [`${src}/recording-setup.shtml`]: '<html></html>',
-      [`${src}/build.sh`]: 'sh',
-      [`${src}/src/entry.js`]: 'js',
-      [`${src}/src/notes.txt`]: 'skip',
-      [CONFIG]: '{"width":900}',
-    },
-  });
-  is(r.exitCode, 0, r.stderr);
-  is(r.vfs['/shared/sprinkles/recording-setup/recording-setup.shtml'], '<html></html>');
-  is(r.vfs['/shared/sprinkles/recording-setup/src/entry.js'], 'js');
-  ok(!Object.hasOwn(r.vfs, '/shared/sprinkles/recording-setup/src/notes.txt'));
-  is(r.vfs[CONFIG], '{"width":900}');
+  tools.clean();
 });
