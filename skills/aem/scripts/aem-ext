@@ -504,7 +504,7 @@ async function credential() {
     `  Existing key:           secret set ${SECRET_NAME} <key> --domain "${SECRET_DOMAINS}"\n` +
     '                          or pass --api-key <key> / set AEM_API_KEY\n' +
     '  Session (up to 24h):   aem-ext auth login\n' +
-    '  Short-lived (~20 min):  oauth-token adobe',
+    '  No token (Helix 6):     --tab, with a signed-in api.aem.live tab',
     { prefix: PREFIX },
   );
 }
@@ -536,7 +536,7 @@ async function imsCredential() {
   if (!ims) {
     cli.die(
       'minting and registering API keys needs an Adobe IMS user token (an API key cannot create keys).\n' +
-      '  Run: oauth-token adobe',
+      '  It comes from `jerk adobe get`, and jerk has no built-in "adobe" provider: configure one first.',
       { prefix: PREFIX },
     );
   }
@@ -682,7 +682,7 @@ function dieOnError(res, hint) {
   if (res.looksHtml) {
     cli.die(
       `${hint}: got an HTML page instead of JSON — the session may have expired.\n` +
-      '  Re-run with a fresh credential (oauth-token adobe, or aem-ext auth login).',
+      '  Re-run with a fresh credential (jerk adobe create, or aem-ext auth login).',
       { prefix: PREFIX },
     );
   }
@@ -720,7 +720,7 @@ function dieOnError(res, hint) {
     }
     cli.die(
       `${hint}: ${res.status} with the IMS user token (these expire after ~20 minutes).\n` +
-      '  Refresh it:  oauth-token adobe\n' +
+      '  Sign in again:  jerk adobe create\n' +
       '  Or switch to a 365-day key:  aem-ext auth key create --org <o> --site <s> --register --save-secret\n' +
       (detail ? `  server said: ${detail}` : ''),
       { prefix: PREFIX },

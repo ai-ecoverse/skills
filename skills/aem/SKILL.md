@@ -26,7 +26,7 @@ content on Helix 5 and Helix 6.
 This skill is an npm package whose `bin` maps `aem` and `aem-ext` to the
 extensionless `#!/usr/bin/env jsh` scripts in `scripts/`. On SLICC 7 a skill folder's
 scripts are not commands by themselves (measured on slicc-agent 8.13.0, with the old
-`.jsh` layout: `which aem aem-ext oauth-token` found nothing, though the files were in
+`.jsh` layout: `which aem aem-ext` found nothing, though the files were in
 `/usr/share/skills/aem/scripts`); installing the package makes them commands:
 
 ```bash
@@ -35,8 +35,9 @@ command -v aem aem-ext
 ```
 
 Outside SLICC 7, `npm install -g` this folder and run the commands with slicc-jsh.
-`oauth-token` is not part of this package; `aem` and `aem-ext` get the Adobe IMS
-token through `skill.token('adobe')`. On SLICC 7 prefer the tab path below.
+`aem` and `aem-ext` get the Adobe IMS token through `skill.token('adobe')`, which runs
+`jerk adobe get`. jerk has no built-in `adobe` provider, so on SLICC 7 use the tab path
+below unless you have configured one.
 
 ## Helix 6 on SLICC 7: sign in at api.aem.live in a tab (no token)
 
@@ -92,11 +93,9 @@ Traps:
 
 Two commands, three credential styles:
 
-- `aem` — Adobe IMS user token only. Run `oauth-token adobe` (auto-triggered on first
-  use). No manual configuration needed. **In practice that token stops working after
-  ~20 minutes**, which breaks long content jobs, and `oauth-token adobe --force-login`
-  is not guaranteed to recover it (it can answer "interactive login was not completed"
-  with no consent window).
+- `aem` — Adobe IMS user token only, so on SLICC 7 it needs an `adobe` provider of your
+  own in jerk (`jerk adobe create` signs in). **In practice that token stops working after
+  ~20 minutes**, which breaks long content jobs.
 - `aem-ext` — the same content verbs plus two longer-lived credentials:
   - `aem-ext auth login` drives a browser IDP login and harvests the session's
     `auth_token` cookie — **up to 24 hours**, no key management needed. See
@@ -446,7 +445,7 @@ For editing a page, follow this sequence:
 
 **Error guidance:**
 - If `aem put` fails, check that the VFS file path is correct and the file is valid HTML before retrying.
-- If `aem preview` or `aem publish` fails, re-run the command — transient network issues are common. If it continues to fail, verify authentication with `oauth-token adobe`.
+- If `aem preview` or `aem publish` fails, re-run the command — transient network issues are common. If it continues to fail, check with `jerk adobe get` that jerk still has a token.
 - Always confirm `aem put` succeeds before running `aem preview` to avoid publishing stale content.
 
 ## Examples

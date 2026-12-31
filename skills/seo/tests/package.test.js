@@ -41,3 +41,9 @@ test('SKILL.md drops the SLICC 6 command and script keys and documents the packa
   ok(md.includes('## Install (SLICC 7)'));
   ok(md.includes("cd /opt/user && pnpm add <this skill's folder>"));
 });
+
+test('the docs do not point at oauth-token, which SLICC 7 does not have', () => {
+  for (const doc of ['SKILL.md', 'references/data-format.md']) {
+    ok(!read(doc).includes('oauth-token'), doc);
+  }
+});
