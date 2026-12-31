@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Phone</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#ffffff, #1b1b1b);
+        --text: light-dark(#222222, #e8e8e8);
+        --muted: light-dark(#5c5c5c, #b0b0b0);
+        --border: light-dark(#d5d5d5, #3a3a3a);
+        --raised: light-dark(#f3f3f3, #2c2c2c);
+        --negative: light-dark(#b8001f, #ff8a8a);
+        --notice: light-dark(#8a4b00, #f5a623);
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        font: 14px / 1.5 system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: grid;
+        gap: 12px;
+        padding: 16px;
+        justify-items: center;
+      }
+      h1 {
+        font-size: 14px;
+      }
+      #status {
+        font-size: 12px;
+        color: var(--muted);
+        min-height: 18px;
+        text-align: center;
+      }
+      #status.err {
+        color: var(--negative);
+      }
+      #status.warn {
+        color: var(--notice);
+      }
+      #screen {
+        max-width: min(100%, 360px);
+        max-height: calc(100vh - 170px);
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: #000;
+        cursor: crosshair;
+      }
+      #bar {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      button {
+        min-height: 34px;
+        padding: 0 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--raised);
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--text);
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">Phone</h1>
+    <div id="status" role="status" aria-live="polite">Connecting…</div>
+    <canvas id="screen" width="720" height="1568" aria-label="Android screen: click to tap"></canvas>
+    <div id="bar" role="group" aria-label="Phone controls">
+      <button type="button" data-key="KEYCODE_HOME" disabled>Home</button>
+      <button type="button" data-key="KEYCODE_BACK" disabled>Back</button>
+      <button type="button" data-key="KEYCODE_APP_SWITCH" disabled>Recents</button>
+      <button type="button" id="stop" disabled>Stop</button>
+    </div>
+    <script type="module">
+      import { AnnexBSplitter, toDevice } from './view.js';
+
+      const QUIET_MS = 45_000;
+      const status = document.getElementById('status');
+      const canvas = document.getElementById('screen');
+      const buttons = [...document.querySelectorAll('button')];
+      const say = (text, kind = '') => {
+        status.textContent = text;
+        status.className = kind;
+      };
+      const post = async (path, body = {}) => {
+        const response = await fetch(path, { method: 'POST', body: JSON.stringify(body) });
+        if (!response.ok) throw new Error(await response.text());
+      };
+      const act = (path, body) => post(path, body).catch((error) => say(error.message, 'err'));
+
+      const info = await (await fetch('info')).json();
+      document.title = info.model;
+      document.getElementById('title').textContent = info.model;
+      canvas.width = info.width;
+      canvas.height = info.height;
+      const seen = { frames: 0, bytes: 0, at: performance.now(), stopped: false };
+      const report = () => {
+        const quiet = performance.now() - seen.at;
+        if (quiet >= QUIET_MS)
+          say(`No new frames for ${Math.floor(quiet / 1000)} s. A still screen sends none.`, 'warn');
+        else say(`Live · ${seen.frames} frames · ${(seen.bytes / 1048576).toFixed(1)} MB`);
+      };
+
+      const context = canvas.getContext('2d');
+      const decoder = new VideoDecoder({
+        output: (frame) => {
+          context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+          frame.close();
+          seen.frames += 1;
+        },
+        error: (error) => {
+          seen.stopped = true;
+          say(`Cannot decode the video: ${error.message}`, 'err');
+        },
+      });
+      decoder.configure({ codec: 'avc1.42E033', optimizeForLatency: true });
+      let started = false;
+      const splitter = new AnnexBSplitter((data, key) => {
+        if (decoder.state !== 'configured' || (!started && !key)) return;
+        started = true;
+        decoder.decode(
+          new EncodedVideoChunk({
+            type: key ? 'key' : 'delta',
+            timestamp: performance.now() * 1000,
+            data,
+          })
+        );
+      });
+
+      for (const button of buttons) button.disabled = false;
+      for (const button of document.querySelectorAll('[data-key]'))
+        button.addEventListener('click', () => act('key', { name: button.dataset.key }));
+      document.getElementById('stop').addEventListener('click', () => {
+        seen.stopped = true;
+        act('stop');
+      });
+      canvas.addEventListener('click', (event) =>
+        act('tap', toDevice(event, canvas.getBoundingClientRect(), info))
+      );
+      const ticker = setInterval(report, 1000);
+      let failure = '';
+      try {
+        const reader = (await fetch('stream')).body.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          seen.bytes += value.length;
+          seen.at = performance.now();
+          splitter.push(value);
+        }
+      } catch (error) {
+        failure = error.message;
+      }
+      clearInterval(ticker);
+      for (const button of buttons) button.disabled = true;
+      if (failure && !seen.stopped) say(`The stream ended: ${failure}. Run adb view again.`, 'err');
+      else say(`Stopped after ${seen.frames} frames. Run adb view to start again.`);
+    </script>
+  </body>
+</html>
