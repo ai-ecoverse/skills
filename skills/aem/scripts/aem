@@ -283,7 +283,6 @@ async function aemDelete(url) {
     const resp = await aemApi.delete(url, { raw: true });
     return { status: resp.status };
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err;
     if (err && (err.status === 401 || err.status === 403)) {
       process.stderr.write(AUTH_FAILED);
       process.exit(1);
@@ -302,7 +301,6 @@ async function aemGetStatus(url) {
     const resp = await aemApi.get(url, { raw: true });
     return resp.status;
   } catch (err) {
-    if (err && err.name === 'NodeExitError') throw err;
     if (err && (err.status === 401 || err.status === 403)) {
       process.stderr.write(AUTH_FAILED);
       process.exit(1);
@@ -448,9 +446,9 @@ async function cmdPut(args) {
 
   // Write HTML to a temp file, then use curl -F to upload
   const tmpPath = process.cwd() + '/_aem_put_' + Date.now() + '.html';
+  process.on('exit', () => fs.rmSync(tmpPath, { force: true }));
   await fs.promises.writeFile(tmpPath, html);
   await aemFetchMultipart('PUT', url, token, ['-F', `data=@${tmpPath};type=text/html`]);
-  await fs.promises.rm(tmpPath);
 
   process.stdout.write(`Saved: ${aemPath}\n`);
 }

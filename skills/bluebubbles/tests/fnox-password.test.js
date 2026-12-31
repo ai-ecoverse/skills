@@ -47,6 +47,11 @@ return {
     stats['/etc/bluebubbles'] ??= { uid: 0, mode: 0o40755 };
   }
   const written = [];
+  let filesAtExit = null;
+  const exit = (message, code) => {
+    filesAtExit ??= Object.keys(files);
+    throw Object.assign(new Error(message), { name: 'NodeExitError', code });
+  };
   const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   const stubs = {
     fs: {
@@ -70,19 +75,16 @@ return {
           written.push([p, String(data)]);
           files[p] = String(data);
         },
-        unlink: async () => {},
+        unlink: async (p) => {
+          delete files[p];
+        },
       },
     },
     crypto,
     os: { homedir: () => '/home/test' },
     path,
     'sliccy:cli': {
-      die: (message) => {
-        const err = new Error(String(message));
-        err.name = 'NodeExitError';
-        err.code = 1;
-        throw err;
-      },
+      die: (message) => exit(String(message), 1),
       help: () => {},
       out: () => {},
     },
@@ -104,12 +106,7 @@ return {
   const proc = {
     argv,
     env,
-    exit: (code) => {
-      const err = new Error(`exit ${code}`);
-      err.name = 'NodeExitError';
-      err.code = Number.isInteger(code) ? code : 1;
-      throw err;
-    },
+    exit: (code) => exit(`exit ${code}`, Number.isInteger(code) ? code : 1),
     cwd: () => '/tmp',
     stdout: { write: (chunk) => stdout.push(String(chunk)) },
     stderr: { write: (chunk) => stderr.push(String(chunk)) },
@@ -122,6 +119,7 @@ return {
     stderr,
     env,
     files,
+    filesAtExit: () => filesAtExit,
     written,
   }));
 }
@@ -494,6 +492,34 @@ test('login seals the password, writes the three root files with sudo install, t
   );
   ok(!h.written.some(([, d]) => d.includes('shell = true')));
   is(h.spawns[h.spawns.length - 1], [SCRIPT_PATH, 'status']);
+});
+
+test('login has removed its temp copy before it exits, when sudo refuses or cannot run', async () => {
+  const SCRIPT_PATH = '/usr/share/skills/bluebubbles/scripts/bluebubbles';
+  const refused = async () => ({ exitCode: 1, stdout: '', stderr: 'denied' });
+  const missing = async () => {
+    throw new Error('sudo: ENOENT');
+  };
+  for (const [sudo, says] of [
+    [refused, 'could not write /etc/bluebubbles/config.json: denied'],
+    [missing, 'sudo: ENOENT'],
+  ]) {
+    const h = await loadHelpers({
+      script: SCRIPT_PATH,
+      argv: ['login', 'https://bb.example.com/'],
+      stats: {
+        [SCRIPT_PATH]: { uid: 0, mode: 0o100755 },
+        '/usr/share/skills/bluebubbles/scripts': { uid: 0, mode: 0o40755 },
+        '/etc/bluebubbles': { uid: 0, mode: 0o40755 },
+      },
+      spawn: async (argv) =>
+        argv[0] === 'sudo' ? sudo() : { exitCode: 0, stdout: `${PLACEHOLDER}\n`, stderr: '' },
+    });
+    const err = await exitOf(() => h.cmdLogin(['https://bb.example.com/'], {}));
+    ok(String(err?.message).includes(says), String(err?.message));
+    is(h.written.length, 1);
+    is(h.filesAtExit() ?? Object.keys(h.files), []);
+  }
 });
 
 test('login never replaces a root config it cannot read, and asks for nothing first', async () => {

@@ -528,7 +528,6 @@ async function api(method, apiPath, { body, rethrow } = {}) {
   try {
     return await request(method, url, { body, timeoutMs: 30000, attempts: 3 });
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     const status = err && err.status;
     if (status === 401 || status === 403) {
       const detail = `Auth failed (${status}) for ${apiPath} — check passwordFile / BLUEBUBBLES_PASSWORD.`;
@@ -806,8 +805,7 @@ async function cmdMessages(positional, flags) {
   let usedFallback = false;
   try {
     res = await api('POST', '/api/v1/message/query', { body });
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
+  } catch {
     // Retry without chatGuid using client filter if server rejects synthetic guid
     usedFallback = true;
     res = await api('POST', '/api/v1/message/query', {
@@ -1204,7 +1202,6 @@ async function cmdSend(positional, flags) {
     res = await dispatchSend(body, SEND_TIMEOUT_MS);
     httpStatus = 200;
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     postError = err;
     httpStatus = err.status || null;
     timedOut = !!(err.timedOut || err.status === 408 || /timeout|abort/i.test(String(err.message || '')));
@@ -1509,7 +1506,6 @@ async function cmdAttachment(positional, flags) {
     await fs.promises.writeFile(target, Buffer.from(buf), { mode: 0o600 });
     await fs.promises.chmod(target, 0o600);
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     die(`Could not write the attachment: ${err && err.message ? err.message : err}`, { prefix: 'bluebubbles' });
   }
 
@@ -1623,13 +1619,11 @@ async function cmdContacts(positional, flags) {
   let res;
   try {
     res = await api('GET', '/api/v1/contact');
-  } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
+  } catch {
     // Some builds expose POST /contact/query instead
     try {
       res = await api('POST', '/api/v1/contact/query', { body: { limit: 5000 } });
     } catch (err2) {
-      if (err2?.name === 'NodeExitError') throw err2;
       die(`Contacts unavailable: ${bbErrorMessage(err2)}`, { prefix: 'bluebubbles' });
     }
   }
@@ -1687,7 +1681,6 @@ async function cmdHandles(positional, flags) {
     });
     handles = asArray(unwrap(res));
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     if (flags.json) {
       cli.out({ error: bbErrorMessage(err), handles: [], degraded: true });
       return;
@@ -2406,18 +2399,15 @@ async function sudoInstall(content, dest) {
   }
   const tmp = `/tmp/bluebubbles-login-${process.pid || 'p'}-${path.basename(dest)}`;
   await fs.promises.writeFile(tmp, content, { mode: 0o600 });
+  let res;
   try {
-    const res = await exec.spawn(['sudo', 'install', '-o', 'root', '-g', 'root', '-m', '644', tmp, dest]);
-    if (!res || res.exitCode !== 0) {
-      const why = res && res.stderr ? String(res.stderr).trim() : 'declined or failed';
-      die(`could not write ${dest}: ${why}`, { prefix: 'bluebubbles login' });
-    }
+    res = await exec.spawn(['sudo', 'install', '-o', 'root', '-g', 'root', '-m', '644', tmp, dest]);
   } finally {
-    try {
-      await fs.promises.unlink(tmp);
-    } catch {
-      /* already gone */
-    }
+    await fs.promises.unlink(tmp).catch(() => {});
+  }
+  if (!res || res.exitCode !== 0) {
+    const why = res && res.stderr ? String(res.stderr).trim() : 'declined or failed';
+    die(`could not write ${dest}: ${why}`, { prefix: 'bluebubbles login' });
   }
 }
 
@@ -2531,7 +2521,6 @@ async function main() {
       });
     }
   } catch (err) {
-    if (err?.name === 'NodeExitError') throw err;
     die(err.message || String(err), { prefix: 'bluebubbles' });
   }
 }

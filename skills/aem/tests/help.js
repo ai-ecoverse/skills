@@ -5,13 +5,7 @@ import { fileURLToPath } from 'node:url';
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
 const WRITES = /write|mkdir|rm|unlink|rename|chmod|append|copy|symlink|truncate|open/i;
 
-class NodeExitError extends Error {
-  constructor(code) {
-    super(`Process exited with code ${code}`);
-    this.name = 'NodeExitError';
-    this.code = code;
-  }
-}
+class Exited extends Error {}
 
 function parseFlags(argv) {
   const positional = [];
@@ -85,8 +79,15 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
   const err = [];
   const argv = ['node', file, ...words];
   Object.defineProperty(argv, 'parseFlags', { value: () => parseFlags(argv), enumerable: false });
+  let exitCode = null;
+  const write = (sink) => (s) => {
+    if (exitCode === null) sink.push(String(s));
+  };
+  const toOut = write(out);
+  const toErr = write(err);
   const exit = (code = 0) => {
-    throw new NodeExitError(Number(code) || 0);
+    exitCode ??= Number(code) || 0;
+    throw new Exited();
   };
   const line = (args) =>
     `${args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}\n`;
@@ -96,26 +97,26 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
     cwd: () => path.dirname(file),
     exit,
     stdin: { isTTY: true },
-    stdout: { isTTY: false, write: (s) => out.push(String(s)) },
-    stderr: { isTTY: false, write: (s) => err.push(String(s)) },
+    stdout: { isTTY: false, write: toOut },
+    stderr: { isTTY: false, write: toErr },
   };
   const cons = {
-    log: (...a) => out.push(line(a)),
-    info: (...a) => out.push(line(a)),
-    warn: (...a) => err.push(line(a)),
-    error: (...a) => err.push(line(a)),
+    log: (...a) => toOut(line(a)),
+    info: (...a) => toOut(line(a)),
+    warn: (...a) => toErr(line(a)),
+    error: (...a) => toErr(line(a)),
   };
   const cli = {
     help: (text) => {
-      out.push(text.endsWith('\n') ? text : `${text}\n`);
+      toOut(text.endsWith('\n') ? text : `${text}\n`);
       exit(0);
     },
     die: (msg, opts) => {
-      err.push(`${msg instanceof Error ? msg.message : msg}\n`);
+      toErr(`${msg instanceof Error ? msg.message : msg}\n`);
       exit(typeof opts === 'number' ? opts : (opts?.exitCode ?? 1));
     },
-    out: (v) => out.push(typeof v === 'string' ? `${v}\n` : `${JSON.stringify(v, null, 2)}\n`),
-    warn: (msg) => err.push(`${msg}\n`),
+    out: (v) => toOut(typeof v === 'string' ? `${v}\n` : `${JSON.stringify(v, null, 2)}\n`),
+    warn: (msg) => toErr(`${msg}\n`),
   };
   const nodeFs = guarded(fs, 'fs', denyFs);
   const modules = {
@@ -148,7 +149,6 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
     'fetch',
     source
   );
-  let exitCode = 0;
   let timer;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -165,15 +165,14 @@ export async function runHelp(script, words, { denyFs = false, timeoutMs = 5000 
   ).then(
     () => 'done',
     (e) => {
-      if (e?.name === 'NodeExitError') exitCode = e.code;
-      else {
+      if (exitCode === null) {
+        toErr(`${e?.message}\n`);
         exitCode = 1;
-        err.push(`${e?.message}\n`);
       }
       return 'done';
     }
   );
   if ((await Promise.race([done, timeout])) === 'timeout') exitCode = 'timeout';
   clearTimeout(timer);
-  return { exitCode, stdout: out.join(''), stderr: err.join('') };
+  return { exitCode: exitCode ?? 0, stdout: out.join(''), stderr: err.join('') };
 }
