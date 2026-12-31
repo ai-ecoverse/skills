@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { is, ok } from 'tst';
@@ -112,7 +113,7 @@ async function excel(
   const api = graph(answers);
   const saved = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms, ...rest) =>
-    saved(fn, ms === 1500 || ms === 15000 ? 0 : ms, ...rest);
+    saved(fn, { 1500: 0, 8000: 50, 15000: 0 }[ms] ?? ms, ...rest);
   process.chdir(home);
   try {
     const r = await run('scripts/excel.jsh', words, {
@@ -233,28 +234,104 @@ test('a capture that fails closes the tab and deletes the recording before it di
   }
 });
 
-test('a signal during the capture deletes the recording', async () => {
-  for (const [signal, code] of [
-    ['SIGINT', 130],
-    ['SIGTERM', 143],
+const closes = (tab) => tab.calls.filter((argv) => argv.includes('tab-close'));
+
+test('a signal during the capture deletes the recording and closes the tab', async () => {
+  const pending = () => new Promise(() => {});
+  const broken = async () => ({ stdout: '', stderr: 'interrupted', exitCode: 130 });
+  for (const [signal, code, step, rest, close] of [
+    ['SIGINT', 130, 'eval', pending],
+    ['SIGTERM', 143, 'eval', pending],
+    ['SIGHUP', 129, 'eval', pending],
+    ['SIGINT', 130, 'eval', broken],
+    ['SIGINT', 130, 'eval', pending, pending],
+    ['SIGINT', 130, 'open'],
   ]) {
     const signals = {};
     const tab = browser();
     const spawn = tab.exec.spawn;
-    tab.exec.spawn = (argv) => {
-      if (!argv.includes('eval')) return spawn(argv);
-      fs.writeFileSync(path.join(tab.holder.dir, 'capture.har'), SIGNED_IN);
-      queueMicrotask(() => {
-        try {
-          signals[signal]();
-        } catch {}
-      });
-      return new Promise(() => {});
+    let sent = false;
+    tab.exec.spawn = async (argv) => {
+      if (argv.includes('tab-close')) {
+        await new Promise((r) => setImmediate(r));
+        const answer = await spawn(argv);
+        return close ? close() : answer;
+      }
+      if (!argv.includes(step)) return spawn(argv);
+      if (!sent) {
+        sent = true;
+        if (tab.holder.dir) fs.writeFileSync(path.join(tab.holder.dir, 'capture.har'), SIGNED_IN);
+        await new Promise((r) => setImmediate(r));
+        signals[signal]();
+      }
+      return rest ? rest() : spawn(argv);
     };
     const r = await excel(['ls'], { token: null, tab, signals });
-    is(r.exitCode, code);
-    is(r.left, false);
-    is(tab.holder.killed, 'SIGKILL');
+    is([r.exitCode, r.stdout, r.stderr], [code, '', ''], `${signal} during ${step}`);
+    is(closes(tab), [['playwright-cli', '-s', 'excel-token', 'tab-close', '--tab', TAB]]);
+    is(tab.holder.killed ?? null, step === 'open' ? null : 'SIGKILL');
+    ok(!r.left);
+    is(r.api.seen, []);
+  }
+});
+
+test('after a capture, a signal has its default effect again', async () => {
+  const signals = {};
+  const r = await excel(['whoami'], { token: null, answers: ME, signals });
+  is(r.exitCode, 0, r.stderr);
+  is(closes(r.tab).length, 1);
+  is(Object.keys(signals), []);
+});
+
+const PLAYWRIGHT = `#!/bin/bash
+echo "$*" >> "$LOG"
+case " $* " in
+  *' open '*) echo 'Opened in new tab [targetId: ${TAB}]' ;;
+  *' har-start '*) echo '{"event":"ready"}'; read -r _ ;;
+  *' eval '*) echo false ;;
+esac
+`;
+
+async function interrupted(signal) {
+  const root = tempDir();
+  const log = path.join(root, 'log');
+  const tmp = path.join(root, 'tmp');
+  fs.mkdirSync(tmp);
+  fs.writeFileSync(path.join(root, 'playwright-cli'), PLAYWRIGHT, { mode: 0o755 });
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
+  const child = spawn('jsh', [path.resolve('scripts/excel.jsh'), 'ls'], {
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      EXCEL_GRAPH_TOKEN: '',
+      HOME: root,
+      XDG_STATE_HOME: path.join(root, 'state'),
+      TMPDIR: tmp,
+      LOG: log,
+      PATH: `${root}:${process.env.PATH}`,
+    },
+  });
+  const ended = new Promise((resolve) => child.on('close', (code, by) => resolve(by ?? code)));
+  for (let i = 0; i < 300 && !calls().some((line) => line.includes(' eval ')); i++)
+    await new Promise((r) => setTimeout(r, 50));
+  child.kill(signal);
+  const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
+  const code = await ended;
+  clearTimeout(timer);
+  const result = { code, last: calls().pop(), left: fs.readdirSync(tmp) };
+  fs.rmSync(root, { recursive: true, force: true });
+  return result;
+}
+
+test('excel in a real jsh closes its tab when it gets SIGINT or SIGTERM', {
+  timeout: 90000,
+}, async () => {
+  for (const [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    const r = await interrupted(signal);
+    is(r, { code, last: `-s excel-token tab-close --tab ${TAB}`, left: [] });
   }
 });
 

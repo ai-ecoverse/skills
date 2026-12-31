@@ -2397,13 +2397,14 @@ async function sudoInstall(content, dest) {
   if (!dst || !rootOnly(dst) || (dst.mode & 0o055) !== 0o055) {
     await sudoRun(['install', '-d', '-o', 'root', '-g', 'root', '-m', '755', dir], `create ${dir}`);
   }
-  const tmp = `/tmp/bluebubbles-login-${process.pid || 'p'}-${path.basename(dest)}`;
-  await fs.promises.writeFile(tmp, content, { mode: 0o600 });
+  const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bluebubbles-login-'));
+  const tmp = path.join(scratch, path.basename(dest));
   let res;
   try {
+    await fs.promises.writeFile(tmp, content, { mode: 0o600 });
     res = await exec.spawn(['sudo', 'install', '-o', 'root', '-g', 'root', '-m', '644', tmp, dest]);
   } finally {
-    await fs.promises.unlink(tmp).catch(() => {});
+    await fs.promises.rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
   if (!res || res.exitCode !== 0) {
     const why = res && res.stderr ? String(res.stderr).trim() : 'declined or failed';

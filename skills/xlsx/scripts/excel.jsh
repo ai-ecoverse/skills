@@ -170,22 +170,52 @@ async function recordToken(tab, har, holder) {
   }
 }
 
+const openedTab = ({ stdout }) => ((stdout || '').match(/targetId:\s*([A-F0-9]+)/) || [])[1];
+
+function onSignals(stop) {
+  const handlers = Object.entries(SIGNALS).map(([signal, code]) => [signal, () => stop(code)]);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
+  return () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  };
+}
+
 async function captureToken() {
-  const opened = await pw('open', 'about:blank');
-  const tab = ((opened.stdout || '').match(/targetId:\s*([A-F0-9]+)/) || [])[1];
+  const opening = pw('open', 'about:blank');
+  let closing = null;
+  const closeTab = () => {
+    closing ??= opening
+      .then((opened) => openedTab(opened) && pw('tab-close', '--tab', openedTab(opened)))
+      .catch(() => {});
+    return within(closing, 8000);
+  };
+  let wipe = () => {};
+  let stopping = null;
+  const ignoreSignals = onSignals((code) => {
+    stopping ??= (async () => {
+      wipe();
+      await closeTab();
+      process.exit(code);
+    })();
+  });
+  const opened = await opening;
+  await stopping;
+  const tab = openedTab(opened);
   if (!tab) cli.die(`could not open a capture tab:\n${opened.stderr || opened.stdout}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'excel-har-'));
   const har = path.join(dir, 'capture.har');
   const holder = startHarHolder(tab, har);
-  const wipe = () => {
+  wipe = () => {
     holder.child.kill('SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
   };
   process.on('exit', wipe);
-  for (const [signal, code] of Object.entries(SIGNALS)) process.once(signal, () => process.exit(code));
   const { token, problem } = await recordToken(tab, har, holder);
+  await stopping;
   wipe();
-  await pw('tab-close', '--tab', tab).catch(() => {});
+  await closeTab();
+  ignoreSignals();
+  await stopping;
   if (problem) cli.die(problem);
   if (!token) {
     cli.die(

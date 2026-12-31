@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test, { is, ok } from 'tst';
+import { load } from './extract.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.resolve(__dirname, '../scripts/bluebubbles');
@@ -75,13 +77,14 @@ return {
           written.push([p, String(data)]);
           files[p] = String(data);
         },
-        unlink: async (p) => {
-          delete files[p];
+        mkdtemp: async (prefix) => `${prefix}${crypto.randomUUID().slice(0, 6)}`,
+        rm: async (dir) => {
+          for (const p of Object.keys(files)) if (p.startsWith(`${dir}/`)) delete files[p];
         },
       },
     },
     crypto,
-    os: { homedir: () => '/home/test' },
+    os: { homedir: () => '/home/test', tmpdir: () => '/tmp' },
     path,
     'sliccy:cli': {
       die: (message) => exit(String(message), 1),
@@ -520,6 +523,48 @@ test('login has removed its temp copy before it exits, when sudo refuses or cann
     is(h.written.length, 1);
     is(h.filesAtExit() ?? Object.keys(h.files), []);
   }
+});
+
+test('the temp copy is private, in a new folder with a random name, and gone afterwards', async () => {
+  const dest = '/etc/bluebubbles/config.json';
+  const seen = [];
+  const install = (exitCode) => {
+    const scope = {
+      fs,
+      os,
+      path,
+      process,
+      statOrNull: () => ({ uid: 0, mode: 0o40755 }),
+      rootOnly: () => true,
+      die: (message) => {
+        throw new Error(message);
+      },
+      exec: {
+        spawn: async (argv) => {
+          const file = argv[8];
+          const dir = path.dirname(file);
+          seen.push({
+            dir,
+            modes: [dir, file].map((p) => fs.statSync(p).mode & 0o7777),
+            text: fs.readFileSync(file, 'utf8'),
+          });
+          return { exitCode, stdout: '', stderr: 'denied' };
+        },
+      },
+    };
+    return load(fs.readFileSync(SCRIPT, 'utf8'), ['sudoInstall'], scope).sudoInstall('{}\n', dest);
+  };
+  is(await exitOf(() => install(0)), null);
+  is((await exitOf(() => install(1)))?.message, `could not write ${dest}: denied`);
+  is(
+    seen.map(({ modes, text }) => ({ modes, text })),
+    Array(2).fill({ modes: [0o700, 0o600], text: '{}\n' })
+  );
+  is(new Set(seen.map(({ dir }) => dir)).size, 2);
+  is(
+    seen.map(({ dir }) => [path.dirname(dir), fs.existsSync(dir)]),
+    Array(2).fill([path.resolve(os.tmpdir()), false])
+  );
 });
 
 test('login never replaces a root config it cannot read, and asks for nothing first', async () => {
