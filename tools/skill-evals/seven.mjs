@@ -22,6 +22,19 @@ export const attachArgs = (port) => [
   ...PRIVATE.flatMap((range) => ['--deny', range]),
 ];
 
+export const GPU_ARGS = [
+  '--enable-unsafe-webgpu',
+  '--ignore-gpu-blocklist',
+  '--enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan',
+  '--use-angle=vulkan',
+  '--use-vulkan=native',
+  '--disable-vulkan-surface',
+  '--enable-gpu',
+];
+
+export const browserOptions = (gpu, platform = process.platform) =>
+  gpu && platform === 'linux' ? { args: GPU_ARGS, sandbox: false } : {};
+
 export function hostEnv(home, env = process.env) {
   return {
     PATH: env.PATH,
@@ -91,7 +104,7 @@ export function untilLinked(link, ms) {
 }
 
 export async function boot(
-  { slicc = 'slicc', url = SEVEN, headless = true, template, log = console.log } = {},
+  { slicc = 'slicc', url = SEVEN, headless = true, template, gpu = false, log = console.log } = {},
   { launch = launchBrowser, dial = connect, open = openPage, settle = 2000 } = {}
 ) {
   const home = await mkdtemp(join(tmpdir(), 'skill-evals-'));
@@ -101,7 +114,11 @@ export async function boot(
       mode: constants.COPYFILE_FICLONE,
       filter: (path) => !/\/Singleton[A-Z][a-z]+$/.test(path),
     });
-  const browser = await launch({ userDataDir: join(home, 'chrome'), headless });
+  const browser = await launch({
+    userDataDir: join(home, 'chrome'),
+    headless,
+    ...browserOptions(gpu),
+  });
   let link;
   let client;
   const stop = async () => {
@@ -169,6 +186,14 @@ export async function boot(
   }
 }
 
+async function gpuName() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  const { vendor, architecture, isFallbackAdapter } = adapter?.info ?? {};
+  return !adapter || isFallbackAdapter || architecture === 'swiftshader'
+    ? null
+    : `${vendor} ${architecture}`;
+}
+
 const must = async (work, what) => {
   const { status, stdout, stderr } = await work;
   if (status !== 0) throw new Error(`${what} exited ${status}: ${(stderr || stdout).slice(-500)}`);
@@ -204,10 +229,11 @@ export async function installPackages(seven, ids = PACKAGES) {
   );
 }
 
-export async function prepare(options, deps) {
+export async function prepare({ ready = async () => {}, ...options }, deps) {
   const seven = await boot(options, deps);
   try {
     await installPackages(seven);
+    await ready(seven);
     await seven.stop();
     return { dir: seven.home, remove: () => rm(seven.home, { recursive: true, force: true }) };
   } catch (error) {
@@ -220,12 +246,18 @@ export async function installSkill(seven, { skill, archive, packaged }) {
   await must(
     seven.shell(
       `set -e; mkdir -p /usr/share/skills; base64 -d | tar -xz -C /usr/share/skills; ${
-        packaged ? `cd /opt/user && pnpm add /usr/share/skills/${skill}` : 'true'
+        packaged ? `cd /opt/user && pnpm add file:/usr/share/skills/${skill}` : 'true'
       }`,
       { stdin: archive.toString('base64') }
     ),
     `installing ${skill}`
   );
+}
+
+export async function setUpSkill(seven, { skill, setup, gpu }) {
+  const adapter = gpu && (await seven.page.evaluate(gpuName));
+  if (gpu && !adapter) throw new Error(`${skill} needs a GPU, and this browser has none`);
+  if (setup) await must(seven.shell(setup, { user: 'cone' }), `setting up ${skill}`);
 }
 
 export async function installedSkills(seven) {

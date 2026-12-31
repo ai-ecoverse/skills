@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { withRetry } from '../harness-evals/rubric.mjs';
 import { isMain } from '../is-main.mjs';
 import { judgeCost, openLedger } from './budget.mjs';
 import { outcome, taskDigests } from './format.mjs';
@@ -12,6 +11,7 @@ import { judgeWithFallback } from './judge.mjs';
 import { loadFindingsSpec } from './judge-spec.mjs';
 import { runPrompt } from './prompt.mjs';
 import { reportData, reportHtml, reportMarkdown } from './report.mjs';
+import { withRetry } from './retry.mjs';
 import * as sevenApi from './seven.mjs';
 import {
   changedSkills,
@@ -78,6 +78,7 @@ export function buildRecord({ run, model, version, metrics, stopped, judged, err
 export async function runOne(run, ctx) {
   const { task, condition } = run;
   const { api, prompt, judge, out, runCap, model, key, region, log } = ctx;
+  const readied = condition !== 'none' && ctx.readied?.[task.skill];
   let seven;
   let stage = 'boot';
   let version = null;
@@ -88,10 +89,11 @@ export async function runOne(run, ctx) {
   let models = [];
   const trace = { steps: [], finalResult: '', screenshots: [] };
   try {
-    seven = await api.boot({ slicc: ctx.slicc, template: ctx.template, log: () => {} });
+    const from = { slicc: ctx.slicc, template: readied || ctx.template, gpu: task.gpu };
+    seven = await api.boot({ ...from, log: () => {} });
     version = await api.sliccVersion(seven);
     await api.installPackages(seven);
-    if (condition !== 'none') await api.installSkill(seven, ctx.packs[task.skill]);
+    if (condition !== 'none' && !readied) await api.installSkill(seven, ctx.packs[task.skill]);
     const present = await api.installedSkills(seven);
     const expected = condition === 'none' ? '' : task.skill;
     if (present.join() !== expected)
@@ -187,6 +189,24 @@ export async function runAll(runs, ctx) {
   return { halted, spent: ledger.spent() };
 }
 
+export async function readySkills(tasks, { api, slicc, template, packs, log }) {
+  const folders = [];
+  for (const { skill, setup, gpu } of new Map(tasks.map((task) => [task.skill, task])).values()) {
+    if (!setup) continue;
+    const at = Date.now();
+    const ready = async (seven) => {
+      await api.installSkill(seven, packs[skill]);
+      await api.setUpSkill(seven, { skill, setup, gpu });
+    };
+    folders.push([skill, await api.prepare({ slicc, template, gpu, ready })]);
+    log(`${skill} is set up after ${Math.round((Date.now() - at) / 1000)} s`);
+  }
+  return {
+    dirs: Object.fromEntries(folders.map(([skill, { dir }]) => [skill, dir])),
+    remove: () => Promise.all(folders.map(([, folder]) => folder.remove())),
+  };
+}
+
 const OPTIONS = {
   skills: { type: 'string' },
   changed: { type: 'string' },
@@ -219,7 +239,7 @@ export async function main(
   const wanted = values.tasks?.split(',');
   const tasks = skills
     .flatMap((skill) => loadTasks(skill))
-    .filter((task) => !wanted || wanted.includes(task.id));
+    .filter((task) => (wanted ? wanted.includes(task.id) : !task.slicc.onRequest));
   const runs = schedule(tasks, { repeats: Number(values.repeats) });
   console.log(`${tasks.length} task(s), ${runs.length} run(s): ${skills.join(', ') || 'none'}`);
   if (values.check || !runs.length) return 0;
@@ -228,10 +248,20 @@ export async function main(
   if (!key) throw new Error('AWS_BEARER_TOKEN_BEDROCK is not set');
   mkdirSync(out, { recursive: true });
   const packs = Object.fromEntries(skills.map((skill) => [skill, packSkill(skill)]));
-  const template = await api.prepare({ slicc: values.slicc });
+  const { slicc } = values;
+  const template = await api.prepare({ slicc });
+  let readied;
   try {
+    readied = await readySkills(tasks, {
+      api,
+      slicc,
+      template: template.dir,
+      packs,
+      log: console.log,
+    });
     const { halted, spent } = await runAll(runs, {
       api,
+      readied: readied.dirs,
       prompt,
       judge,
       spec: await spec(),
@@ -240,7 +270,7 @@ export async function main(
       key,
       region: env.AWS_REGION,
       template: template.dir,
-      slicc: values.slicc,
+      slicc,
       model: values.model,
       lanes: Number(values.lanes),
       budget: Number(values.budget),
@@ -254,6 +284,7 @@ export async function main(
     );
     return halted || failed ? 1 : 0;
   } finally {
+    await readied?.remove();
     await template.remove();
   }
 }

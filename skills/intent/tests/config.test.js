@@ -1,12 +1,10 @@
 // The shipped configuration is the one BU Bench V2.1 measured: kev-4b-vision
 // as System 1, RETRIEVE in budget mode.
 import test, { is, ok } from 'tst';
-import * as adapterMod from '../evals/harness/adapter.js';
 import * as intentMod from '../scripts/intent.js';
 import * as kevMod from '../scripts/kev/kev-runtime.js';
 import { engine, TAB } from './engine.js';
 
-const adapter = adapterMod.default || adapterMod;
 const lib = intentMod.default || intentMod;
 const kev = kevMod.default || kevMod;
 
@@ -39,14 +37,4 @@ test('only budget retrieval and the measured System 1 are left', () => {
   ok(lib.cleanRequest({ intent: 'click Search', model: 'clef' }).error, 'no remote decider');
   ok(lib.cleanRequest({ intent: 'click Search', model: '0.8b-vision' }).error);
   is(lib.cleanRequest({ intent: 'click Search', model: '4b-vision' }).req.model, '4b-vision');
-});
-
-test('harness: the budget intent arm and the playwright-cli reference, nothing held', () => {
-  is(
-    adapter.arms.map((a) => a.id),
-    ['intent-budget', 'playwright-agent']
-  );
-  is(adapter.heldArms, undefined);
-  is(adapter.arms[0].setup, ['intent pull']);
-  ok(!adapter.arms[0].args.includes('--retrieve'), 'budget is the default');
 });

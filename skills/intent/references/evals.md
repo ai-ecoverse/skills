@@ -25,7 +25,14 @@ The server moves a request into `w/` before it reads it and accepts only a regul
 
 ## Evals
 
-`evals/harness` has the goals of the README's harness rounds (a default suite of forms and searches, and browser games) and their two arms: a scoop that may run only `intent`, and the cone with raw playwright-cli. They ran on `tools/harness-evals`, which starts a SLICC 6 leader. There is none any more, so they don't run, and no CI job starts them. The runner for SLICC 7 is `tools/skill-evals`.
+`evals/tasks.json` compares SLICC's agent with and without this skill, on [`tools/skill-evals`](../../../tools/skill-evals). Without it, the agent has SLICC's own browser skill and `playwright-cli`. With it, the agent decides itself when to use `intent`; the report says how often it did.
+
+- **Setup:** `intent pull` runs once, before the first run. Every run with the skill starts from a copy of that browser profile.
+- **GPU:** the tasks need one, so CI runs them on `cloud-run-gpu`, one at a time.
+- **On every PR that changes the skill:** `pizza-form`, `cheapest-flight` and `top-story`.
+- **On request:** eight games, from the harness rounds in the README. They take up to 30 minutes and can cost more than the usual $0.50 per run, so start them with the workflow's `tasks` and `run-cap` inputs, or locally with `--tasks` and `--run-cap`.
+
+What to look for: these are tasks the agent can mostly do without the skill, so the skill has to show the same score for less money.
 
 ## intent-arm
 

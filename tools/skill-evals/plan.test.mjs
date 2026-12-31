@@ -77,7 +77,7 @@ function repo(use) {
 test('the budget is shared between skills and never over the cap per skill', () => {
   const budgets = (count) =>
     planJobs(Array(count).fill('a'), { total: 6, perSkill: 2, key: () => 'k' });
-  is(budgets(1), [{ skill: 'a', budget: 2, key: 'k' }]);
+  is(budgets(1), [{ skill: 'a', budget: 2, key: 'k', runner: 'ubuntu-latest', lanes: 2 }]);
   is(budgets(4)[0].budget, 1.5);
   const many = budgets(7);
   ok(many.reduce((sum, { budget }) => sum + budget, 0) <= 6);
@@ -93,6 +93,19 @@ test('a pull request plans only the skills it changes in effect', () => {
     is(
       plan('--changed', 'base').jobs.map(({ skill, budget }) => [skill, budget]),
       [['b', 2]]
+    );
+  });
+});
+
+test('a skill whose tasks need a GPU gets the GPU runner, one run at a time', () => {
+  repo(({ commit, plan }) => {
+    commit({ 'skills/b/evals/tasks.json': JSON.stringify({ ...task('b'), gpu: true }) });
+    is(
+      plan().jobs.map(({ skill, runner, lanes }) => [skill, runner, lanes]),
+      [
+        ['a', 'ubuntu-latest', 2],
+        ['b', 'cloud-run-gpu', 1],
+      ]
     );
   });
 });

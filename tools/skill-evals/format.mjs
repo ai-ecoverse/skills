@@ -24,7 +24,8 @@ function validateTask(task, skill) {
     if (typeof task?.[field] !== 'string' || !task[field].trim())
       errors.push(`${id}: ${field} is missing`);
   if (slicc?.skills?.join() !== skill) errors.push(`${id}: slicc.skills must be ["${skill}"]`);
-  const { timeoutSeconds } = slicc ?? {};
+  const { timeoutSeconds, onRequest = false } = slicc ?? {};
+  if (typeof onRequest !== 'boolean') errors.push(`${id}: slicc.onRequest must be true or false`);
   if (!(Number.isInteger(timeoutSeconds) && timeoutSeconds > 0 && timeoutSeconds <= 1800))
     errors.push(`${id}: slicc.timeoutSeconds must be a whole number up to 1800`);
   let total = 0;
@@ -43,6 +44,9 @@ export function validateTasks(envelope, skill) {
   if (!Array.isArray(envelope?.tasks) || !envelope.tasks.length)
     return ['a task file is { benchmark, tasks: [...] } with at least one task'];
   const errors = envelope.tasks.flatMap((task) => validateTask(task, skill));
+  const { setup = 'true', gpu = false } = envelope;
+  if (typeof setup !== 'string' || !setup.trim()) errors.push('setup must be a shell command');
+  if (typeof gpu !== 'boolean') errors.push('gpu must be true or false');
   if (envelope.benchmark !== `ecoverse-${skill}`)
     errors.push(`benchmark must be ecoverse-${skill}, not ${envelope.benchmark}`);
   const ids = envelope.tasks.map((task) => task?.id);

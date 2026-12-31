@@ -15,6 +15,12 @@ on:
       total:
         description: Most to spend on all skills together, in dollars
         default: '10'
+      tasks:
+        description: Comma-separated task ids, for the tasks that only run on request
+        default: ''
+      run-cap:
+        description: Most to spend on one run, in dollars
+        default: '0.5'
 
 permissions:
   contents: read
@@ -67,7 +73,7 @@ jobs:
     name: evals (${{ matrix.skill }})
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -87,7 +93,9 @@ jobs:
       - name: Chrome
         run: |
           npx slicc-cdp install-browser --with-deps
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: github.event_name == 'pull_request'
@@ -105,10 +113,14 @@ jobs:
           SKILL: ${{ matrix.skill }}
           BUDGET: ${{ matrix.budget }}
           REPEATS: ${{ inputs.repeats || '3' }}
+          LANES: ${{ matrix.lanes }}
+          RUN_CAP: ${{ inputs.run-cap || '0.5' }}
+          TASKS: ${{ inputs.tasks }}
           OUT: ${{ runner.temp }}/skill-evals
         run: >-
           node tools/skill-evals/run.mjs --skills "$SKILL" --repeats "$REPEATS"
-          --budget "$BUDGET" --run-cap 0.5 --lanes 2 --out "$OUT"
+          --budget "$BUDGET" --run-cap "$RUN_CAP" --lanes "$LANES" --out "$OUT"
+          ${TASKS:+--tasks "$TASKS"}
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: always() && github.event_name == 'pull_request'

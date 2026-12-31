@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { is, ok, rejects, throws } from 'tst';
 import { judgeCost, openLedger } from './budget.mjs';
+import { fillText, formatDate } from './dates.mjs';
+import { validateTasks } from './format.mjs';
 import { keepShots, limitHit, promptArgs, readEvents } from './prompt.mjs';
 import { claim, pairedLift, pairsNeeded } from './report.mjs';
+import { transientJudgeError, withRetry } from './retry.mjs';
 import { main, recordPath, runAll, runOne } from './run.mjs';
 import { attachArgs, hostEnv } from './seven.mjs';
 import { loadTasks, schedule, shippedFiles, skillsToRun, skillsWithTasks } from './tasks.mjs';
@@ -22,9 +25,10 @@ function scratch() {
 
 for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
 
-function skillRepo(dir, { packaged }) {
+function skillRepo(dir, { packaged, setup }) {
   const envelope = {
     benchmark: 'ecoverse-demo',
+    ...(setup ? { setup, gpu: true } : {}),
     tasks: [
       {
         id: 'one',
@@ -32,6 +36,13 @@ function skillRepo(dir, { packaged }) {
         rubric: 'a — r',
         weights: { a: 100 },
         slicc: { skills: ['demo'], timeoutSeconds: 5 },
+      },
+      {
+        id: 'asked',
+        task: 't',
+        rubric: 'a — r',
+        weights: { a: 100 },
+        slicc: { skills: ['demo'], timeoutSeconds: 5, onRequest: true },
       },
     ],
   };
@@ -240,6 +251,56 @@ test('loading fills dates, keeps the source text and refuses a foreign benchmark
   } finally {
     remove();
   }
+});
+
+test('a task file names its setup, its GPU and its tasks on request in the right types', () => {
+  const [task] = [{ ...TASK, rubric: 'a — r' }];
+  const problems = (more, slicc) =>
+    validateTasks(
+      {
+        benchmark: 'ecoverse-demo',
+        tasks: [{ ...task, slicc: { ...task.slicc, ...slicc } }],
+        ...more,
+      },
+      'demo'
+    );
+  is(problems({ setup: 'demo pull', gpu: true }, { onRequest: true }), []);
+  is(problems({ setup: ' ', gpu: 'yes' }, { onRequest: 1 }), [
+    'one: slicc.onRequest must be true or false',
+    'setup must be a shell command',
+    'gpu must be true or false',
+  ]);
+});
+
+test('dates fill relative to now, across month ends, in every format', () => {
+  const now = new Date(Date.UTC(2026, 9, 1));
+  is(formatDate(now, 'YYYY-MM-DD'), '2026-10-01');
+  is(formatDate(now, 'MMMM D, YYYY'), 'October 1, 2026');
+  is(formatDate(now, 'M/D'), '10/1');
+  is(fillText('{{date:+7:MMM D}} to {{date:+31:MMM D}}', { now }), 'Oct 8 to Nov 1');
+  is(fillText('{{date:-1:YYYY-MM-DD}}', { now }), '2026-09-30');
+  throws(() => fillText('{{hn:top}}', { now }), /placeholder \{\{hn:top\}\} has no value/);
+});
+
+test('the judge is retried on transient Bedrock errors, not on invalid judgements', async () => {
+  const http500 = new Error('judge HTTP 500: {"message":"unexpected error"}');
+  const invalid = new Error('judge output is invalid: x');
+  is([http500, invalid].map(transientJudgeError), [true, false]);
+  const waits = [];
+  const sleep = async (ms) => waits.push(ms);
+  let calls = 0;
+  const failing = (error, times) => async () => {
+    calls += 1;
+    if (calls <= times) throw error;
+    return 'judged';
+  };
+  is(await withRetry(failing(http500, 2), { sleep }), 'judged');
+  is([calls, waits], [3, [15_000, 45_000]]);
+  calls = 0;
+  await rejects(() => withRetry(failing(invalid, 9), { sleep }), /invalid/);
+  is(calls, 1);
+  await rejects(() => withRetry(failing(http500, 9), { sleep }), /HTTP 500/);
+  is(calls, 4);
 });
 
 test('slicc links without jerk, the host kernel or private addresses', () => {
@@ -497,18 +558,27 @@ test('a lane waits for money that another run only holds', async () => {
   }
 });
 
-async function wholeCommand({ packaged, shipped }) {
+async function wholeCommand({ packaged, shipped, setup }) {
   const { dir, remove } = scratch();
   const out = join(dir, 'out');
   const root = join(dir, 'repo');
-  skillRepo(root, { packaged });
+  skillRepo(root, { packaged, setup });
   const removed = [];
+  const booted = [];
   let installed = null;
+  let readied = null;
   const api = {
     ...fakeSeven({ present: [] }),
-    prepare: async () => ({ dir: 'template', remove: async () => removed.push('template') }),
-    boot: async () => {
-      installed = null;
+    prepare: async ({ ready, template, gpu }) => {
+      if (!ready) return { dir: 'template', remove: async () => removed.push('template') };
+      await ready({ from: template, gpu });
+      readied = installed;
+      return { dir: 'demo template', remove: async () => removed.push('demo template') };
+    },
+    setUpSkill: async (seven, { skill, setup, gpu }) => booted.push([seven, skill, setup, gpu]),
+    boot: async ({ template, gpu }) => {
+      booted.push([template, gpu]);
+      installed = template === 'demo template' ? readied : null;
       return { close: async () => {} };
     },
     installSkill: async (_seven, pack) => {
@@ -528,7 +598,20 @@ async function wholeCommand({ packaged, shipped }) {
   try {
     await inRepo(root, async () => {
       is(await main(once, env, fakes), 0);
-      is(removed, ['template']);
+      is(removed, setup ? ['demo template', 'template'] : ['template']);
+      is(
+        booted,
+        setup
+          ? [
+              [{ from: 'template', gpu: true }, 'demo', setup, true],
+              ['template', true],
+              ['demo template', true],
+            ]
+          : [
+              ['template', false],
+              ['template', false],
+            ]
+      );
       const listed = execFileSync('tar', ['-tzf', '-'], {
         input: installed.archive,
         encoding: 'utf8',
@@ -559,6 +642,13 @@ test('the whole command runs a packaged skill both ways and writes every report'
     shipped: ['demo/SKILL.md', 'demo/package.json', 'demo/scripts/demo.jsh'],
   }));
 
+test('a skill with a setup is set up once, and every run with the skill starts from there', () =>
+  wholeCommand({
+    packaged: false,
+    setup: 'demo pull',
+    shipped: ['demo/SKILL.md', 'demo/scripts/demo.jsh'],
+  }));
+
 test('the command line checks task files without a key and says what is missing', () => {
   const run = (...args) =>
     spawnSync(process.execPath, ['tools/skill-evals/run.mjs', ...args], {
@@ -579,7 +669,9 @@ test('the command line checks task files without a key and says what is missing'
         encoding: 'utf8',
         env: { ...process.env, AWS_BEARER_TOKEN_BEDROCK: '' },
       });
-    ok(inFixture('--check').stdout.endsWith(': demo\n'));
+    is(inFixture('--check').stdout, '1 task(s), 6 run(s): demo\n');
+    is(inFixture('--check', '--tasks', 'asked').stdout, '1 task(s), 6 run(s): demo\n');
+    is(inFixture('--check', '--tasks', 'one,asked').stdout, '2 task(s), 12 run(s): demo\n');
     const missing = inFixture('--skills', 'demo');
     is(missing.status, 1);
     ok(missing.stderr.startsWith('skill-evals: --out'));
