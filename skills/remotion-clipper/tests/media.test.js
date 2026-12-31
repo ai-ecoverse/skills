@@ -111,3 +111,56 @@ test('a filmstrip samples the middle of each part, so a cut never falls on a sam
   is(sampleTimes(8, 4), [1, 3, 5, 7]);
   is([stamp(1), stamp(61.25), stamp(600)], ['0:01.0', '1:01.3', '10:00.0']);
 });
+
+test('filmstrip draws every sampled frame side by side with its time and returns a JPEG', async () => {
+  const drawn = [];
+  const labels = [];
+  const asked = {};
+  const track = { ...video, getFirstTimestamp: async () => 1 };
+  const { media } = library({ tracks: { video: track } });
+  media.CanvasSink = class {
+    constructor(_, options) {
+      asked.options = options;
+    }
+    async *canvasesAtTimestamps(times) {
+      asked.times = times;
+      for (const time of times) yield { canvas: `frame at ${time}` };
+    }
+  };
+  const before = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class {
+    constructor(width, height) {
+      Object.assign(this, { width, height });
+    }
+    getContext() {
+      return {
+        drawImage: (...args) => drawn.push(args),
+        fillText: (text) => labels.push(text),
+        fillRect() {},
+        measureText: () => ({ width: 10 }),
+      };
+    }
+    async convertToBlob({ type }) {
+      asked.type = type;
+      return new Blob([Uint8Array.from([0xff, 0xd8])]);
+    }
+  };
+  try {
+    const strip = await createMedia(media).filmstrip(clip, { frames: 2, width: 160 });
+    is([...strip.bytes], [0xff, 0xd8]);
+    is([strip.times, strip.sheet], [[2, 4], { width: 320, height: 90 }]);
+  } finally {
+    if (before) globalThis.OffscreenCanvas = before;
+    else delete globalThis.OffscreenCanvas;
+  }
+  is(asked, {
+    options: { width: 160, height: 90, fit: 'fill' },
+    times: [2, 4],
+    type: 'image/jpeg',
+  });
+  is(drawn, [
+    ['frame at 2', 0, 0],
+    ['frame at 4', 160, 0],
+  ]);
+  is(labels, ['0:02.0', '0:04.0']);
+});
