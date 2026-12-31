@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -18,24 +17,32 @@ const adbAlternate = {
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
-export const newKey = () =>
-  crypto.generateKeyPairSync('rsa', {
+export async function newKey() {
+  const algorithm = {
+    name: 'RSASSA-PKCS1-v1_5',
+    hash: 'SHA-1',
     modulusLength: 2048,
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-  });
-const pair = newKey();
+    publicExponent: Uint8Array.from([1, 0, 1]),
+  };
+  const { privateKey } = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+  const der = Buffer.from(await crypto.subtle.exportKey('pkcs8', privateKey)).toString('base64');
+  const { n } = await crypto.subtle.exportKey('jwk', privateKey);
+  return {
+    pem: `-----BEGIN PRIVATE KEY-----\n${der}\n-----END PRIVATE KEY-----\n`,
+    modulus: BigInt(`0x${Buffer.from(n, 'base64url').toString('hex')}`),
+  };
+}
+let known = null;
 
-function trusts(token, signature) {
-  try {
-    const digest = crypto.publicDecrypt(
-      { key: pair.publicKey, padding: crypto.constants.RSA_PKCS1_PADDING },
-      signature
-    );
-    return digest.length === 35 && digest.subarray(-20).equals(token);
-  } catch {
-    return false;
+function trusts({ modulus }, token, signature) {
+  let value = 1n;
+  let square = BigInt(`0x${signature.toString('hex')}`) % modulus;
+  for (let left = 65537n; left; left >>= 1n) {
+    if (left & 1n) value = (value * square) % modulus;
+    square = (square * square) % modulus;
   }
+  const digest = `003021300906052b0e03021a05000414${token.toString('hex')}`;
+  return value.toString(16) === `1${'f'.repeat(508 - digest.length)}${digest}`;
 }
 
 function shell(id, bytes) {
@@ -45,7 +52,7 @@ function shell(id, bytes) {
   return Buffer.concat([head, bytes]);
 }
 
-export function createPhone({
+export async function createPhone({
   commands = {},
   root = true,
   features = 'shell_v2,cmd',
@@ -54,6 +61,8 @@ export function createPhone({
   piece = 1000,
   silent = false,
 } = {}) {
+  known ??= newKey();
+  const trusted = await known;
   const calls = [];
   const seen = { commands: [], auth: [], acks: 0 };
   let reader = null;
@@ -66,7 +75,7 @@ export function createPhone({
   };
   const reply = (...args) => push(P.frame(...args));
   const challenge = () => {
-    token = crypto.randomBytes(20);
+    token = Buffer.from(crypto.getRandomValues(new Uint8Array(20)));
     reply(P.A_AUTH, P.AUTH_TOKEN, 0, token);
   };
   const serve = (service, local) => {
@@ -85,7 +94,7 @@ export function createPhone({
   const handle = (cmd, arg0, data) => {
     if (cmd === P.A_CNXN) challenge();
     else if (cmd === P.A_AUTH) {
-      seen.auth.push(trusts(token, data));
+      seen.auth.push(trusts(trusted, token, data));
       if (!seen.auth.at(-1)) challenge();
       else
         reply(
@@ -171,7 +180,7 @@ export function createPhone({
     else reader = { stdout: new EventEmitter() };
     return child;
   };
-  const files = { '/home/tester/.android/adbkey': pair.privateKey };
+  const files = { '/home/tester/.android/adbkey': trusted.pem };
   const saved = {};
   const vfs = {
     existsSync: (file) => file in files,

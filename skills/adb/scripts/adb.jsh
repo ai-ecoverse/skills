@@ -108,11 +108,9 @@ async function pickDevice(flags) {
 
 function keyPath(flags) {
   if (flags.key) return flags.key;
-  const homes = [os.homedir()];
   const { SUDO_USER: user } = process.env;
-  if (user && /^[a-z_][a-z0-9_-]*$/.test(user)) homes.unshift(`/home/${user}`);
-  const paths = homes.map((home) => path.join(home, '.android', 'adbkey'));
-  return paths.find((each) => fs.existsSync(each)) ?? paths[0];
+  const byUser = user && user !== 'root' && /^[a-z_][a-z0-9_-]*$/.test(user);
+  return path.join(byUser ? `/home/${user}` : os.homedir(), '.android', 'adbkey');
 }
 
 async function loadKey(flags) {
