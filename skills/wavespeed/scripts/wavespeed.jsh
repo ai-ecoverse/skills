@@ -101,6 +101,7 @@ Spending: \`run\` costs real money. WITHOUT --confirm it prints a preview (model
 per-run price, resolved input, webhook target) and submits NOTHING. WITH --confirm
 it submits, once: a failed submit is never retried, as the task may exist and be billed.
 --dry-run forces preview mode even if --confirm is given.
+Inputs go in --input k=v. A bare k=v or an unknown flag (--prompt x) exits 1, unsent.
 --poll-interval and --timeout must be positive numbers of seconds.
 
 \`api\` takes a path or a full https://api.wavespeed.ai URL; no other host gets the key.
@@ -338,6 +339,22 @@ function coerceValue(raw, propSchema) {
   return coerceScalar(raw, propSchema);
 }
 
+const RUN_SWITCHES = ['confirm', 'dry-run', 'wait', 'json'];
+const RUN_FLAGS = [...RUN_SWITCHES, 'input', 'json-input', 'poll-interval', 'timeout', 'out', 'webhook', 'notify', 'key'];
+
+function refuseStrayRunWords(positional, flags, passthrough) {
+  const unknown = Object.keys(flags).filter((name) => !RUN_FLAGS.includes(name));
+  const swallowed = RUN_SWITCHES.flatMap((name) => asList(flags[name]).map(String))
+    .filter((value) => value !== 'true' && value !== 'false');
+  const stray = [
+    ...unknown.map((name) => (name.length === 1 ? `-${name}` : `--${name}`)),
+    ...swallowed, ...positional.slice(2), ...passthrough,
+  ];
+  if (!stray.length) return;
+  cli.die(`run does not know what to do with ${stray.map((word) => JSON.stringify(word)).join(', ')}. Nothing was sent.\n` +
+    '  Write every model input as --input key=value.', { prefix: 'wavespeed' });
+}
+
 function parseInputFlags(inputFlag) {
   const out = {};
   for (const item of asList(inputFlag)) {
@@ -456,7 +473,7 @@ function extFromUrl(url) {
 }
 
 async function main() {
-  const { positional, flags } = process.argv.parseFlags();
+  const { positional, flags, passthrough } = process.argv.parseFlags();
   const [cmd] = positional;
 
   if (!cmd || flags.help || flags.h) return cli.help(HELP);
@@ -599,6 +616,7 @@ async function main() {
     case 'run': {
       const modelId = positional[1];
       if (!modelId) return cli.die('usage: wavespeed run <model_id> [--input k=v ...] --confirm [--wait]');
+      refuseStrayRunWords(positional, flags, passthrough);
 
       // Validated up front: a mistyped duration must not reach the submit,
       // let alone the poll loop.

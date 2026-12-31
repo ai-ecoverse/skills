@@ -314,8 +314,9 @@ var multiPara = function (texts, opts = {}) {
 };
 var textBox = function (x, y, w, h, paragraphs, opts = {}) {
   const anc = opts.va === 'm' ? 'ctr' : opts.va === 'b' ? 'b' : 't';
+  const alpha = opts.fillAlpha === undefined ? '' : `<a:alpha val="${opts.fillAlpha}"/>`;
   const fill = opts.fill
-    ? `<a:solidFill><a:srgbClr val="${opts.fill}"/></a:solidFill>`
+    ? `<a:solidFill><a:srgbClr val="${opts.fill}"${alpha ? `>${alpha}</a:srgbClr>` : '/>'}</a:solidFill>`
     : '<a:noFill/>';
   const ln = opts.border
     ? `<a:ln w="12700"><a:solidFill><a:srgbClr val="${opts.border}"/></a:solidFill></a:ln>`
@@ -456,7 +457,7 @@ var slideWithImagesXml = function (bgColor, shapes) {
 </p:sld>`;
 };
 
-var imageSlideXml = function (caption) {
+var imageSlideXml = function (caption, rId = 'rId2') {
   const capShape = caption
     ? textBox(
         0.5,
@@ -464,14 +465,14 @@ var imageSlideXml = function (caption) {
         12.33,
         0.7,
         para(textRun(caption, { size: 1200, color: 'FFFFFF' }), { align: 'center' }),
-        { fill: '00000080' }
+        { fill: '000000', fillAlpha: 50000 }
       )
     : '';
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="${NS_A}" xmlns:r="${NS_OFF}" xmlns:p="${NS_PRES}">
   <p:cSld>
     <p:bg><p:bgPr>
-      <a:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>
+      <a:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>
       <a:effectLst/>
     </p:bgPr></p:bg>
     <p:spTree>${GRP_SP}${capShape}</p:spTree>

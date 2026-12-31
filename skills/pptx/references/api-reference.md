@@ -33,14 +33,15 @@ Light-slide colors (`T.light.xxx`) — remember to use **dark text** on light ba
 
 - `slideXml(bgColor, shapes)` — standard slide with a solid background color
 - `slideWithImagesXml(bgColor, shapes)` — slide that can contain `picShape()` elements
-- `imageSlideXml(caption)` — full-bleed background image slide
+- `imageSlideXml(caption, rId)` — full-bleed background image slide (`rId` defaults to `'rId2'`)
 
 `shapes` is an array of shape strings joined with `.join('')`.
 
 ## Shapes
 
 - `textBox(x, y, w, h, paragraphs, opts)` — text container
-  - `opts`: `{fill, border, va}` (`va`: `'t'` | `'m'` | `'b'` for vertical align)
+  - `opts`: `{fill, fillAlpha, border, va}` (`va`: `'t'` | `'m'` | `'b'` for vertical align;
+    `fillAlpha`: opacity of `fill` in thousandths of a percent, e.g. `50000` = 50%)
 - `rectShape(x, y, w, h, fill, opts)` — rectangle
   - `opts`: `{rr, border}` (`rr: true` for rounded corners)
 - `picShape(x, y, w, h, rId)` — positioned image (use with `slideWithImagesXml`)

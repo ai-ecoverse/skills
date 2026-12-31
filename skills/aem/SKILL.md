@@ -24,10 +24,8 @@ content on Helix 5 and Helix 6.
 ## Install (SLICC 7)
 
 This skill is an npm package whose `bin` maps `aem` and `aem-ext` to the
-extensionless `#!/usr/bin/env jsh` scripts in `scripts/`. On SLICC 7 a skill folder's
-scripts are not commands by themselves (measured on slicc-agent 8.13.0, with the old
-`.jsh` layout: `which aem aem-ext` found nothing, though the files were in
-`/usr/share/skills/aem/scripts`); installing the package makes them commands:
+extensionless `#!/usr/bin/env jsh` scripts in `scripts/`. Installing the package makes
+them commands:
 
 ```bash
 cd /opt/user && pnpm add <this skill's folder>   # SLICC 7: aem, aem-ext
@@ -46,8 +44,7 @@ or cookie value enters SLICC: the request runs inside the signed-in `api.aem.liv
 tab (a same-origin fetch), so the browser sends the session cookie itself. `aem-ext`
 does this through `require('sliccy:browser')` (package `@ai-ecoverse/sliccy-browser`,
 a dependency of this package); the raw `curlwright` calls below are the same requests
-by hand. Measured by hand 2026-12-10 on `ai-ecoverse/slicc-website`, slicc-agent
-8.13.0; the `aem-ext` path is covered by mocked tests and awaits a live check.
+by hand. What was checked live: `references/auth.md`.
 
 ```bash
 # 1. The user signs in; the tab lands on https://api.aem.live/profile.
@@ -104,10 +101,9 @@ Two commands, three credential styles:
     [Long-lived API keys (`aem-ext`)](#long-lived-api-keys-aem-ext) and
     `references/api-keys.md`.
 
-  Full write-up of all three credentials, the header rule, and the traps found while
-  building the login flow: `references/auth.md`.
+  How the login works and what was verified: `references/auth.md`.
 
-### The header rule (verified live 2026-09-07)
+### The header rule
 
 The three credential types use different auth schemes and **do not cross over**:
 
@@ -121,14 +117,10 @@ The three credential types use different auth schemes and **do not cross over**:
 Sending `Bearer <api-key>` returns 401, and so does `X-Auth-Token: <ims-token>`. An API
 key sent with the wrong scheme looks exactly like an expired credential.
 
-**The cookie authenticates through curl or through curlwright, never through SLICC's
-own `fetch()`.** SLICC's global `fetch()` goes through the browser Fetch API, which
-silently strips a caller-set `Cookie` header. `curl` does not strip it, and
-`aem` and `aem-ext` shell out to `curl` for cookie-credentialed requests (verified
-live 2026-09-07: GET, PUT and POST authenticated against `api.aem.live` with
-`curl -H "Cookie: auth_token=..."`). `aem-ext --tab` (through `sliccy:browser`) and `curlwright --tab <api.aem.live tab>`
-need no `Cookie` header at all: the fetch runs inside the signed-in tab (same origin),
-so the browser sends the cookie itself (verified live 2026-12-10, see the section above).
+**The login cookie works through `curl`, never through `fetch()`**, which strips a
+caller-set `Cookie` header. `aem-ext` handles this: it sends cookie requests with `curl`,
+and API keys and IMS tokens with `fetch()`, which refuses redirects. `aem-ext --tab` and
+`curlwright --tab` need no `Cookie` header, because the signed-in tab sends its own.
 
 ### Credential resolution order (`aem-ext`)
 
@@ -154,34 +146,14 @@ aem-ext auth login --print-url                   # just resolve the IDP URL, don
 aem-ext auth status                              # confirm identity + expiry after logging in
 ```
 
-`GET https://api.aem.live/login` answers JSON with one link per identity provider
-(`adobe`, `google`, `microsoft`, `adobe-stage`); `auth login` opens the resolved link in
-a **foreground** browser tab (`playwright-cli tab-new <url> --foreground`, not the
-`sliccy:browser` bridge — that bridge's `ensureTab`/`createPage` always opens in the
-background with no override, which would both hide an interactive login from the user
-and throttle any JS-heavy IDP step). If the user already has an SSO session, the tab
-redirects straight to `/profile` with no interaction — verified live 2026-09-07,
-~8-28 seconds end to end against `ai-ecoverse/slicc-website`. Otherwise, complete the
-login in that visible tab and `aem-ext` keeps polling until it reaches `/profile`
-(`--timeout <sec>`, default 120).
+It opens the identity provider's page in a **foreground** tab. With an existing SSO session
+the tab goes straight to `/profile`; otherwise the user completes the login there, and
+`aem-ext` polls until it is done (`--timeout <sec>`, default 120). The cookie is stored as
+the secret `aem.authcookie`, or in the skill config if the secrets manager doesn't take it.
 
-Three traps found while building this, all handled in `aem-ext` — see
-`references/auth.md` for the detail:
-
-1. `playwright-cli cookie-get auth_token` prints `auth_token=<jwt>` plus
-   tab-separated metadata, not the bare value. Using the raw line as the cookie value
-   sends `Cookie: auth_token=auth_token=eyJ...` — a 401 with no hint why.
-2. `Buffer.from(x, 'base64url')` throws in this runtime; decoding a JWT needs the
-   manual `-`/`_` → `+`/`/` swap and `=` padding instead.
-3. A cookie that expired hours ago decodes exactly like a fresh one and fails with a
-   plain 401. `exp` is checked against "now" before the cookie is stored or used.
-
-The harvested cookie is stored the same way `auth key create --save-secret` stores an
-API key (`secret set`, session-scoped, no `--persist`), falling back to the skill
-config if the secrets manager rejects even that — it has been observed to hang far
-longer than a normal request, and `secret set --persist` has separately failed with
-"Failed to fetch" in this environment, so `auth login` bounds that call and degrades
-rather than hanging.
+`aem-ext` checks the cookie's expiry before it stores or uses it: an expired cookie looks
+like a fresh one and only answers 401. The mechanism and the traps for anyone changing this
+code are in `references/auth.md`.
 
 ## Usage
 
@@ -213,8 +185,8 @@ management:
 - `aem-ext auth status [--org <o> --site <s>] [--json]` — which credential wins, its
   type, subject/roles/expiry, and whether it really has access to the site
 - `aem-ext auth login [--idp adobe|google|microsoft|adobe-stage] [--select-account] [--print-url] [--timeout <sec>]` —
-  foreground-browser IDP login, harvesting the `auth_token` cookie (up to 24h; verified
-  live 2026-09-07, see [Browser login](#browser-login-aem-ext-auth-login))
+  foreground-browser IDP login, harvesting the `auth_token` cookie (up to 24h; see
+  [Browser login](#browser-login-aem-ext-auth-login))
 - `aem-ext auth key create --org <o> --site <s> [--roles admin] [--description <d>] [--expires-in <s>] [--register] [--save-secret [name]]` — mint a key
 - `aem-ext auth key list --org <o> --site <s>` — keys with their registration state
 - `aem-ext auth key register --org <o> --site <s> --id <jti>` — the Helix 6 registration step
@@ -351,18 +323,11 @@ before and after so the merge is visible.
 
 ### Other sharp edges
 
-- **`--expires-in`**: the Helix 6 property API rejects `expiresIn` with 400
-  (`must NOT have additional properties`). The Helix 5 create helper on
-  `admin.hlx.page` still answers for migrated Helix 6 sites and does honour it, so
-  `aem-ext` mints through that route when the flag is used and warns that it did.
-  Without the flag every key lasts a year.
-- **URL-safe jti**: a raw `jti` can contain `+` and `/`. The `apiKeys` object key and
-  the DELETE path use `+`→`-`, `/`→`_`; `access.admin.apiKeyId` stores the raw form.
-  `aem-ext` accepts either spelling.
+- **`--expires-in`**: `aem-ext` mints such a key through the Helix 5 route, because the
+  Helix 6 API rejects a custom expiry, and warns that it did. Without it a key lasts a year.
+- **`--id`** takes the key id in its raw or its URL-safe spelling.
 - **Revoking is immediate**: `auth key delete` shows a preview and exits non-zero unless
   `--confirm` is passed, then also removes the id from `access.admin.apiKeyId`.
-- Helix 6 `preview` and `status` are now verified with an API key (200 on both), so
-  `aem-ext` does not gate them behind a flag the way `aem` still does.
 
 Full endpoint/auth reference, including everything that was and was not verified:
 `references/api-keys.md`.
@@ -467,11 +432,8 @@ aem list https://main--aem-website--adobe.aem.page/blog
 aem get https://main--aem-website--adobe.aem.page/blog/my-post --output /shared/post.html
 aem put https://main--aem-website--adobe.aem.page/blog/my-post /shared/post.html
 
-# Long-lived auth: mint once, then run for a year without re-authenticating
-aem-ext auth key create --org myorg --site mysite --register --save-secret
-aem-ext auth status --org myorg --site mysite
+# API keys: list and revoke
 aem-ext auth key list --org myorg --site mysite --json
-aem-ext put /blog/my-post --org myorg --site mysite /shared/post.html
 aem-ext auth key delete --org myorg --site mysite --id '<jti>' --confirm
 
 # Force a backend, or use Helix 6 vocabulary with plain paths

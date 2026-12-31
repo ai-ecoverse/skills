@@ -80,6 +80,18 @@ test('--json reports what each command did, wherever the flag is', () =>
     });
   }));
 
+test('a byte order mark in a data file stays out of the workbook', () =>
+  within(async () => {
+    const mark = '\ufeff';
+    fs.writeFileSync('rows.csv', `${mark}a,b\n1,2\n`);
+    fs.writeFileSync('rows.tsv', `${mark}a\tb\n1\t2\n`);
+    fs.writeFileSync('rows.json', `${mark}[{"a":1,"b":2}]`);
+    for (const file of ['rows.csv', 'rows.tsv', 'rows.json']) {
+      await xlsx('create', 'b.xlsx', '--data', `@${file}`);
+      is(await json('read', 'b.xlsx'), [{ a: 1, b: 2 }], file);
+    }
+  }));
+
 test('the extension picks the format: csv and xls', () =>
   within(async () => {
     await xlsx('create', 'a.csv', '--data', ROWS);
