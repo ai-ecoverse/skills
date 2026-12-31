@@ -63,6 +63,7 @@ function taskData(records, id) {
       runs: own.length,
       ...Object.fromEntries(METRICS.map((field) => [field, average(field)])),
       skill_used: own.filter((r) => r.metrics?.skill_used).length,
+      skill_calls: own.reduce((total, r) => total + (r.metrics?.skill_calls ?? 0), 0),
     };
   };
   return { task_id: id, none: side(true), skill: side(false) };
@@ -120,10 +121,13 @@ function runRow(r) {
     cell('duration', m.duration),
     cell('cost', m.cost),
     m.steps ?? '–',
-    m.skill_used ? 'yes' : 'no',
+    m.skill_calls ?? (m.skill_used ? 'yes' : 'no'),
     r.error ?? (r.stopped ? `stopped: ${r.stopped}` : ''),
   ];
 }
+
+const usedSkill = ({ skill_used, skill_calls, runs }) =>
+  `${skill_used} of ${runs}${skill_calls ? `, ${skill_calls} call${skill_calls > 1 ? 's' : ''}` : ''}`;
 
 export function reportTables(records) {
   const { skills } = reportData(records);
@@ -150,13 +154,23 @@ export function reportTables(records) {
           skill,
           task.task_id,
           ...METRICS.flatMap((field) => both(task, field)),
-          `${task.skill.skill_used} of ${task.skill.runs}`,
+          usedSkill(task.skill),
         ])
       ),
     },
     {
       title: 'Runs',
-      head: ['Task', 'Condition', 'Repeat', 'Score', 'Time', 'Cost', 'Steps', 'Used it', 'Note'],
+      head: [
+        'Task',
+        'Condition',
+        'Repeat',
+        'Score',
+        'Time',
+        'Cost',
+        'Steps',
+        'Skill calls',
+        'Note',
+      ],
       rows: sorted.map(runRow),
     },
   ];

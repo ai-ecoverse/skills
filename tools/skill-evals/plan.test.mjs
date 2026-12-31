@@ -110,6 +110,26 @@ test('a skill whose tasks need a GPU gets the GPU runner, one run at a time', ()
   });
 });
 
+test('a pull request starts no job for a skill whose tasks all run on request', () => {
+  repo(({ commit, plan }) => {
+    const tasks = (...onRequest) => {
+      const [one] = task('b').tasks;
+      const list = onRequest.map((asked, i) => ({
+        ...one,
+        id: `t${i}`,
+        slicc: { ...one.slicc, onRequest: asked },
+      }));
+      return { 'skills/b/evals/tasks.json': JSON.stringify({ ...task('b'), tasks: list }) };
+    };
+    const planned = (...args) => plan(...args).jobs.map(({ skill }) => skill);
+    commit(tasks(true, true));
+    is(planned('--changed', 'base'), []);
+    is(planned('--skills', 'b'), ['b']);
+    commit(tasks(true, false));
+    is(planned('--changed', 'base'), ['b']);
+  });
+});
+
 test('a skill keeps its key until something that affects its evals changes', () => {
   repo(({ commit, plan }) => {
     const keys = () => plan().jobs.map(({ key }) => key);

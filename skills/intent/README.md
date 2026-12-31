@@ -94,7 +94,7 @@ On the default suite of forms and searches at the current head (round 3724015519
 cd /opt/user && pnpm add file:<this folder>   # SLICC 7; elsewhere: npm install -g <this folder>
 intent pull                                   # once: 5.4 GB of kev-4b-vision weights (resumes)
 intent --intent "open https://example.com"
-intent --intent "what is the main heading?"
+intent --intent "what is this domain for?"
 ```
 
 - **One step per call.** Each call is one intent: open, click, type, select, check, press, scroll, ask a question, verify a claim, wait for a state, or list matching links or rows.
@@ -109,5 +109,5 @@ intent --intent "what is the main heading?"
 
 - **Tests:** `tests/*.test.js`, written with `tst`. CI runs them on slicc-kernel in Chrome.
 - **Dependencies:** `package.json` pins them exactly; Renovate proposes the updates.
-- **Evals:** `evals/tasks.json`, run by `tools/skill-evals` on every PR that changes the skill. The games above are in it too, but only run on request. See [references/evals.md](references/evals.md).
+- **Evals:** `evals/tasks.json`, run by `tools/skill-evals` on request: a PR starts none of them. The games above are in it too. See [references/evals.md](references/evals.md).
 - **Benchmark driver:** `intent-arm` runs one goal with a scoop. See [references/evals.md](references/evals.md).

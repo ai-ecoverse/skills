@@ -29,10 +29,24 @@ The server moves a request into `w/` before it reads it and accepts only a regul
 
 - **Setup:** `intent pull` runs once, before the first run, and then System 1 answers one question with `--require-gpu`. If it can't, the job stops before it spends anything. Every run with the skill starts from a copy of that browser profile.
 - **GPU:** the tasks need one, so CI runs them on `cloud-run-gpu`, one at a time.
-- **On every PR that changes the skill:** `pizza-form` and `top-story`.
-- **On request:** `cheapest-flight`, which reached its 15 minutes or $0.50 in three of its four runs on 2026-12-31, with and without the skill. Those three took $1.47 of the job's $2. Also eight games, from the harness rounds in the README. They take up to 30 minutes and can cost more than the usual $0.50 per run, so start them with the workflow's `tasks` and `run-cap` inputs, or locally with `--tasks` and `--run-cap`.
+- **On a PR:** nothing runs. No task here is both hard enough and cheap enough to be a default, see below.
+- **On request:** all tasks. Name them in the workflow's `tasks` input, or locally with `--tasks`. The eight games, from the harness rounds in the README, take up to 30 minutes and can cost more than the usual $0.50 per run, so raise `run-cap` for them.
 
-What to look for: these are tasks the agent can mostly do without the skill, so the skill has to show the same score for less money.
+**Choosing a default task.** Run it without the skill first (`conditions: none`, or `--conditions none`). It becomes a default if the agent averages below 0.9 and six runs fit into $2. Don't choose by the scores with the skill. Averages without the skill on 2026-12-31, Sonnet 5.5 on SLICC 3.42.47:
+
+| Task | Runs | Score | Cost per run |
+| --- | --- | --- | --- |
+| `filter-a-table` | 2 | 1.00 | $0.155 |
+| `expense-claim` | 1 | 1.00 | $0.187 |
+| `earthquake-search` | 1 | 1.00 | $0.153 |
+| `loan-application` | 3 | 1.00 | $0.374 |
+| `earthquake-reports` | 3 | 0.97 | $0.106 |
+| `pizza-form` | 5 | 0.91 | $0.044 |
+| `cheapest-flight` | 2 | 0.45 | $0.502 |
+
+`cheapest-flight` is hard enough, but both runs ended at 15 minutes or $0.50.
+
+**What to look for:** first whether the agent called `intent` at all. The report counts the calls. Without calls, a difference in score or cost isn't the skill's.
 
 ## intent-arm
 

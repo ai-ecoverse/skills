@@ -40,7 +40,12 @@ export function skillsToRun(paths, hasTasks) {
   return [...new Set(touched)].filter(hasTasks).sort();
 }
 
-export function schedule(tasks, { repeats, conditions = ['none', 'skill'] }) {
+export const CONDITIONS = ['none', 'skill'];
+
+export function schedule(tasks, { repeats, conditions = CONDITIONS }) {
+  const unknown = conditions.filter((condition) => !CONDITIONS.includes(condition));
+  if (unknown.length)
+    throw new Error(`conditions are ${CONDITIONS.join(' and ')}, not ${unknown.join(', ')}`);
   const runs = [];
   for (let repeat = 1; repeat <= repeats; repeat += 1)
     for (const task of tasks)
@@ -67,6 +72,11 @@ const commandsIn = (text) => JSON.stringify(JSON.parse(text).bin ?? null);
 function commands(skill, root) {
   const file = join(root, packageOf(skill));
   return commandsIn(existsSync(file) ? readFileSync(file, 'utf8') : '{}');
+}
+
+export function commandNames(skill, root = process.cwd()) {
+  const bin = JSON.parse(commands(skill, root)) ?? {};
+  return Object.entries(bin).flatMap(([name, path]) => [name, path.split('/').at(-1)]);
 }
 
 function commandsBefore(base, skill, root) {

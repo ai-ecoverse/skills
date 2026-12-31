@@ -14,7 +14,9 @@ import { reportData, reportHtml, reportMarkdown } from './report.mjs';
 import { withRetry } from './retry.mjs';
 import * as sevenApi from './seven.mjs';
 import {
+  CONDITIONS,
   changedSkills,
+  commandNames,
   loadTasks,
   schedule,
   skillsWithTasks,
@@ -29,6 +31,7 @@ export function packSkill(skill, root = process.cwd()) {
   const files = trackedSkillFiles(skill, root).map((path) => path.slice('skills/'.length));
   return {
     skill,
+    commands: commandNames(skill, root),
     packaged: files.includes(`${skill}/package.json`),
     archive: execFileSync('tar', ['-czf', '-', '-C', join(root, 'skills'), ...files], {
       env: { ...process.env, COPYFILE_DISABLE: '1' },
@@ -107,7 +110,8 @@ export async function runOne(run, ctx) {
     stopped = answer.stopped;
     const agents = await api.conversations(seven);
     models = modelsUsed(agents);
-    metrics = metricsFrom(agents, { duration: answer.seconds, skill: task.skill });
+    const { commands } = ctx.packs[task.skill] ?? {};
+    metrics = metricsFrom(agents, { duration: answer.seconds, skill: task.skill, commands });
     Object.assign(trace, traceFrom(agents, answer.screenshots));
     if (answer.status !== 0 && !stopped)
       throw new Error(`slicc prompt exited ${answer.status}: ${answer.stderr.slice(-300)}`);
@@ -192,7 +196,7 @@ export async function runAll(runs, ctx) {
 export async function readySkills(tasks, { api, slicc, template, packs, log }) {
   const folders = [];
   for (const { skill, setup, gpu } of new Map(tasks.map((task) => [task.skill, task])).values()) {
-    if (!setup) continue;
+    if (!setup && !gpu) continue;
     const at = Date.now();
     let said = '';
     const ready = async (seven) => {
@@ -200,7 +204,8 @@ export async function readySkills(tasks, { api, slicc, template, packs, log }) {
       said = await api.setUpSkill(seven, { skill, setup, gpu });
     };
     folders.push([skill, await api.prepare({ slicc, template, gpu, ready })]);
-    log(`${skill} is set up after ${Math.round((Date.now() - at) / 1000)} s:\n${said.trim()}`);
+    const seconds = Math.round((Date.now() - at) / 1000);
+    log([`${skill} is set up after ${seconds} s`, said.trim()].filter(Boolean).join(':\n'));
   }
   return {
     dirs: Object.fromEntries(folders.map(([skill, { dir }]) => [skill, dir])),
@@ -214,6 +219,7 @@ const OPTIONS = {
   tasks: { type: 'string' },
   out: { type: 'string' },
   repeats: { type: 'string', default: '3' },
+  conditions: { type: 'string', default: CONDITIONS.join() },
   lanes: { type: 'string', default: '2' },
   budget: { type: 'string', default: '10' },
   'run-cap': { type: 'string', default: '2' },
@@ -241,7 +247,8 @@ export async function main(
   const tasks = skills
     .flatMap((skill) => loadTasks(skill))
     .filter((task) => (wanted ? wanted.includes(task.id) : !task.slicc.onRequest));
-  const runs = schedule(tasks, { repeats: Number(values.repeats) });
+  const conditions = values.conditions.split(',');
+  const runs = schedule(tasks, { repeats: Number(values.repeats), conditions });
   console.log(`${tasks.length} task(s), ${runs.length} run(s): ${skills.join(', ') || 'none'}`);
   if (values.check || !runs.length) return 0;
   if (!out) throw new Error('--out: a folder for records, traces and the report');
@@ -253,7 +260,7 @@ export async function main(
   const template = await api.prepare({ slicc });
   let readied;
   try {
-    readied = await readySkills(tasks, {
+    readied = await readySkills(conditions.includes('skill') ? tasks : [], {
       api,
       slicc,
       template: template.dir,
