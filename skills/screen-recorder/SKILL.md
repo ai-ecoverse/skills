@@ -93,4 +93,4 @@ takes these files for captions, layouts and vertical clips.
 ## One picture
 
 `screen-recorder shot ~/screen.png --delay 5s` waits 5 seconds after the user's pick, which
-leaves time to open a menu.
+leaves time to open a menu. It uses SLICC's own `screencapture`.

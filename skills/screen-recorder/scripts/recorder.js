@@ -3,7 +3,15 @@ const path = require('path');
 const SCREEN = 'Capture screen 0';
 const STATE = 'recording.json';
 const STOP_WAIT_MS = 30_000;
-const INSTALL = 'media is not installed: cd /opt/user && pnpm add @ai-ecoverse/slicc-media';
+const PACKAGES = {
+  media: 'slicc-media',
+  mediaprobe: 'slicc-media',
+  screencapture: 'slicc-capture',
+};
+const missing = (command) =>
+  PACKAGES[command]
+    ? `${command} is not installed: cd /opt/user && pnpm add @ai-ecoverse/${PACKAGES[command]}`
+    : `${command} is not installed`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const round = (value) => Math.round(value * 1000) / 1000;
 
@@ -102,7 +110,7 @@ function createRecorder({ fs, spawn, env, say }) {
       const end = (code, error) => {
         job.ended = true;
         job.exitCode = code;
-        if (error) job.stderr += error.code === 'ENOENT' ? INSTALL : error.message;
+        if (error) job.stderr += error.code === 'ENOENT' ? missing(argv[0]) : error.message;
         live();
         resolve(job);
       };

@@ -102,6 +102,11 @@ test('a machine without media says how to install it and leaves no folder', asyn
   is(r.exitCode, 1);
   ok(r.stderr.includes('pnpm add @ai-ecoverse/slicc-media'), r.stderr);
   is(fs.readdirSync(path.join(tools.home, 'recordings')), []);
+  const shot = await recorder(tools, ['shot', path.join(tools.home, 'a.png')]);
+  is(shot.exitCode, 1);
+  ok(shot.stderr.includes('pnpm add @ai-ecoverse/slicc-capture'), shot.stderr);
+  const page = await recorder(tools, ['record', '--url', 'https://b']);
+  ok(page.stderr.includes('playwright-cli is not installed'), page.stderr);
   tools.clean();
 });
 
