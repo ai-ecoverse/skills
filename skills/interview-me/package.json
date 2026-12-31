@@ -1,0 +1,19 @@
+{
+  "name": "@ai-ecoverse/interview-me",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The interview-me CLI for jsh: a spoken, recorded interview with xAI's Grok realtime voice in a browser tab, grounded in your notes, saved with recordings and a transcript. `pnpm add` it in /opt/user on SLICC 7 to put `interview-me` on PATH.",
+  "bin": {
+    "interview-me": "scripts/interview-me.jsh"
+  },
+  "files": [
+    "scripts",
+    "assets",
+    "references",
+    "SKILL.md"
+  ],
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

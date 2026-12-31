@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Interview me</title>
+<link rel="stylesheet" href="theme.css" />
+<script src="boot.js"></script>
+<script src="bridge.js"></script>
+<style>
+  * { box-sizing: border-box; }
+
+  :root { color-scheme: dark; }
+  :root.theme-light { color-scheme: light; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--s2-bg-base);
+    color: var(--s2-content-default);
+    font-family: var(--s2-font-family, system-ui, sans-serif);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  body {
+    padding: 16px;
+    padding-bottom: 24px;
+  }
+
+  .im-stack { display: flex; flex-direction: column; gap: var(--s2-spacing-300); width: 100%; max-width: none; margin: 0; }
+  body > .im-stack { max-width: 720px; margin: 0 auto; }
+
+  .im-screen { padding: 0; }
+
+  .im-card {
+    background: var(--s2-bg-layer-1);
+    border-radius: var(--s2-radius-l);
+    box-shadow: var(--s2-shadow-container);
+    padding: var(--s2-spacing-300);
+  }
+
+  .im-hidden { display: none !important; }
+
+  .im-row { display: flex; align-items: center; gap: var(--s2-spacing-200); flex-wrap: wrap; }
+  .im-row--between { justify-content: space-between; }
+
+  .im-row--end { justify-content: flex-end; }
+
+  #im-enable-btn, #im-start-btn { min-width: 12em; }
+
+  .im-btn-slot { display: flex; }
+  .im-btn-slot__cell { display: inline-flex; }
+  .im-btn-slot[data-state="enable"] .im-btn-slot__cell--start,
+  .im-btn-slot[data-state="ready"] .im-btn-slot__cell--enable { display: none; }
+
+  .im-field { display: flex; flex-direction: column; gap: var(--s2-spacing-100); }
+  .im-row > .im-field { flex: 1 1 220px; }
+  .im-field label { font-size: 13px; font-weight: 600; }
+  .im-field--checkbox { flex-direction: row; align-items: center; gap: var(--s2-spacing-100); flex: 0 0 auto; }
+
+  textarea.sprinkle-text-field { resize: vertical; font-family: inherit; min-height: 6.5em; }
+
+  #im-brief { min-height: 10em; height: clamp(140px, 24vh, 220px); }
+
+  .sprinkle-text-field {
+    background: var(--s2-bg-layer-1);
+    color: var(--s2-content-default);
+  }
+
+  .sprinkle-text-field::placeholder {
+    color: var(--s2-content-secondary);
+  }
+
+  .im-tablist { display: flex; gap: var(--s2-spacing-100); border-bottom: 1px solid var(--s2-border-subtle); }
+  .im-tab {
+    appearance: none;
+    border: none;
+    background: none;
+
+    color: var(--s2-content-secondary);
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.92em;
+    padding: var(--s2-spacing-200) var(--s2-spacing-100);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .im-tab[aria-selected="true"] { color: var(--s2-content-default); border-bottom-color: var(--s2-accent); }
+  .im-tab:focus-visible { outline: 2px solid var(--s2-accent); outline-offset: 2px; }
+
+  .im-note {
+    font-size: 12px;
+    color: var(--s2-content-secondary);
+    line-height: 1.4;
+  }
+
+  .im-video-wrap {
+    position: relative;
+    border-radius: var(--s2-radius-default);
+    overflow: hidden;
+    background: var(--s2-bg-sunken);
+    aspect-ratio: 4 / 3;
+    max-width: 320px;
+  }
+  .im-video-wrap video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .im-preview-grid {
+    --mic-pct: 0%;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 220px));
+    justify-content: start;
+    gap: var(--s2-spacing-100);
+    padding: var(--s2-spacing-100);
+    border-radius: var(--s2-radius-default);
+    border: 3px solid color-mix(in srgb, var(--s2-accent) var(--mic-pct), var(--s2-border-subtle));
+    max-width: 720px;
+  }
+
+  .im-video-wrap--failed {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--s2-spacing-100);
+  }
+  .im-video-wrap__fail {
+    color: var(--s2-content-secondary);
+    font-size: 0.85em;
+    text-align: center;
+  }
+  .im-rec-indicator {
+    position: absolute;
+    top: var(--s2-spacing-100);
+    left: var(--s2-spacing-100);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+
+    background: color-mix(in srgb, black 55%, transparent);
+
+    color: color-mix(in srgb, white 92%, transparent);
+    padding: 3px 8px;
+    border-radius: var(--s2-radius-pill);
+    font-size: 0.72em;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .im-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--s2-negative);
+    animation: im-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes im-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  .im-wave-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2-spacing-200); }
+  @media (max-width: 480px) { .im-wave-grid { grid-template-columns: 1fr; } }
+  .im-wave-box {
+    background: var(--s2-bg-layer-2);
+    border-radius: var(--s2-radius-default);
+    padding: var(--s2-spacing-100);
+  }
+  .im-wave-box canvas { width: 100%; height: 64px; display: block; }
+
+  .im-wave-label { font-size: 0.75em; font-weight: 600; color: var(--s2-content-secondary); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+
+  .im-countdown { font-size: 2em; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+  .im-countdown--warn { color: var(--s2-notice); }
+  .im-countdown--danger { color: var(--s2-negative); }
+
+  .im-transcript {
+    max-height: 260px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2-spacing-100);
+    padding: var(--s2-spacing-100);
+    background: var(--s2-bg-layer-2);
+    border-radius: var(--s2-radius-default);
+  }
+  .im-transcript-entry { font-size: 0.88em; line-height: 1.4; }
+
+  .im-transcript-entry .im-ts { color: var(--s2-content-secondary); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .im-transcript-entry--user .im-who { color: var(--s2-accent); font-weight: 700; }
+  .im-transcript-entry--assistant .im-who { color: var(--s2-positive); font-weight: 700; }
+
+  .im-transcript-entry--tool { color: var(--s2-content-secondary); font-style: italic; }
+
+  .im-chip-row { display: flex; gap: 6px; flex-wrap: wrap; min-height: 26px; }
+
+  .im-speaking-idle { color: var(--s2-content-secondary); }
+
+  .im-screen-title { margin: 0 0 4px 0; font-size: 14px; font-weight: 600; }
+
+  .im-screen-sub { margin: 0 0 var(--s2-spacing-200) 0; font-size: 0.85em; color: var(--s2-content-secondary); }
+
+  audio, video.im-review-media { width: 100%; border-radius: var(--s2-radius-default); background: var(--s2-bg-sunken); }
+  .sprinkle-btn { box-shadow: none; min-height: 34px; font-family: inherit; font-size: 13px; }
+  .sprinkle-btn--primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+  .sprinkle-btn--primary:not(:disabled):hover { background: #1d4ed8; }
+  .sprinkle-text-field { min-height: 36px; padding: 8px 10px; border: 1px solid var(--s2-border-subtle); border-radius: 6px; font: inherit; }
+  :where(button, input, select, textarea):focus-visible { outline: 2px solid var(--s2-content-default); outline-offset: 2px; }
+  @media (max-width: 399px) { .im-btn-slot, .im-btn-slot__cell, #im-enable-btn, #im-start-btn { width: 100%; } }
+</style>
+</head>
+<body>
+<div class="im-stack">
+
+    <section id="screen-setup" class="im-stack im-screen">
+    <h2 class="im-screen-title">Interview me</h2>
+    <p class="im-screen-sub" id="im-setup-intro">A spoken interview with Grok, grounded in your documents and live search.</p>
+
+    <div class="im-tablist" role="tablist" aria-label="Setup sections">
+      <button type="button" class="im-tab" id="im-tab-interview" role="tab" aria-selected="true" aria-controls="im-panel-interview" tabindex="0">Interview</button>
+      <button type="button" class="im-tab" id="im-tab-advanced" role="tab" aria-selected="false" aria-controls="im-panel-advanced" tabindex="-1">Advanced</button>
+    </div>
+
+        <div id="im-panel-interview" class="im-stack" role="tabpanel" aria-labelledby="im-tab-interview" tabindex="0">
+      <div class="im-field">
+        <label for="im-brief">Briefing</label>
+        <textarea id="im-brief" class="sprinkle-text-field" rows="5" placeholder="What should the interview be about? e.g. building SLICC and the vanilla web stance"></textarea>
+      </div>
+
+            <div id="im-preview-row" class="im-row im-hidden" style="display:none">
+        <div class="im-preview-grid" id="im-preview-grid">
+          <div class="im-video-wrap" id="im-hero-tile">
+            <video id="im-preview-video" autoplay playsinline muted></video>
+          </div>
+        </div>
+      </div>
+
+      <div class="im-row im-row--between">
+        <span class="im-note" id="im-setup-status"></span>
+                <div class="im-btn-slot" id="im-btn-slot" data-state="enable">
+          <span class="im-btn-slot__cell im-btn-slot__cell--enable">
+            <button id="im-enable-btn" type="button" class="sprinkle-btn sprinkle-btn--primary">Enable mic &amp; camera</button>
+          </span>
+          <span class="im-btn-slot__cell im-btn-slot__cell--start">
+            <button id="im-start-btn" type="button" class="sprinkle-btn sprinkle-btn--primary" disabled>Start interview</button>
+          </span>
+        </div>
+      </div>
+    </div>
+
+        <div id="im-panel-advanced" class="im-stack" role="tabpanel" aria-labelledby="im-tab-advanced" tabindex="0" style="display:none">
+      <div class="im-row">
+        <div class="im-field im-field--checkbox">
+          <input id="im-web-search" type="checkbox" checked />
+          <label for="im-web-search" style="margin:0">Web search</label>
+        </div>
+        <div class="im-field im-field--checkbox">
+          <input id="im-x-search" type="checkbox" checked />
+          <label for="im-x-search" style="margin:0">X search</label>
+        </div>
+      </div>
+      <div class="im-row">
+        <div class="im-field">
+          <label for="im-web-domains">Web domains</label>
+          <input id="im-web-domains" type="text" class="sprinkle-text-field" placeholder="optional, up to 5 — e.g. x.ai, docs.x.ai" />
+        </div>
+        <div class="im-field">
+          <label for="im-x-handles">X handles</label>
+          <input id="im-x-handles" type="text" class="sprinkle-text-field" placeholder="optional, up to 20 — e.g. xai" />
+        </div>
+      </div>
+
+      <div class="im-field">
+        <label for="im-voice">Voice</label>
+        <select id="im-voice" class="sprinkle-text-field"></select>
+      </div>
+
+      <div class="im-field">
+        <label for="im-voice-preview-text">Preview line</label>
+        <div class="im-row">
+          <input id="im-voice-preview-text" type="text" class="sprinkle-text-field" style="flex:1" placeholder="What should the interviewer say?" />
+          <button id="im-voice-preview-btn" type="button" class="sprinkle-btn sprinkle-btn--secondary">Play preview</button>
+        </div>
+        <span class="im-note" id="im-voice-preview-status"></span>
+        <audio id="im-voice-preview-audio" style="display:none"></audio>
+      </div>
+
+      <div class="im-divider" style="border-top:1px solid var(--s2-border-subtle)"></div>
+
+            <div class="im-field">
+        <label for="im-kb-mode">Knowledge base</label>
+        <select id="im-kb-mode" class="sprinkle-text-field">
+          <option value="collection" selected>Collection (recommended)</option>
+          <option value="local">Local documents (no credentials needed)</option>
+        </select>
+      </div>
+
+      <div id="im-kb-collection-panel" class="im-stack">
+        <div class="im-field">
+          <label for="im-collection-select">Collection</label>
+          <select id="im-collection-select" class="sprinkle-text-field"></select>
+        </div>
+
+        <div class="sprinkle-collapsible" id="im-create-collection">
+          <button type="button" class="sprinkle-collapsible__header" onclick="document.getElementById('im-create-collection').classList.toggle('sprinkle-collapsible--open')">
+            <span class="sprinkle-collapsible__chevron"></span>
+            Create a new collection from a folder
+          </button>
+                    <div class="sprinkle-collapsible__body">
+            <div class="im-stack">
+            <div class="im-row">
+              <div class="im-field">
+                <label for="im-new-collection-path">Source folder</label>
+                <input id="im-new-collection-path" type="text" class="sprinkle-text-field" />
+              </div>
+              <div class="im-field">
+                <label for="im-new-collection-name">Collection name</label>
+                <input id="im-new-collection-name" type="text" class="sprinkle-text-field" placeholder="e.g. my-notes" />
+              </div>
+            </div>
+            <div class="im-row im-row--between">
+              <span class="im-note" id="im-create-collection-status"></span>
+              <button id="im-create-collection-btn" type="button" class="sprinkle-btn sprinkle-btn--secondary">Create &amp; ingest</button>
+            </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="im-field">
+          <label for="im-test-query">Test search</label>
+          <div class="im-row">
+            <input id="im-test-query" type="text" class="sprinkle-text-field" style="flex:1" placeholder="e.g. What is SLICC?" />
+            <button id="im-test-search-btn" type="button" class="sprinkle-btn sprinkle-btn--secondary">Test</button>
+          </div>
+          <div id="im-test-results" class="im-stack" style="gap:6px"></div>
+        </div>
+      </div>
+
+      <div id="im-kb-local-panel" class="im-field im-hidden" style="display:none">
+        <label for="im-kb-path">Document folder</label>
+        <input id="im-kb-path" type="text" class="sprinkle-text-field" />
+        <span class="im-note" id="im-kb-status">Not loaded yet — loads when you start.</span>
+      </div>
+
+      <div class="im-divider" style="border-top:1px solid var(--s2-border-subtle)"></div>
+
+      <div class="im-row">
+        <div class="im-field">
+          <label for="im-mic-select">Microphone</label>
+          <select id="im-mic-select" class="sprinkle-text-field"><option>Microphone…</option></select>
+        </div>
+        <div class="im-field">
+          <label for="im-cam-select">Camera</label>
+          <select id="im-cam-select" class="sprinkle-text-field"><option>Camera…</option></select>
+        </div>
+      </div>
+    </div>
+  </section>
+
+    <section id="screen-live" class="im-stack im-hidden im-screen" style="display:none">
+    <div class="sprinkle-toolbar">
+      <div class="sprinkle-toolbar__start">
+        <span class="sprinkle-status-light sprinkle-status-light--informative" id="im-speaking-indicator">Connecting…</span>
+      </div>
+      <div class="sprinkle-toolbar__center">
+        <span class="im-countdown" id="im-countdown">05:00</span>
+      </div>
+      <div class="sprinkle-toolbar__end">
+        <button id="im-stop-btn" type="button" class="sprinkle-btn sprinkle-btn--negative">Stop</button>
+      </div>
+    </div>
+
+    <div class="im-row" style="align-items:flex-start">
+      <div class="im-video-wrap">
+        <video id="im-live-video" autoplay playsinline muted></video>
+        <div class="im-rec-indicator"><span class="im-rec-dot"></span>REC</div>
+      </div>
+      <div style="flex:1; min-width:200px" class="im-stack">
+        <div class="im-wave-grid">
+          <div class="im-wave-box">
+            <div class="im-wave-label"><span>You</span></div>
+            <canvas id="im-wave-user" width="300" height="64"></canvas>
+          </div>
+          <div class="im-wave-box">
+            <div class="im-wave-label"><span>Agent</span></div>
+            <canvas id="im-wave-agent" width="300" height="64"></canvas>
+          </div>
+        </div>
+        <div class="im-chip-row" id="im-chip-row"></div>
+      </div>
+    </div>
+
+    <div class="im-stack">
+      <div class="im-screen-sub" style="margin:0">Live transcript</div>
+      <div class="im-transcript" id="im-transcript"></div>
+    </div>
+  </section>
+
+      <section id="screen-saving" class="im-stack im-hidden im-screen" style="display:none">
+    <h2 class="im-screen-title">Saving recording…</h2>
+    <p class="im-screen-sub">Writing the recording and transcript to disk. This can take a few seconds for a full-length session — please don't close this tab.</p>
+    <span class="sprinkle-status-light sprinkle-status-light--notice" id="im-saving-indicator">Saving…</span>
+  </section>
+
+    <section id="screen-review" class="im-stack im-hidden im-screen" style="display:none">
+    <h2 class="im-screen-title">Interview complete</h2>
+    <p class="im-screen-sub" id="im-review-sub"></p>
+
+    <div class="im-stack">
+      <div>
+        <div class="im-screen-sub" style="margin:0 0 4px 0">Your recording</div>
+        <video id="im-review-human" class="im-review-media" controls></video>
+      </div>
+      <div>
+        <div class="im-screen-sub" style="margin:0 0 4px 0">Agent audio</div>
+        <audio id="im-review-agent" controls style="width:100%"></audio>
+      </div>
+    </div>
+
+    <div class="im-divider" style="border-top:1px solid var(--s2-border-subtle)"></div>
+
+    <div class="im-screen-sub" style="margin:0 0 4px 0">Transcript</div>
+    <div class="im-transcript" id="im-review-transcript" style="max-height:320px"></div>
+
+    <div class="im-divider" style="border-top:1px solid var(--s2-border-subtle)"></div>
+
+    <dl class="sprinkle-kv-list" id="im-review-kv"></dl>
+
+    <div class="sprinkle-btn-group">
+      <button id="im-download-human" type="button" class="sprinkle-btn sprinkle-btn--secondary">Download video</button>
+      <button id="im-download-agent" type="button" class="sprinkle-btn sprinkle-btn--secondary">Download agent audio</button>
+      <button id="im-download-transcript" type="button" class="sprinkle-btn sprinkle-btn--secondary">Download transcript</button>
+    </div>
+    <p class="im-note" id="im-files-note"></p>
+  </section>
+
+</div>
+
+<script>
+  window.__IM_DIAG__ = [];
+  window.__imDiag = (stage, detail) => {
+    window.__IM_DIAG__.push({ t: Date.now(), stage, detail: detail === undefined ? null : detail });
+  };
+  window.addEventListener("error", (e) => {
+    window.__imDiag("window-error", { message: e.message, filename: e.filename, lineno: e.lineno, stack: e.error?.stack });
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    window.__imDiag("unhandled-rejection", { reason: String(e.reason), stack: e.reason?.stack });
+  });
+</script>
+<script type="module" id="im-module-script">
+import { BASE_DIR, FALLBACK_VOICES, DEFAULT_VOICE_PREVIEW_LINE, firstSentenceOf, DEFAULT_SESSION_MINUTES, clampSessionMinutes, wrapupOffsetMs, WRAP_UP_MESSAGE, WRAP_UP_TIME_CHECK_CALL_ID, WRAP_UP_TIME_CHECK_PAYLOAD, WRAP_UP_DIRECTIVE, SILENCE_SUSTAIN_MS, HARD_BACKSTOP_GRACE_MS, WRAP_UP_FALLBACK_DELAY_MS, appendWrapupDirective, MODEL, PARTS_ROOT, SESSIONS_ROOT, $, withTimeout } from "./lib/constants.js";
+import { AudioPlayer } from "./lib/audio-player.js";
+import { RealtimeSession } from "./lib/realtime-session.js";
+import { KnowledgeBase } from "./lib/kb.js";
+import { buildTools, buildInstructions, buildSessionConfig } from "./lib/tools.js";
+import { TranscriptStore } from "./lib/transcript-store.js";
+import { createHumanRecorder, createCameraRecorder, createAgentRecorder, blobToUint8Array } from "./lib/recorder.js";
+import { mintEphemeralToken, fetchVoices } from "./lib/ephemeral-token.js";
+import { int16ToBase64 } from "./lib/pcm-codec.js";
+import { listCollections, searchCollection, ingestDirectory } from "./lib/collections.js";
+import { createMicWatchdog } from "./lib/mic-watchdog.js";
+import { createStreamWatchdog } from "./lib/stream-watchdog.js";
+import { finalizeSession } from "./lib/session-end.js";
+import { UiState } from "./lib/ui-state.js";
+import { createWrapupController } from "./lib/wrapup-controller.js";
+import { synthesizeVoicePreview } from "./lib/tts-preview.js";
+import { createDeviceSetup } from "./lib/device-setup.js";
+import { createSetupUi } from "./lib/setup-ui.js";
+import { createUiRender } from "./lib/ui-render.js";
+import { createSessionLifecycle } from "./lib/session-lifecycle.js";
+import { createSessionStart } from "./lib/session-start.js";
+import { createConfigApply } from "./lib/config-apply.js";
+import { createChunkFlusher, writeTimeoutForBytes } from "./lib/chunk-flusher.js";
+import { openCameraWithWatchdog } from "./lib/camera-open.js";
+import { createMulticamRecord } from "./lib/multicam-record.js";
+
+let sessionLengthMs = DEFAULT_SESSION_MINUTES * 60 * 1000;
+
+$("im-new-collection-path").value = `${BASE_DIR}/kb/`;
+$("im-kb-path").value = `${BASE_DIR}/kb/`;
+
+const el = {
+  setupIntro: $("im-setup-intro"),
+  brief: $("im-brief"),
+  tabInterview: $("im-tab-interview"),
+  tabAdvanced: $("im-tab-advanced"),
+  panelInterview: $("im-panel-interview"),
+  panelAdvanced: $("im-panel-advanced"),
+  kbPath: $("im-kb-path"),
+  kbStatus: $("im-kb-status"),
+  webSearch: $("im-web-search"),
+  xSearch: $("im-x-search"),
+  webDomains: $("im-web-domains"),
+  xHandles: $("im-x-handles"),
+  voice: $("im-voice"),
+  voicePreviewText: $("im-voice-preview-text"),
+  voicePreviewBtn: $("im-voice-preview-btn"),
+  voicePreviewStatus: $("im-voice-preview-status"),
+  voicePreviewAudio: $("im-voice-preview-audio"),
+  kbMode: $("im-kb-mode"),
+  kbCollectionPanel: $("im-kb-collection-panel"),
+  kbLocalPanel: $("im-kb-local-panel"),
+  collectionSelect: $("im-collection-select"),
+  newCollectionPath: $("im-new-collection-path"),
+  newCollectionName: $("im-new-collection-name"),
+  createCollectionBtn: $("im-create-collection-btn"),
+  createCollectionStatus: $("im-create-collection-status"),
+  testQuery: $("im-test-query"),
+  testSearchBtn: $("im-test-search-btn"),
+  testResults: $("im-test-results"),
+  micSelect: $("im-mic-select"),
+  camSelect: $("im-cam-select"),
+  enableBtn: $("im-enable-btn"),
+  previewRow: $("im-preview-row"),
+  previewVideo: $("im-preview-video"),
+  previewGrid: $("im-preview-grid"),
+  setupStatus: $("im-setup-status"),
+
+  btnSlot: $("im-btn-slot"),
+  startBtn: $("im-start-btn"),
+
+  screenSetup: $("screen-setup"),
+  screenLive: $("screen-live"),
+  screenSaving: $("screen-saving"),
+  screenReview: $("screen-review"),
+
+  speakingIndicator: $("im-speaking-indicator"),
+  countdown: $("im-countdown"),
+  stopBtn: $("im-stop-btn"),
+  liveVideo: $("im-live-video"),
+  waveUser: $("im-wave-user"),
+  waveAgent: $("im-wave-agent"),
+  chipRow: $("im-chip-row"),
+  transcript: $("im-transcript"),
+
+  reviewSub: $("im-review-sub"),
+  reviewHuman: $("im-review-human"),
+  reviewAgent: $("im-review-agent"),
+  reviewTranscript: $("im-review-transcript"),
+  reviewKv: $("im-review-kv"),
+  downloadHuman: $("im-download-human"),
+  downloadAgent: $("im-download-agent"),
+  downloadTranscript: $("im-download-transcript"),
+  filesNote: $("im-files-note"),
+};
+
+const state = {
+  rawStream: null,
+  hasVideo: false,
+
+  previewCameras: [],
+
+  multicam: null,
+  cameras: [],
+  sharedAudioTrack: null,
+  recorderStartWall: null,
+  recorderStartSpreadMs: null,
+  syncInfo: null,
+  partsRoot: null,
+  audioCtx: null,
+  micWorkletNode: null,
+  micSourceNode: null,
+  micAnalyser: null,
+  player: null,
+  session: null,
+  kb: new KnowledgeBase(),
+  transcript: null,
+  humanRecorder: null,
+  agentRecorder: null,
+  humanBlob: null,
+  agentBlob: null,
+  t0: null,
+  countdownHandle: null,
+  waveHandle: null,
+  awaitingContinuation: false,
+
+  pendingForceMessageText: null,
+  forceMessageItemIds: new Set(),
+  wrapupController: null,
+  wrapupControllerEvents: [],
+  sessionLengthMs: null,
+  sessionDir: null,
+  config: null,
+  ended: false,
+  testMeterHandle: null,
+
+  voicePreviewCache: new Map(),
+  voicePreviewCurrentUrl: null,
+};
+
+const uiState = new UiState(
+  { setState: (v) => slicc.setState(v), getState: () => slicc.getState() },
+  {
+    onError: (ctx, err) => window.__imDiag && window.__imDiag("ui-state-error", { ctx, message: err.message }),
+  }
+);
+
+function resolveWaveStrokeColor() {
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--s2-accent").trim() || "#6c5ce7";
+  return `color-mix(in srgb, ${accent} 80%, transparent)`;
+}
+
+const getSessionsRoot = () => SESSIONS_ROOT;
+
+let waveStrokeColor = resolveWaveStrokeColor();
+
+new MutationObserver(() => {
+  waveStrokeColor = resolveWaveStrokeColor();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+
+const { setSpeaking, setMicWarning, setStreamWarning, addChip, renderTranscript, renderTranscriptInto, fmtMs, escapeHtml } = createUiRender({
+  el,
+  state,
+});
+
+const { safeDiag, attachStreamToVideo, logStreamDiagnostics, describeCameraDiagnostics, safeAttachCameraPreview, describePreviewFailure, onEnableDevices, restartPreviewStream, renderPreviewGrid, stopPreviewCameras, openAllCameras, populateDeviceLists, fillSelect, stopLevelMeterTest, startLevelMeterTest } = createDeviceSetup({
+  withTimeout,
+  el,
+  state,
+  openCameraWithWatchdog,
+});
+
+const { onKbModeChange, populateCollections, onCreateCollection, onTestSearch, populateVoices, getOrCreateVoicePreviewBytes, onPlayVoicePreview } = createSetupUi({
+  safeDiag,
+  fetchVoices,
+  listCollections,
+  searchCollection,
+  ingestDirectory,
+  synthesizeVoicePreview,
+  FALLBACK_VOICES,
+  DEFAULT_VOICE_PREVIEW_LINE,
+  withTimeout,
+  el,
+  state,
+  escapeHtml,
+});
+
+const { prepareMultiCamRecording, buildCameraSyncInfo } = createMulticamRecord({
+  openCameraWithWatchdog,
+  createHumanRecorder,
+  createCameraRecorder,
+  createChunkFlusher,
+  safeDiag,
+  withTimeout,
+});
+
+const { startCountdown, startWaveforms, stopInterview, collectDiagnosticsEntries, writeSessionArtifacts, showReview, showScreen, showSavingScreen, downloadBlob, downloadTranscript } = createSessionLifecycle({
+  getSessionsRoot,
+  buildCameraSyncInfo,
+  safeDiag,
+  writeTimeoutForBytes,
+  blobToUint8Array,
+  finalizeSession,
+  HARD_BACKSTOP_GRACE_MS,
+  MODEL,
+  withTimeout,
+  el,
+  state,
+  uiState,
+  renderTranscriptInto,
+  fmtMs,
+  getSessionLengthMs: () => sessionLengthMs,
+  getWaveStrokeColor: () => waveStrokeColor,
+});
+
+const { gatherConfig, onStartInterview, beginSession, wireSessionHooks, claimForceMessageItem } = createSessionStart({
+  getSessionsRoot,
+  createChunkFlusher,
+  prepareMultiCamRecording,
+  PARTS_ROOT,
+  safeDiag,
+  workletUrl: new URL("lib/mic-worklet.js", document.baseURI).href,
+  AudioPlayer,
+  RealtimeSession,
+  buildTools,
+  buildInstructions,
+  buildSessionConfig,
+  TranscriptStore,
+  createHumanRecorder,
+  createAgentRecorder,
+  mintEphemeralToken,
+  int16ToBase64,
+  createMicWatchdog,
+  createStreamWatchdog,
+  createWrapupController,
+  wrapupOffsetMs,
+  WRAP_UP_MESSAGE,
+  WRAP_UP_TIME_CHECK_CALL_ID,
+  WRAP_UP_TIME_CHECK_PAYLOAD,
+  WRAP_UP_DIRECTIVE,
+  SILENCE_SUSTAIN_MS,
+  WRAP_UP_FALLBACK_DELAY_MS,
+  appendWrapupDirective,
+  MODEL,
+  withTimeout,
+  el,
+  state,
+  uiState,
+  setSpeaking,
+  setMicWarning,
+  setStreamWarning,
+  addChip,
+  renderTranscript,
+  safeAttachCameraPreview,
+  describePreviewFailure,
+  stopLevelMeterTest,
+  stopPreviewCameras,
+  startCountdown,
+  startWaveforms,
+  stopInterview,
+  showScreen,
+  getSessionLengthMs: () => sessionLengthMs,
+});
+
+const { readConfigFile, loadConfig, applyStaticConfigFields, updateSetupIntro, applyVoiceSelection, applyCollectionSelection, applyConfig, applyConfigPush, selectTab, wireTabs } = createConfigApply({
+  DEFAULT_VOICE_PREVIEW_LINE,
+  firstSentenceOf,
+  clampSessionMinutes,
+  withTimeout,
+  el,
+  uiState,
+  onKbModeChange,
+  safeDiag,
+  getSessionLengthMs: () => sessionLengthMs,
+  setSessionLengthMs: (v) => void (sessionLengthMs = v),
+});
+
+window.__imDiag && window.__imDiag("module-script-started");
+init().catch((err) => window.__imDiag && window.__imDiag("init-threw", { message: err.message, stack: err.stack }));
+
+async function init() {
+  try {
+    const missing = Object.entries(el).filter(([, node]) => !node).map(([key]) => key);
+    window.__imDiag && window.__imDiag("dom-check", { missingElements: missing });
+
+    const config = await loadConfig();
+
+    let restoredUi = { tab: "interview", screen: "setup", brief: "" };
+    let interruptedSession = null;
+    try {
+      const restored = await uiState.restore();
+      restoredUi = restored.uiState;
+      interruptedSession = restored.interruptedSession;
+    } catch (err) {
+      window.__imDiag && window.__imDiag("ui-state-restore-threw", { message: err.message });
+    }
+
+    wireTabs();
+
+    selectTab(restoredUi.tab === "advanced" ? el.tabAdvanced : el.tabInterview);
+
+    applyConfig(config);
+
+    if (typeof config.brief !== "string" || !config.brief) {
+      if (restoredUi.brief) el.brief.value = restoredUi.brief;
+    }
+
+    if (interruptedSession) {
+      el.setupStatus.textContent =
+        `A previous recording session was interrupted (started ${new Date(interruptedSession.startedAt).toLocaleString()}, ` +
+        `saved to ${interruptedSession.sessionDir}). No new session was auto-resumed — check that folder for partial artifacts.`;
+    }
+
+    el.brief.addEventListener("input", () => uiState.update({ brief: el.brief.value }));
+    el.enableBtn.addEventListener("click", onEnableDevices);
+    el.startBtn.addEventListener("click", onStartInterview);
+    el.stopBtn.addEventListener("click", () => stopInterview("manual"));
+    el.downloadHuman.addEventListener("click", () => downloadBlob(state.humanBlob, `human.${state.humanRecorder ? state.humanRecorder.extension() : "webm"}`));
+    el.downloadAgent.addEventListener("click", () => downloadBlob(state.agentBlob, `agent.${state.agentRecorder ? state.agentRecorder.extension() : "webm"}`));
+    el.downloadTranscript.addEventListener("click", () => downloadTranscript());
+
+    el.kbMode.addEventListener("change", onKbModeChange);
+    el.createCollectionBtn.addEventListener("click", onCreateCollection);
+    el.testSearchBtn.addEventListener("click", onTestSearch);
+    el.voicePreviewBtn.addEventListener("click", onPlayVoicePreview);
+    el.camSelect.addEventListener("change", restartPreviewStream);
+    el.micSelect.addEventListener("change", restartPreviewStream);
+    onKbModeChange();
+
+    populateDeviceLists()
+      .then(() => safeDiag("device-lists-populated-at-init", { mic: el.micSelect.options.length, cam: el.camSelect.options.length }))
+      .catch((err) => safeDiag("device-lists-populate-at-init-failed", { message: err.message }));
+
+    await Promise.all([populateVoices().then(() => applyVoiceSelection(config)), populateCollections().then(() => applyCollectionSelection(config))]);
+
+    window.__imDiag && window.__imDiag("init-complete");
+  } catch (err) {
+    window.__imDiag && window.__imDiag("init-error", { message: err.message, stack: err.stack });
+    throw err;
+  }
+}
+
+slicc.on("update", (data) => {
+  if (data?.type === "reloadconfig") applyConfigPush();
+});
+</script>
+</body>
+</html>
