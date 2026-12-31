@@ -174,14 +174,18 @@ const AUTH_PREAMBLE = `
     if (!cands.length && window.__sliccTeamsAuth && window.__sliccTeamsAuth.rt) cands.push(window.__sliccTeamsAuth);
     if (!cands.length) return null;
     const scope = __AUD_SCOPE[a] || ('https://' + a + '/.default');
+    const __stop = (au, why) => Object.assign(new Error(new URL(au.authority).origin + why + " Check the connection and retry. Redirects are not followed, so no other host got the refresh token."), { unreached: true });
+    let unreached = null;
     for (const au of cands) {
       const bd = new URLSearchParams({ client_id: au.clientId, grant_type: 'refresh_token', refresh_token: au.rt, scope: scope, client_info: '1' });
       let tr;
       try {
-        tr = await (window.__sliccTeamsFetch || fetch)(au.authority + '/oauth2/v2.0/token', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: bd.toString() });
+        tr = await (window.__sliccTeamsFetch || fetch)(au.authority + '/oauth2/v2.0/token', { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: bd.toString() });
       } catch (e) {
-        throw Object.assign(new Error(new URL(au.authority).origin + " can't be reached, or it answered with a redirect. Check the connection and retry. Redirects are not followed, so no other host got the refresh token."), { unreached: true });
+        unreached = unreached || __stop(au, " can't be reached, or it answered with a redirect.");
+        continue;
       }
+      if (tr.type === 'opaqueredirect') throw __stop(au, ' answered with a redirect.');
       let tj;
       try { tj = await tr.json(); } catch (e) { continue; }
       if (!tj || !tj.access_token) continue;
@@ -191,6 +195,7 @@ const AUTH_PREAMBLE = `
       window.__sliccTok[a] = { token: tj.access_token, exp: exp };
       return tj.access_token;
     }
+    if (unreached) throw unreached;
     return null;
   }
 `;
@@ -2000,7 +2005,12 @@ const SKYPE_PREAMBLE = `
     const full = url.indexOf('http') === 0
       ? url
       : String(s.gtms.chatService || '').replace(/\\/$/, '') + url;
-    const r = await fetch(full, { headers: { Authentication: 'skypetoken=' + s.st } });
+    let r;
+    try {
+      r = await fetch(full, { redirect: 'error', headers: { Authentication: 'skypetoken=' + s.st } });
+    } catch (e) {
+      throw Object.assign(new Error(new URL(full, location.href).origin + " can't be reached, or it answered with a redirect. Check the connection and retry. Redirects are not followed, so no other host got the Skype token."), { unreached: true });
+    }
     const txt = await r.text();
     let data = null;
     try { data = JSON.parse(txt); } catch (e) { data = txt; }

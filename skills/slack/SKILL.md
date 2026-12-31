@@ -397,7 +397,8 @@ Upload a local file to a channel, DM, or thread. Accepts a conversation ID or a
 user ID (`U.../W...` opens a DM automatically), and uses Slack's 3-step external
 upload flow (`files.getUploadURLExternal` → raw bytes →
 `files.completeUploadExternal`). `--comment` becomes the message text, `--title`
-the file title, `--thread_ts` posts it as a threaded reply.
+the file title, `--thread_ts` posts it as a threaded reply. A redirect of the
+upload is not followed: the command exits 1 and no other host gets the file.
 
 ```bash
 slack upload C087NCG774J /tmp/report.pdf --comment="Q3 numbers"
