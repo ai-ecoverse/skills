@@ -15,9 +15,10 @@ The Quick start lives in `SKILL.md`; endpoint map in `references/endpoints.md`.
 | `search <query>` | `--in messages` (default, scans recent), `chats`, or `contacts` |
 | `contacts [query]` | macOS address book entries exposed by the server |
 | `handles [query]` | Handle/query; some builds 500 without `offset` — CLI sends it and degrades gracefully |
-| `watch --scoop=…` | Register BB `POST /webhook` → SLICC webhook → scoop. Optional `--chat=<guid>`, `--events=…`, `--force` |
+| `watch` | Register BB `POST /webhook` → ntfy gateway hook → lick for the cone. Optional `--chat=<guid>`, `--events=…`, `--name=<name>`, `--force` |
 | `watches` / `watch-list` | List local watch state (`~/.bluebubbles-watches/`) |
-| `unwatch [id\|all]` | Delete SLICC + BB webhooks and state |
+| `unwatch [id\|all]` | Delete the gateway hook, the BB webhook and the state; with the last watch also the subscriber, its crontab job and the cone's webhook file |
+| `watch-event` | Deliver the event in `$NTFY_RAW`; `ntfy sub` runs it, not you |
 
 Every command accepts `--json`.
 
@@ -35,11 +36,10 @@ Every command accepts `--json`.
 | `--out <path>` | `attachment` | Write the file here instead of a new temp directory |
 | `--confirm` | `send` | Required for group (`any;+;…`) targets |
 | `--force` | `send` | Bypass the 5-minute identical-text duplicate guard |
-| `--scoop <name>` | `watch` | Target scoop for the licks; `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` |
 | `--chat <guid>` | `watch` | Only events for this chatGuid |
 | `--events <list>` | `watch` | BB event names (default: `new-message`) |
 | `--force` | `watch` | Replace an existing watch with the same id |
-| `--name <name>` | `watch` | SLICC webhook display name |
+| `--name <name>` | `watch` | Name of the cone's webhook, `~/.slicc/webhooks/<name>.json`, which the lick shows as its source (default `bluebubbles`; `a-z 0-9 . _ -`, at most 64) |
 | `--id <watchId>` | `unwatch` | Alternative to the positional target |
 | `--url-local <url>` | `login` | Also pin a LAN address of the same server |
 | `--replace` | `login` | Ask for the password even if the vault has one |
@@ -60,7 +60,9 @@ use `BLUEBUBBLES_URL` or the config file.
   file `~/.bluebubbles.json` (also `/home/lars/.bluebubbles.json`) — `{ "url", "urlLocal", "passwordFile" }`.
   `BLUEBUBBLES_PASSWORD` is ignored here, since nothing pins where it would go.
 - A `fnox_proxy_<24 hex>` value is not a password. The vault will not fill a URL.
-- Watch state: `~/.bluebubbles-watches/*.json` — webhook ids only, never the password
+- Watch state: `~/.bluebubbles-watches/*.json` — webhook ids only, never the password or the hook URL.
+  `subscriber.log` there is the output of the subscriber `watch` started; the crontab job's is in
+  `/var/log/cron/<user>/bluebubbles-watch.log`.
 - The password is never echoed or written by this CLI; every error string is
   redacted by `safeErrorText()` first.
 
@@ -113,16 +115,29 @@ refused (the password is in the query string); other statuses report `HTTP <n>`.
 Every error string is redacted, and the request URL is never printed.
 
 **`watch --force` is create-then-retire.** The replacement pair is registered and
-written to the state file *before* the superseded SLICC and BlueBubbles webhooks
-are deleted, so a failure anywhere in the create path leaves the old watch
-forwarding and still listed by `watches`. The trade is a brief window where both
-pairs are live, in which one message can lick twice. Retired ids are reported as
-`replaced:` in the human output and `state.replaced` in `--json`.
+written to the state file *before* the superseded gateway hook and BlueBubbles
+webhook are deleted, so a failure anywhere in the create path leaves the old watch
+forwarding and still listed by `watches`. Every pair has a new URL, because
+BlueBubbles answers a known URL with the old webhook and its old events. While both
+pairs are live, `watch-event` drops what comes through the old one. Retired ids are
+reported as `replaced:` in the human output and `replaced` in `--json`.
 
 **A failed state write rolls the new webhooks back.** The two ids are only
 discoverable through the state file, so if the write fails (unwritable home, full
 disk) both freshly created webhooks are deleted before the error surfaces, and
 the message names them. If a deletion also fails, the error lists the exact
-cleanup commands (`webhook delete <id>`, `DELETE /api/v1/webhook/<id>`) instead of
+cleanup commands (`slicc ntfy hook rm <id>`, `DELETE /api/v1/webhook/<id>`) instead of
 silently leaking a forwarder. Errors pass through `safeErrorText()` like every
-other message, so no password appears in any of these paths.
+other message, so neither the password nor the hook URL appears in any of these paths.
+
+**`unwatch` deletes the gateway hook first**, which stops the events even when the
+BlueBubbles server can't be reached. When either webhook can't be deleted, it keeps
+the state file, says what is left and exits 1; run it again once that is fixed, or
+delete the file it names when the server is gone for good.
+
+**`watch-event` trusts only the hook.** It drops a message, with a note on stderr,
+unless it is an ntfy `message` on the topic `bluebubbles` that came through the gateway
+hook of a stored watch: other programs with this SLICC's ntfy token can publish to the
+topic too. A `--chat` watch then needs the chatGuid in the body. The gateway stores a
+body over 48 KiB as a file, which is read for that check only from
+`https://ntfy.sliccy.ai/file/…`.

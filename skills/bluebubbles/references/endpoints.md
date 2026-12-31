@@ -71,4 +71,4 @@ Message highlights: `text`, `isFromMe`, `dateCreated` (ms epoch), `handle.addres
 | `search` | `message/query` pages / `chat/query` / `contact` |
 | `contacts` | `contact` (fallback `contact/query`) |
 | `handles` | `handle/query` with `offset: 0` |
-| `watch` / `unwatch` / `watches` | SLICC `webhook` + BB `/webhook` |
+| `watch` / `unwatch` | BB `POST /webhook`, `DELETE /webhook/:id` + `slicc ntfy hook` |

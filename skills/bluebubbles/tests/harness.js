@@ -6,6 +6,7 @@
 // so HTTP can be faked. Function declarations are assignable bindings inside the
 // wrapper scope, which is what makes `setApi()` work without touching the script.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,9 +37,6 @@ return {
   cmdSend,
   cmdAttachment,
   registerSecret,
-  cmdWatch,
-  cmdWatches,
-  cmdUnwatch,
   safeErrorText,
   findRecentOutbound,
   setApi: (fn) => {
@@ -92,6 +90,7 @@ return {
         readdir: async () => [...files.keys()].map((f) => path.basename(f)),
       },
     },
+    crypto,
     os: { homedir: () => '/home/test' },
     path,
     'sliccy:cli': {
@@ -123,7 +122,7 @@ return {
   argv.parseFlags = () => ({ subcommand: 'status', positional: ['status'], flags: {} });
   const proc = {
     argv,
-    env: { BLUEBUBBLES_WATCH_DIR: '/home/test/.bluebubbles-watches' },
+    env: {},
     exit: () => {},
     cwd: () => '/workspace',
   };

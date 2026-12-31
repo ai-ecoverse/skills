@@ -1,7 +1,9 @@
-import test, { is, ok } from 'tst';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import test, { is, ok } from 'tst';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Regression test for the `?password=` leak in scripts/bluebubbles.
@@ -39,6 +41,7 @@ return {
 
   const stubs = {
     fs: { readFile: async () => null, exists: () => false },
+    crypto,
     os: { homedir: () => '/home/test' },
     path,
     'sliccy:cli': {
@@ -90,8 +93,8 @@ test('the formatted error string never carries the password', async () => {
 
   const formatted = `Contacts unavailable: ${bbErrorMessage(err)}`;
   ok(!formatted.includes(SECRET), `password leaked: ${formatted}`);
-  ok((/password=\*\*\*/).test(formatted));
-  ok((/Origin DNS error/).test(formatted), 'the useful diagnostic must survive');
+  ok(/password=\*\*\*/.test(formatted));
+  ok(/Origin DNS error/.test(formatted), 'the useful diagnostic must survive');
 
   // The fix is one choke point, so no future call site can bypass it.
   ok(safeErrorText, 'safeErrorText() choke point must exist');
@@ -116,7 +119,7 @@ test('safeErrorText masks password= anywhere, in any case, url-encoded too', asy
     const out = safeErrorText(input);
     ok(!out.includes(SECRET), `leaked in: ${input}`);
     ok(!out.includes('p%40ss'), `leaked url-encoded value in: ${input}`);
-    ok((/password=\*\*\*/i).test(out), `not masked: ${input}`);
+    ok(/password=\*\*\*/i.test(out), `not masked: ${input}`);
   }
 
   // Value ends at & — the rest of the query string is preserved.
@@ -128,8 +131,8 @@ test('a password field echoed back inside a JSON body is masked', async () => {
   const body = JSON.stringify({ error: 'bad request', password: SECRET, limit: 5 });
   const out = safeErrorText(`Send rejected (400): ${body}`);
   ok(!out.includes(SECRET), out);
-  ok((/"password":"\*\*\*"/).test(out));
-  ok((/"limit":5/).test(out));
+  ok(/"password":"\*\*\*"/.test(out));
+  ok(/"limit":5/.test(out));
 });
 
 test('the literal secret is masked even without a password= prefix', async () => {
@@ -137,7 +140,7 @@ test('the literal secret is masked even without a password= prefix', async () =>
   registerSecret(SECRET);
   const out = safeErrorText(`unexpected echo of credentials: ${SECRET} (sorry)`);
   ok(!out.includes(SECRET), out);
-  ok((/\*\*\*/).test(out));
+  ok(/\*\*\*/.test(out));
 });
 
 test('stripPasswordFromUrl still masks the url field', async () => {
@@ -146,8 +149,8 @@ test('stripPasswordFromUrl still masks the url field', async () => {
     `https://tunnel.example.com/api/v1/ping?password=${SECRET}&limit=1`
   );
   ok(!masked.includes(SECRET), masked);
-  ok((/password=\*\*\*/).test(masked));
-  ok((/limit=1/).test(masked));
+  ok(/password=\*\*\*/.test(masked));
+  ok(/limit=1/.test(masked));
   // Non-URL input must not throw and must still be redacted.
   const junk = stripPasswordFromUrl(`not a url password=${SECRET}`);
   ok(!junk.includes(SECRET), junk);
