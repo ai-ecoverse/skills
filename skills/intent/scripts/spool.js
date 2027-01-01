@@ -64,7 +64,7 @@ function spools(me = whoami()) {
 
 const isFresh = (dir, now = Date.now()) => {
   const beat = readJson(path.join(dir, BEAT));
-  return Boolean(beat) && Math.abs(now - beat.at) <= BEAT_FRESH_MS;
+  return Boolean(beat) && Math.abs(now - beat.at) <= (beat.trustMs || BEAT_FRESH_MS);
 };
 
 const findServer = () => spools().find(({ dir }) => isFresh(dir))?.dir ?? null;
@@ -76,6 +76,21 @@ function submit(dir, payload) {
 }
 
 const readAnswer = (dir, id) => readJson(path.join(dir, 'a', `${id}.json`));
+
+function claimStart(dir, keepMs, now = Date.now()) {
+  const claim = path.join(dir, 'starting');
+  const release = () => fs.rmSync(claim, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    if (now - fs.statSync(claim).mtimeMs > keepMs) release();
+  } catch {}
+  try {
+    fs.mkdirSync(claim);
+    return release;
+  } catch {
+    return null;
+  }
+}
 
 function openSpool() {
   for (const { dir, mine } of spools())
@@ -121,9 +136,11 @@ function openSpool() {
     }
   }
 
+  const retire = () => fs.rmSync(path.join(dir, BEAT), { force: true });
+
   const close = () => fs.rmSync(dir, { recursive: true, force: true });
 
-  return { dir, beat, waiting, take, answer, prune, close };
+  return { dir, beat, waiting, take, answer, prune, retire, close };
 }
 
-module.exports = { openSpool, findServer, submit, readAnswer, trusted, primaryGroup };
+module.exports = { openSpool, claimStart, findServer, submit, readAnswer, trusted, primaryGroup };

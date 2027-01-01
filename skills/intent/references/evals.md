@@ -6,7 +6,7 @@
 
 | Path | Mode | What |
 | --- | --- | --- |
-| `serve.json` | 0640 | the heartbeat, written every 2 s and trusted for 8 s |
+| `serve.json` | 0640 | the heartbeat, written every 2 s and trusted for 8 s, or for 60 s until System 1 has loaded: loading held it up for 6 to 20 s on a fast Mac (2026-12-31) |
 | `q/` | 2730 | requests: the group may add one, but not list them |
 | `a/` | 2750 | answers, deleted after 5 minutes |
 | `w/` | 0700 | the request being read |
@@ -20,6 +20,8 @@
 - never a playwright-cli command, a file or a shell string. `intent <playwright-cli command> …` runs in the caller's own process, with the caller's own rights.
 
 The server moves a request into `w/` before it reads it and accepts only a regular file, so a link in `q/` leads nowhere.
+
+**Who starts it.** The first call that needs System 1, if there is a real GPU, the weights are complete and the call has no option that a server would ignore (`--from`, `--require-gpu`, `--retrieve-budget`, `--log-dir`). It runs `intent serve --idle-minutes 15` detached and waits up to 20 s for the heartbeat. `starting` in the state folder keeps parallel calls from starting a second one. If no server comes up, the call loads System 1 itself.
 
 `--local` makes a call do the work itself.
 

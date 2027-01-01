@@ -121,6 +121,11 @@ async function webGpuAdapter(log) {
   return { name, software: isSoftwareAdapter(adapter) };
 }
 
+async function hasRealGpu() {
+  const adapter = await webGpuAdapter(() => {});
+  return adapter !== null && !adapter.software;
+}
+
 async function openOn(kind, dir, log) {
   const { loadKev } = await import('@ai-ecoverse/kev.js');
   log(`runtime ${kind}`);
@@ -162,5 +167,6 @@ module.exports = {
   pullModel,
   pullUrl,
   isSoftwareAdapter,
+  hasRealGpu,
   openModel,
 };

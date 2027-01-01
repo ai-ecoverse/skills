@@ -18,6 +18,11 @@ const spool = require('./spool.js');
 
 const BEAT_MS = 2000;
 const POLL_MS = 100;
+const START_MS = 20_000;
+const LOADING_MS = 60_000;
+const LAST_ANSWER_MS = 1000;
+const IDLE_MINUTES = 15;
+const NEEDS_OWN_SETUP = ['from', 'require-gpu', 'retrieve-budget', 'log-dir'];
 
 // The local default: see SKILL.md for the measurements behind it.
 const DEFAULT_MODEL = '4b-vision';
@@ -41,7 +46,15 @@ function stateDir() {
   return path.join(process.env.XDG_STATE_HOME || path.join(home, '.local', 'state'), 'intent');
 }
 
-function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause }) {
+function createIntent({
+  exec,
+  fs,
+  browser,
+  system1 = null,
+  callLog = null,
+  pause,
+  startServer = null,
+}) {
   const STATE = path.join(stateDir(), 'state.json');
 
   class IntentError extends Error {
@@ -57,7 +70,7 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
   // stays for the snapshot (its refs) and for real input (click, type, press).
   const evalJs = (tab, expression) => browser.eval({ targetId: tab }, expression);
   const tools = tabTools({ exec, evalJs, pause });
-  const { run, js, readJs, observe, openTab, act } = tools;
+  const { run, spawnRaw, js, readJs, observe, openTab, act } = tools;
   const STATES_JS = `(${pageScan.states.toString()})()`;
   const LINKS_JS = `(${pageScan.links.toString()})()`;
 
@@ -339,6 +352,15 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
   const needsNoChoice = (req) =>
     ['press', 'scroll'].includes(lib.parseAct(req.intent).op) ||
     Boolean(req.ref && !req.dryRun && !req.candidates);
+
+  const kindOf = (req) => req.kind || lib.classify(req.intent).kind;
+
+  function needsSystem1(req) {
+    const kind = kindOf(req);
+    if (req.full || kind === 'NAVIGATE') return false;
+    if (kind === 'ACT') return !needsNoChoice(req);
+    return !(kind === 'RETRIEVE' && lib.isList(req.intent));
+  }
 
   /** What the shortlisted refs mean on this page, for a later --ref (lib.refMemory). */
   function remember(elements, refs) {
@@ -931,7 +953,7 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
    */
   async function raw(argv) {
     const state = await readState();
-    const r = await exec.spawn(['playwright-cli', ...argv]);
+    const r = await spawnRaw(['playwright-cli', ...argv]);
     const tab = lib.rawTab(argv, r.stdout) || state.tab;
     if (tab !== state.tab) await writeState({ ...state, tab, knownTabs: null, at: Date.now() });
     return {
@@ -951,7 +973,7 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
     decision = null;
     phases = {};
     let result;
-    let kind = req.kind || lib.classify(req.intent).kind;
+    let kind = kindOf(req);
     let s1name = '';
     try {
       if (req.full) {
@@ -1064,33 +1086,83 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
   }
 
   async function serve(flags, { stop = () => false } = {}) {
+    const idleMs = Number(flags['idle-minutes'] ?? Infinity) * 60_000;
+    if (!(idleMs > 0)) throw new IntentError('--idle-minutes takes a number above 0');
     const queue = spool.openSpool();
     const model = flags.from ? `from:${flags.from}` : flags.model || DEFAULT_MODEL;
+    let warm = false;
     const beat = () => {
-      queue.beat({ model });
+      queue.beat({ model, ...(warm ? {} : { trustMs: LOADING_MS }) });
       queue.prune();
     };
+    const answerAll = async () => {
+      const names = queue.waiting();
+      for (const name of names) {
+        const payload = queue.take(name);
+        if (payload) queue.answer(name, await answerTo(payload, flags));
+        if (!warm && (models.size || decision)) {
+          warm = true;
+          beat();
+        }
+      }
+      return names.length > 0;
+    };
     let beating;
+    let asked = Date.now();
     try {
       beat();
       beating = setInterval(beat, BEAT_MS);
       say(`serving from ${queue.dir}`);
-      while (!stop()) {
-        for (const name of queue.waiting()) {
-          const payload = queue.take(name);
-          if (payload) queue.answer(name, await answerTo(payload, flags));
-        }
+      while (!stop() && Date.now() - asked < idleMs) {
+        if (await answerAll()) asked = Date.now();
         await sleep(POLL_MS);
       }
+      if (stop()) return;
+      clearInterval(beating);
+      warm = true;
+      queue.retire();
+      await sleep(POLL_MS);
+      if (await answerAll()) await sleep(LAST_ANSWER_MS);
     } finally {
       clearInterval(beating);
       queue.close();
     }
   }
 
-  /** Hand the request to a running server. → its answer, or null when none runs. */
-  async function viaServer(req, state) {
-    const dir = spool.findServer();
+  async function canStart(req, flags) {
+    if (!startServer || !needsSystem1(req)) return false;
+    if (NEEDS_OWN_SETUP.some((name) => flags[name] !== undefined)) return false;
+    const model = req.model || DEFAULT_MODEL;
+    if (!kevRuntime.MODELS[model] || !(await kevRuntime.hasRealGpu())) return false;
+    const status = await kevRuntime.bundleStatus(kevRuntime.bundleDir(model)).catch(() => null);
+    return status !== null && status.missing.length === 0;
+  }
+
+  async function serverStarted(req, flags) {
+    if (!(await canStart(req, flags))) return null;
+    const release = spool.claimStart(stateDir(), START_MS);
+    try {
+      if (release && !spool.findServer()) startServer(IDLE_MINUTES);
+      const deadline = Date.now() + START_MS;
+      while (Date.now() < deadline) {
+        const dir = spool.findServer();
+        if (dir && release)
+          say(
+            `started intent serve; it keeps System 1 loaded and stops after ${IDLE_MINUTES} idle minutes`
+          );
+        if (dir) return dir;
+        await sleep(POLL_MS);
+      }
+      say('intent serve did not start; loading System 1 for this call only');
+      return null;
+    } finally {
+      release?.();
+    }
+  }
+
+  /** Hand the request to the server, started when System 1 is needed. → its answer, or null without one. */
+  async function viaServer(req, state, flags) {
+    const dir = spool.findServer() ?? (await serverStarted(req, flags));
     if (!dir) return null;
     const id = spool.submit(dir, { request: req, state });
     const deadline = Date.now() + ((req.timeout || WAIT_DEFAULT_S) + 180) * 1000;
@@ -1107,7 +1179,8 @@ function createIntent({ exec, fs, browser, system1 = null, callLog = null, pause
   async function call(req, flags = {}) {
     const state = await readState();
     const answer =
-      (flags.local ? null : await viaServer(req, state)) || (await handle(req, flags, state));
+      (flags.local ? null : await viaServer(req, state, flags)) ||
+      (await handle(req, flags, state));
     if (answer.state) await writeState(lib.cleanState(answer.state));
     return answer;
   }

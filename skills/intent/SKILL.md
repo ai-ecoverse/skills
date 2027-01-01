@@ -34,7 +34,7 @@ command -v intent
 ## Setup
 
 1. `intent pull` downloads System 1, kev-4b-vision (5.4 GB; it resumes), into `~/.cache/intent`. Give it a long timeout, or run it in the background.
-2. For more than a call or two, start `intent serve` in the background: it keeps the model loaded, and every `intent` call then goes to it. Without it, each call that needs System 1 loads the model first.
+2. Nothing to start: on a GPU, the first call that needs System 1 starts `intent serve` in the background. That call takes longer, because the model loads (about 15 s on a fast Mac); every later call goes to the server.
 3. Check: `intent --intent "open https://example.com"`, then `intent --intent "what is this domain for?"` lists the page's most likely texts, each with its ref. A missing model stops with the command that gets it.
 
 The defaults are the configuration BU Bench V2.1 measured; nothing needs tuning.
@@ -86,6 +86,10 @@ When System 1 is not sure of an ACT, nothing happens. The answer starts with `?`
 
 A ref from an earlier result or from `--full` stays usable after the page re-renders: it is found again by role, label and order. A `--ref` whose control plainly is not what the intent names (another control matches the words, this one none of them) is refused rather than acted on.
 
+## When a page does not open
+
+If slicc could not finish checking the page, `intent` opens it again, twice at most. An error that ends in `tried 3 times` means all three failed: wait a few seconds and open it again.
+
 ## playwright-cli through intent
 
 Any playwright-cli command runs through intent as it is, with its intent stated: `intent screenshot --tab=ID --filename=page.png --intent "see the result list"`, `intent eval "document.title" --tab=ID --intent "read the title"`. Without `--intent` it is refused. The output is playwright-cli's own; the tab it names or opens becomes the tab of the next intent call. A command that takes a ref needs a snapshot first: `intent snapshot --tab=ID --intent "…"`.
@@ -96,4 +100,4 @@ System 1 is kev-4b-vision, running locally on WebGPU; it acts when its pick reac
 
 ## intent serve
 
-`intent serve > "$(mktemp)" 2>&1 &` runs until it is stopped. Calls find it by themselves; `--local` skips it. It also answers the cone's scoops: a scoop has a home folder of its own, so without a server it would have to download the 5.4 GB again. How requests travel, and the eval driver: [references/evals.md](references/evals.md).
+The server that a call starts stops after 15 minutes without a call. A call with `--local`, `--from`, `--require-gpu`, `--retrieve-budget` or `--log-dir` starts none. Start one yourself to give it such options or to keep it running: `intent serve > "$(mktemp)" 2>&1 &` (`--idle-minutes N` ends it by itself). Calls find it by themselves; `--local` skips it. It also answers the cone's scoops: a scoop has a home folder of its own, so without a server it would have to download the 5.4 GB again. How requests travel, and the eval driver: [references/evals.md](references/evals.md).

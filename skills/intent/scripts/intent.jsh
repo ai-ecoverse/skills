@@ -25,7 +25,9 @@ USAGE
   intent pull                   once: kev-4b-vision's weights (5.4 GB; resumes)
   intent pull --from URL        fetch another kev bundle by URL into the cache
   intent serve [--from DIR|URL] keep System 1 loaded: every intent call of this
-                                user, and of a cone's scoops, then goes to it
+                                user, and of a cone's scoops, then goes to it.
+                                On a GPU, the first call that needs System 1
+                                starts one, which stops after 15 idle minutes
   intent <playwright-cli command> [args] --intent "<what and why>"
                                 run that command as it is, with its intent stated
 
@@ -72,8 +74,9 @@ FLAGS
   --retrieve-budget N  RETRIEVE: return System 1's most likely texts, in page
                      order, until N characters (default 1200)
   --json             print the result as JSON
-  --local            do the work in this process even while an intent serve
-                     runs (a call otherwise goes to the server, whose --from,
+  --idle-minutes N   serve: stop after N minutes without a call (default: never)
+  --local            do the work in this process: start no intent serve, and
+                     use none that runs (a call otherwise goes to the server, whose --from,
                      --retrieve-budget and --require-gpu apply)
 
 OUTPUT
@@ -81,13 +84,22 @@ OUTPUT
   ?  System 1 was not sure: nothing was done; the candidates follow, each
      with its ref. Say more in --intent, or pass --ref.
   A result names refs (e12) that the next call can pass as --ref.
+  A page that slicc could not finish checking is opened again, twice at most.
 
 FILES
   $XDG_CACHE_HOME/intent (default ~/.cache/intent)        kev bundles
   $XDG_STATE_HOME/intent (default ~/.local/state/intent)  the last tab and refs
 `.trim();
 
-const { call, raw, serve } = createIntent({ exec, fs, browser });
+function startServer(idleMinutes) {
+  const { spawn } = require('child_process');
+  const args = [__filename, 'serve', '--idle-minutes', String(idleMinutes)];
+  const child = spawn('jsh', args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
+const { call, raw, serve } = createIntent({ exec, fs, browser, startServer });
 const P = { prefix: 'intent' };
 
 // ── main ──────────────────────────────────────────────────────────────
