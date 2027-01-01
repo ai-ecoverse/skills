@@ -77,12 +77,12 @@ function submit(dir, payload) {
 
 const readAnswer = (dir, id) => readJson(path.join(dir, 'a', `${id}.json`));
 
-function claimStart(dir, keepMs) {
+function claimStart(dir, keepMs, now = Date.now()) {
   const claim = path.join(dir, 'starting');
   const release = () => fs.rmSync(claim, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    if (Date.now() - fs.statSync(claim).mtimeMs > keepMs) release();
+    if (now - fs.statSync(claim).mtimeMs > keepMs) release();
   } catch {}
   try {
     fs.mkdirSync(claim);

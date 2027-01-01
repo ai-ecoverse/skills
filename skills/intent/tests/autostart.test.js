@@ -107,9 +107,7 @@ test('a start that was abandoned does not block the next one', async () => {
   await withHome(async ({ state }) => {
     const release = spool.claimStart(state, 20_000);
     is(spool.claimStart(state, 20_000), null);
-    const old = new Date(Date.now() - 60_000);
-    fs.utimesSync(path.join(state, 'starting'), old, old);
-    const next = spool.claimStart(state, 20_000);
+    const next = spool.claimStart(state, 20_000, Date.now() + 60_000);
     ok(next);
     next();
     release();
