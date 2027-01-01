@@ -33,7 +33,7 @@
     "js-yaml": "5.6.1",
     "jszip": "3.10.2",
     "lefthook": "2.3.3",
-    "minimatch": "11.0.22",
+    "minimatch": "11.0.23",
     "monocart-coverage-reports": "3.3.3",
     "pdf-lib": "1.17.1",
     "semantic-release": "26.0.2",
